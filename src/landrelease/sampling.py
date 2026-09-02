@@ -1,0 +1,525 @@
+# Copyright 2026 Copenhagen Hazard Mapping and GeoLambda GmbH
+# SPDX-License-Identifier: Apache-2.0
+
+"""Point sampling for weakly-supervised hazard classification (reference paper, section 4.2).
+
+Positives are drawn inside known hazardous polygons - two per polygon regardless of polygon
+size, so that small polygons are not drowned out by large ones.
+
+Negatives have no ground truth, so they are drawn with one of three strategies:
+
+``random``
+    Uniformly across the study area, outside an exclusion buffer around the hazards. This is
+    the Schultz et al. baseline the paper starts from. It produces easy negatives: in the
+    paper's Afghanistan data the nearest random negative sits kilometres from a hazard.
+``hard``
+    Hard-negative mining: negatives are placed at a fixed distance from the hazards, on the
+    reasoning that ground close to a confirmed hazardous area is far more likely to have been
+    surveyed - and found clear - than remote ground. One dataset is produced per buffer
+    distance (50 / 500 / 5000 m), and ``hard`` mixes all of them in equal parts.
+``hybrid``
+    The paper's best trade-off: hard negatives at every buffer size, plus a slice of random
+    negatives so the model also sees the parts of the country with no records at all.
+
+Each negative records the strategy that produced it (``source`` = ``random`` /
+``hard_50`` / ...), which is what lets :mod:`landrelease.evaluation` reproduce the paper's
+train-dataset x test-dataset matrix.
+
+All geometry is assumed to already be in the metric CRS resolved from the config.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import List, Optional, Sequence, Tuple
+
+import geopandas as gpd
+import numpy as np
+import pandas as pd
+import shapely
+from shapely.geometry import Point
+from shapely.geometry.base import BaseGeometry
+
+from landrelease import crs as crs_mod
+from landrelease import io
+from landrelease.config import Config
+
+log = logging.getLogger(__name__)
+
+LABEL_COL = "label"
+SOURCE_COL = "source"
+KIND_COL = "kind"
+BUFFER_COL = "buffer_m"
+
+#: Column on the hazard layer recording what its source report established, and the column
+#: carried onto each sampled point so the choice stays visible downstream.
+LABEL_STATE_COL = "label_state"
+
+#: Value of :data:`LABEL_STATE_COL` on negatives, which derive from no hazard record, and on
+#: positives drawn from a layer that declares no state at all.
+STATE_UNDECLARED = "undeclared"
+
+POSITIVE = "positive"
+RANDOM = "random"
+HARD = "hard"
+
+
+def hard_source(buffer_m: float) -> str:
+    """Canonical ``source`` label for hard negatives at ``buffer_m`` metres."""
+    value = float(buffer_m)
+    return f"hard_{int(value)}" if value.is_integer() else f"hard_{value:g}"
+
+
+# --------------------------------------------------------------------------- primitives
+
+
+def _uniform_points_in(geom: BaseGeometry, n: int, rng: np.random.Generator, max_rounds: int = 200) -> List[Point]:
+    """Rejection-sample up to ``n`` points uniformly inside ``geom``.
+
+    Candidates are tested in vectorised batches against a prepared geometry, which matters
+    for the 5000 m rings: those can be thin relative to their bounding box, so the acceptance
+    rate is low and a per-point Python loop would dominate the runtime.
+
+    Returns fewer than ``n`` points only if ``max_rounds`` batches were exhausted; callers
+    are expected to notice and rebalance.
+    """
+    if n <= 0 or geom.is_empty or geom.area <= 0:
+        return []
+    minx, miny, maxx, maxy = geom.bounds
+    shapely.prepare(geom)  # caches a spatial index on the geometry for the contains tests
+    xs_acc: List[np.ndarray] = []
+    ys_acc: List[np.ndarray] = []
+    found = 0
+    # Aim each batch at the shortfall, scaled by the (unknown) acceptance rate; start at 4x.
+    batch = max(4 * n, 64)
+    for _ in range(max_rounds):
+        if found >= n:
+            break
+        xs = rng.uniform(minx, maxx, size=batch)
+        ys = rng.uniform(miny, maxy, size=batch)
+        hit = shapely.contains_xy(geom, xs, ys)
+        if hit.any():
+            xs_acc.append(xs[hit])
+            ys_acc.append(ys[hit])
+            found += int(hit.sum())
+        batch = min(batch * 2, 1_000_000)
+    if not xs_acc:
+        return []
+    xs_all = np.concatenate(xs_acc)[:n]
+    ys_all = np.concatenate(ys_acc)[:n]
+    return [Point(x, y) for x, y in zip(xs_all, ys_all)]
+
+
+def _chainage_points(line: BaseGeometry, spacing: float) -> Tuple[np.ndarray, np.ndarray]:
+    """Points every ``spacing`` metres along ``line`` (the QChainage step of the paper)."""
+    parts = shapely.get_parts(shapely.line_merge(line)) if not line.is_empty else np.empty(0, dtype=object)
+    xs: List[np.ndarray] = []
+    ys: List[np.ndarray] = []
+    for part in np.atleast_1d(parts):
+        length = float(shapely.length(part))
+        if length <= 0:
+            continue
+        n = max(int(np.floor(length / spacing)), 1)
+        dists = np.arange(n, dtype="float64") * spacing
+        pts = shapely.line_interpolate_point(part, dists)
+        xs.append(shapely.get_x(pts))
+        ys.append(shapely.get_y(pts))
+    if not xs:
+        return np.empty(0), np.empty(0)
+    return np.concatenate(xs), np.concatenate(ys)
+
+
+def _keep_valid(xs: np.ndarray, ys: np.ndarray, study: BaseGeometry, forbidden: Optional[BaseGeometry]) -> np.ndarray:
+    """Boolean mask of candidates inside the study area and outside ``forbidden``."""
+    if len(xs) == 0:
+        return np.zeros(0, dtype=bool)
+    shapely.prepare(study)
+    keep = shapely.contains_xy(study, xs, ys)
+    if forbidden is not None and not forbidden.is_empty:
+        shapely.prepare(forbidden)
+        keep &= ~shapely.intersects_xy(forbidden, xs, ys)
+    return keep
+
+
+# --------------------------------------------------------------------------- samplers
+
+
+def _interior_fallback(geom: BaseGeometry, n: int) -> List[Point]:
+    """Up to ``n`` *distinct* interior points for a polygon that defeats rejection sampling.
+
+    A sliver thin relative to its bounding box can exhaust the rejection sampler. Its
+    representative point is guaranteed interior; further points are taken by walking from it
+    toward the polygon's own vertices, which stays inside for any simple polygon. Returning the
+    representative point n times instead would put identical feature rows into the dataset and
+    quietly overweight that polygon.
+    """
+    if n <= 0:
+        return []
+    seed = geom.representative_point()
+    out: List[Point] = [seed]
+    if n > 1:
+        vertices = shapely.get_coordinates(geom)
+        for fraction in (0.5, 0.25, 0.75, 0.125, 0.875):
+            for vx, vy in vertices:
+                candidate = Point(seed.x + fraction * (vx - seed.x), seed.y + fraction * (vy - seed.y))
+                if geom.contains(candidate) and not any(candidate.equals_exact(p, 1e-9) for p in out):
+                    out.append(candidate)
+                    if len(out) >= n:
+                        return out
+    return out[:n]
+
+
+def hazard_label_states(hazards: gpd.GeoDataFrame) -> pd.Series:
+    """The ``label_state`` of each hazard record, or ``undeclared`` where the layer has none.
+
+    A layer without the column is the normal case for a deployment bringing its own polygons:
+    nothing is known about what each record established, so nothing is filtered.
+    """
+    if LABEL_STATE_COL not in hazards.columns:
+        return pd.Series([STATE_UNDECLARED] * len(hazards), index=hazards.index, dtype=object)
+    return hazards[LABEL_STATE_COL].fillna(STATE_UNDECLARED).astype(str)
+
+
+def positive_source_mask(hazards: gpd.GeoDataFrame, states: Optional[Sequence[str]]) -> pd.Series:
+    """Which hazard records may supply positive samples.
+
+    ``undeclared`` always qualifies: a layer that says nothing about its records cannot be
+    filtered on what it does not say, and refusing it would break every deployment that
+    brings plain polygons.
+    """
+    declared = hazard_label_states(hazards)
+    if states is None:
+        return pd.Series(True, index=hazards.index)
+    admitted = {str(s) for s in states} | {STATE_UNDECLARED}
+    return declared.isin(admitted)
+
+
+def sample_positives(
+    hazards: gpd.GeoDataFrame,
+    per_polygon: int,
+    rng: np.random.Generator,
+    states: Optional[Sequence[str]] = None,
+) -> gpd.GeoDataFrame:
+    """Sample ``per_polygon`` points inside every eligible hazard polygon.
+
+    Two per polygon regardless of size, as the paper prescribes. ``states`` restricts which
+    records count as positive evidence - see
+    :attr:`landrelease.config.SamplingCfg.positive_label_states`. A record excluded here
+    still shapes the negatives: it stays inside the exclusion buffer and inside the union the
+    hard-negative rings are offset from, because "not usable as a positive" is not the same
+    claim as "ordinary ground".
+    """
+    eligible = positive_source_mask(hazards, states)
+    declared = hazard_label_states(hazards)
+    if not bool(eligible.all()):
+        dropped = declared[~eligible].value_counts().to_dict()
+        log.warning(
+            "%d of %d hazard polygon(s) supply no positives; excluded label_state counts: %s",
+            int((~eligible).sum()), len(hazards), dropped,
+        )
+    if len(hazards) and not bool(eligible.any()):
+        raise ValueError(
+            f"no hazard polygon is eligible to supply positives: the layer declares "
+            f"{sorted(set(declared))} but sampling.positive_label_states admits {list(states or [])}. "
+            "Either widen that setting or check the label_state values on the hazard layer."
+        )
+
+    points: List[Point] = []
+    states_out: List[str] = []
+    empty = 0
+    short = 0
+    for geom, state in zip(hazards.geometry[eligible], declared[eligible]):
+        if geom is None or geom.is_empty or geom.area <= 0:
+            empty += 1
+            continue
+        got = _uniform_points_in(geom, per_polygon, rng)
+        if len(got) < per_polygon:
+            got = got + _interior_fallback(geom, per_polygon - len(got))
+        if len(got) < per_polygon:
+            short += 1
+        points.extend(got)
+        states_out.extend([state] * len(got))
+    if empty:
+        log.warning("%d hazard polygon(s) had no area and were skipped", empty)
+    if short:
+        log.warning("%d hazard polygon(s) yielded fewer than %d points", short, per_polygon)
+    return _to_gdf(points, label=1, source=POSITIVE, kind=POSITIVE, buffer_m=np.nan,
+                   crs=hazards.crs, label_states=states_out)
+
+
+def sample_random_negatives(
+    boundary: gpd.GeoDataFrame,
+    exclusion: Optional[BaseGeometry],
+    n: int,
+    rng: np.random.Generator,
+) -> gpd.GeoDataFrame:
+    """Sample ``n`` negatives uniformly in the boundary, avoiding ``exclusion``."""
+    area = _union(boundary)
+    region = area.difference(exclusion) if exclusion is not None else area
+    points = _uniform_points_in(region, n, rng)
+    if len(points) < n:
+        log.warning("random sampling produced %d/%d points; study area may be small", len(points), n)
+    return _to_gdf(points, label=0, source=RANDOM, kind=RANDOM, buffer_m=np.nan, crs=boundary.crs)
+
+
+def hard_negative_candidates(
+    hazard_union: BaseGeometry,
+    study: BaseGeometry,
+    buffer_m: float,
+    exclusion: Optional[BaseGeometry],
+    spacing_m: float = 50.0,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Admissible hard-negative locations on the ``buffer_m`` offset line.
+
+    Points are placed every ``spacing_m`` metres along the boundary of the buffered hazard
+    union, so each one lies at *exactly* ``buffer_m`` metres from the nearest hazard. Candidates
+    outside the study area, or falling inside another hazard polygon (or its exclusion buffer),
+    are dropped - the filtering step the paper prescribes.
+    """
+    offset = hazard_union.buffer(buffer_m).boundary
+    xs, ys = _chainage_points(offset, spacing_m)
+    keep = _keep_valid(xs, ys, study, exclusion)
+    return xs[keep], ys[keep]
+
+
+def sample_hard_negatives_at(
+    hazard_union: BaseGeometry,
+    study: BaseGeometry,
+    buffer_m: float,
+    inner_m: float,
+    exclusion: Optional[BaseGeometry],
+    n: int,
+    rng: np.random.Generator,
+    mode: str = "ring_line",
+    spacing_m: float = 50.0,
+    crs=None,
+) -> gpd.GeoDataFrame:
+    """Sample ``n`` hard negatives associated with the ``buffer_m`` ring.
+
+    ``ring_line`` draws from the offset line, i.e. from locations at *exactly* ``buffer_m``
+    metres from the nearest hazard; ``annulus`` fills the band between ``inner_m`` and
+    ``buffer_m`` instead.
+    """
+    points: List[Point] = []
+    if n > 0:
+        if mode == "ring_line":
+            xs, ys = hard_negative_candidates(hazard_union, study, buffer_m, exclusion, spacing_m)
+            points = _draw_without_replacement(xs, ys, n, rng)
+        else:
+            ring = hazard_union.buffer(buffer_m).difference(hazard_union.buffer(inner_m)).intersection(study)
+            if exclusion is not None:
+                ring = ring.difference(exclusion)
+            points = _uniform_points_in(ring, n, rng)
+    return _to_gdf(points, label=0, source=hard_source(buffer_m), kind=HARD, buffer_m=buffer_m, crs=crs)
+
+
+def _draw_without_replacement(xs: np.ndarray, ys: np.ndarray, n: int, rng: np.random.Generator) -> List[Point]:
+    """Pick ``min(n, len(xs))`` distinct candidates - a repeat would duplicate a feature row."""
+    if len(xs) == 0 or n <= 0:
+        return []
+    idx = rng.choice(len(xs), size=min(n, len(xs)), replace=False)
+    return [Point(x, y) for x, y in zip(xs[idx], ys[idx])]
+
+
+def allocate_by_capacity(total: int, capacities: Sequence[int]) -> List[int]:
+    """Split ``total`` as evenly as possible across buckets, never exceeding their capacity.
+
+    Whatever a saturated bucket cannot take is re-split over the buckets that still have room,
+    repeatedly, so the allocation reaches ``total`` whenever the buckets jointly can hold it.
+    """
+    capacities = [max(int(c), 0) for c in capacities]
+    alloc = [0] * len(capacities)
+    remaining = int(total)
+    while remaining > 0:
+        active = [i for i, cap in enumerate(capacities) if cap > alloc[i]]
+        if not active:
+            break
+        share = _split_counts(remaining, len(active))
+        moved = 0
+        for want, i in zip(share, active):
+            take = min(want, capacities[i] - alloc[i])
+            alloc[i] += take
+            moved += take
+        if moved == 0:  # pragma: no cover - defensive; `active` guarantees progress
+            break
+        remaining -= moved
+    return alloc
+
+
+def sample_hard_negatives(
+    hazards: gpd.GeoDataFrame,
+    boundary: gpd.GeoDataFrame,
+    buffers_m: Sequence[float],
+    exclusion: Optional[BaseGeometry],
+    n: int,
+    rng: np.random.Generator,
+    mode: str = "ring_line",
+    spacing_m: float = 50.0,
+) -> gpd.GeoDataFrame:
+    """Sample ``n`` hard negatives spread as evenly as possible over ``buffers_m``.
+
+    In ``ring_line`` mode the admissible locations for each buffer are enumerated first, and the
+    quota is then allocated against those capacities in one pass. A buffer that cannot supply
+    its even share - a thin ring mostly clipped away by the national border, say - hands the
+    remainder to the buffers that still have room, so the returned count reaches ``n`` and the
+    positive/negative balance the method relies on survives. Enumerating first also means a
+    location is never drawn twice.
+    """
+    hazard_union = _union(hazards)
+    study = _union(boundary)
+    radii = sorted({float(b) for b in buffers_m})
+    if not radii or n <= 0:
+        return _to_gdf([], 0, HARD, HARD, np.nan, crs=hazards.crs)
+
+    inner_edges = [0.0] + radii[:-1]
+    frames: List[gpd.GeoDataFrame] = []
+
+    if mode == "ring_line":
+        pools = [hard_negative_candidates(hazard_union, study, r, exclusion, spacing_m) for r in radii]
+        quotas = allocate_by_capacity(n, [len(xs) for xs, _ in pools])
+        for radius, (xs, ys), quota in zip(radii, pools, quotas):
+            points = _draw_without_replacement(xs, ys, quota, rng)
+            frames.append(_to_gdf(points, 0, hard_source(radius), HARD, radius, crs=hazards.crs))
+    else:
+        for radius, inner, quota in zip(radii, inner_edges, _split_counts(n, len(radii))):
+            frames.append(
+                sample_hard_negatives_at(
+                    hazard_union, study, radius, inner, exclusion, quota, rng,
+                    mode=mode, spacing_m=spacing_m, crs=hazards.crs,
+                )
+            )
+
+    obtained = sum(len(f) for f in frames)
+    if obtained < n:
+        log.warning(
+            "hard sampling produced %d/%d points across buffers %s; the dataset is not perfectly balanced",
+            obtained, n, radii,
+        )
+    non_empty = [f for f in frames if len(f)]
+    if not non_empty:
+        return _to_gdf([], 0, HARD, HARD, np.nan, crs=hazards.crs)
+    out = pd.concat(non_empty, ignore_index=True)
+    return gpd.GeoDataFrame(out, geometry="geometry", crs=hazards.crs).iloc[:n].reset_index(drop=True)
+
+
+def _split_counts(total: int, parts: int) -> List[int]:
+    """Split ``total`` items into ``parts`` counts as evenly as possible."""
+    if parts <= 0:
+        return []
+    base, extra = divmod(int(total), parts)
+    return [base + (1 if i < extra else 0) for i in range(parts)]
+
+
+def _union(gdf: gpd.GeoDataFrame) -> BaseGeometry:
+    geoms = gdf.geometry
+    return geoms.union_all() if hasattr(geoms, "union_all") else geoms.unary_union
+
+
+def _to_gdf(
+    points: Sequence[Point],
+    label: int,
+    source: str,
+    kind: str,
+    buffer_m: float,
+    crs,
+    label_states: Optional[Sequence[str]] = None,
+) -> gpd.GeoDataFrame:
+    n = len(points)
+    states = list(label_states) if label_states is not None else [STATE_UNDECLARED] * n
+    if len(states) != n:  # pragma: no cover - defensive
+        raise ValueError(f"label_states has {len(states)} entries for {n} point(s)")
+    return gpd.GeoDataFrame(
+        {
+            LABEL_COL: np.full(n, label, dtype=int),
+            SOURCE_COL: np.full(n, source, dtype=object),
+            KIND_COL: np.full(n, kind, dtype=object),
+            BUFFER_COL: np.full(n, float(buffer_m), dtype="float64"),
+            LABEL_STATE_COL: np.array(states, dtype=object),
+        },
+        geometry=list(points),
+        crs=crs,
+    )
+
+
+# --------------------------------------------------------------------------- stage
+
+
+def build_samples(cfg: Config) -> gpd.GeoDataFrame:
+    """Run the full sampling stage and return labelled points with ``x``/``y`` columns."""
+    hazards_native = io.read_vec(cfg.path("hazards"))
+    crs = crs_mod.resolve(cfg.project.crs_metric, hazards_native, strict=cfg.project.strict_crs)
+    hazards = hazards_native.to_crs(crs) if hazards_native.crs is not None else hazards_native.set_crs(crs)
+    boundary = io.read_vec(cfg.path("boundary"), crs=crs)
+    rng = np.random.default_rng(cfg.project.seed)
+
+    positives = sample_positives(
+        hazards, cfg.sampling.positives_per_polygon, rng, states=cfg.sampling.positive_label_states
+    )
+    n_neg = len(positives) * cfg.sampling.negatives_per_positive
+
+    exclusion = _union(hazards).buffer(cfg.sampling.exclusion_buffer_m)
+
+    strategy = cfg.sampling.strategy
+    if strategy == RANDOM:
+        n_random, n_hard = n_neg, 0
+    elif strategy == HARD:
+        n_random, n_hard = 0, n_neg
+    else:  # hybrid: hard negatives at every buffer plus a random slice for the rest of the land
+        n_random = round(n_neg * cfg.sampling.random_fraction)
+        n_hard = n_neg - n_random
+
+    frames = [positives]
+    if n_hard > 0:
+        frames.append(
+            sample_hard_negatives(
+                hazards,
+                boundary,
+                cfg.sampling.hard_buffers_m,
+                exclusion,
+                n_hard,
+                rng,
+                mode=cfg.sampling.hard_mode,
+                spacing_m=cfg.sampling.ring_spacing_m,
+            )
+        )
+    if n_random > 0:
+        frames.append(sample_random_negatives(boundary, exclusion, n_random, rng))
+
+    samples = gpd.GeoDataFrame(pd.concat(frames, ignore_index=True), geometry="geometry", crs=crs)
+    samples["x"] = samples.geometry.x
+    samples["y"] = samples.geometry.y
+    samples.insert(0, "sample_id", np.arange(len(samples)))
+
+    n_pos = int((samples[LABEL_COL] == 1).sum())
+    n_actual_neg = int((samples[LABEL_COL] == 0).sum())
+    log.info(
+        "sampled %d positives / %d negatives (%s) in %s",
+        n_pos,
+        n_actual_neg,
+        samples.loc[samples[LABEL_COL] == 0, SOURCE_COL].value_counts().to_dict(),
+        crs,
+    )
+    if n_neg and n_actual_neg < n_neg:
+        log.warning("negative sampling short by %d point(s); dataset is not perfectly balanced", n_neg - n_actual_neg)
+    return samples
+
+
+def save_samples(samples: gpd.GeoDataFrame, cfg: Config) -> None:
+    """Persist samples as parquet (geometry stored as WKT alongside ``x``/``y``)."""
+    path = cfg.path("samples")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    df = pd.DataFrame(samples.drop(columns="geometry"))
+    df["geometry_wkt"] = samples.geometry.to_wkt()
+    df.attrs = {}
+    df.to_parquet(path, index=False)
+    (path.parent / f"{path.stem}.crs.txt").write_text(str(samples.crs))
+
+
+def load_samples(cfg: Config) -> gpd.GeoDataFrame:
+    """Load samples previously written by :func:`save_samples`."""
+    path = cfg.path("samples")
+    df = pd.read_parquet(path)
+    geom = gpd.GeoSeries.from_wkt(df.pop("geometry_wkt"))
+    sidecar = path.parent / f"{path.stem}.crs.txt"
+    crs = sidecar.read_text().strip() if sidecar.exists() else cfg.project.crs_metric
+    return gpd.GeoDataFrame(df, geometry=geom, crs=crs)

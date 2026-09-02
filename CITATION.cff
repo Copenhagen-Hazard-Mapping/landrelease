@@ -1,0 +1,14 @@
+cff-version: 1.2.0
+title: LandRelease
+message: "If you use this software, please cite it as below."
+type: software
+version: 0.1.0
+authors:
+  - family-names: Tombrink
+    given-names: Gerrit
+    affiliation: GeoLambda GmbH
+    website: https://www.geolambda.ai
+  - name: Copenhagen Hazard Mapping
+    website: https://chm.ngo
+license: Apache-2.0
+repository-code: "https://github.com/Copenhagen-Hazard-Mapping/landrelease"

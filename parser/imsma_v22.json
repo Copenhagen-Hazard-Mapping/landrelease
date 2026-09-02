@@ -1,0 +1,87 @@
+{
+  "_comment": "DMA IMSMA Completion Report v22 (2018-Jun). Marker positions verified against RECORD-A.pdf by cross-checking XObject state with the rendered page. Keys are p<page>_x<x0>_y<top> as emitted by _extract_checkboxes.",
+  "p1_x483_y244": {
+    "field": "1.15 fundingSource",
+    "value": "international"
+  },
+  "p1_x409_y244": {
+    "field": "1.15 fundingSource",
+    "value": "local"
+  },
+  "p1_x487_y266": {
+    "field": "1.17 taskType",
+    "value": "humanitarian"
+  },
+  "p1_x412_y266": {
+    "field": "1.17 taskType",
+    "value": "infrastructure"
+  },
+  "p1_x561_y376": {
+    "field": "3.1 activityType",
+    "value": "BAC_subsurface"
+  },
+  "p1_x561_y394": {
+    "field": "3.1 activityType",
+    "value": "BAC_surface"
+  },
+  "p1_x562_y411": {
+    "field": "3.1 activityType",
+    "value": "removal"
+  },
+  "p1_x561_y427": {
+    "field": "3.1 activityType",
+    "value": "underwater"
+  },
+  "p1_x351_y376": {
+    "field": "3.2 reportStatus",
+    "value": "complete"
+  },
+  "p1_x351_y394": {
+    "field": "3.2 reportStatus",
+    "value": "suspended"
+  },
+  "p1_x351_y412": {
+    "field": "3.2 reportStatus",
+    "value": "cancelled"
+  },
+  "p1_x154_y376": {
+    "field": "3.3 clearanceMethod",
+    "value": "dogs"
+  },
+  "p1_x154_y394": {
+    "field": "3.3 clearanceMethod",
+    "value": "manual"
+  },
+  "p1_x154_y412": {
+    "field": "3.3 clearanceMethod",
+    "value": "mechanical"
+  },
+  "p1_x498_y445": {
+    "field": "3.4 multiStorey",
+    "value": "true"
+  },
+  "p1_x161_y484": {
+    "field": "4.4 residualArea",
+    "value": "no"
+  },
+  "p1_x198_y484": {
+    "field": "4.4 residualArea",
+    "value": "yes"
+  },
+  "p1_x289_y561": {
+    "field": "4.6 markingMethod",
+    "value": "standard"
+  },
+  "p1_x212_y561": {
+    "field": "4.6 markingMethod",
+    "value": "local"
+  },
+  "p1_x159_y561": {
+    "field": "4.6 markingMethod",
+    "value": "fencing"
+  },
+  "p3_x497_y115": {
+    "field": "7.3 landUse",
+    "value": "agriculture"
+  }
+}

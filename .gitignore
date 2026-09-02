@@ -1,0 +1,133 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+
+# Environments and local tooling state
+.venv/
+venv/
+.env
+.coverage
+htmlcov/
+
+# Inherited CHM material — not published pending written
+# confirmation of authorship and licensing rights (see PROVENANCE.md)
+inherited/
+
+# ─────────────────────────────────────────────────────────────────────────────
+# DATA — denied by default, everywhere in the tree.
+#
+# Hazard evidence carries device-level coordinates for live contaminated ground and, in the
+# completion reports, the names of the people who cleared it. It is restricted material: it
+# may be shared only with recognised mine-action actors (reports/ethics_and_risks.md), and
+# git preserves neither the file modes it was given nor any later decision to withdraw it.
+#
+# These rules are by *extension*, not by directory, because the directory rules below only
+# help when a file is put where it was expected. Anything data-shaped, anywhere, stays out.
+# Add a `!` exception only for a file you have personally confirmed is safe to publish.
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Vector
+*.gpkg
+*.geojson
+*.shp
+*.shx
+*.dbf
+*.prj
+*.cpg
+*.qix
+*.sbn
+*.sbx
+*.gml
+*.gpx
+*.kml
+*.kmz
+*.fgb
+*.mbtiles
+*.pmtiles
+*.gdb/
+
+# Raster
+*.tif
+*.tiff
+*.img
+*.asc
+*.vrt
+*.nc
+*.hdf
+*.hdf5
+*.grd
+*.jp2
+*.ecw
+
+# Tabular / training tables
+*.csv
+*.tsv
+*.parquet
+*.feather
+*.arrow
+*.xlsx
+*.xls
+*.xlsm
+*.ods
+
+# Source documents — completion reports arrive as these
+*.pdf
+*.docx
+*.doc
+*.rtf
+
+# Trained models, run outputs and audit logs
+*.joblib
+*.pkl
+*.pickle
+*.h5
+*.onnx
+*.pt
+*.pth
+*.safetensors
+*.sha256
+*.jsonl
+*.import.json
+
+# Archives
+*.zip
+*.7z
+*.rar
+*.tar
+*.tar.gz
+*.tgz
+
+# Keep the empty directory structure that the pipeline writes into.
+!**/.gitkeep
+
+# The reference papers under paper/ are third-party PDFs, excluded by the rule above.
+# Uncomment only if you have confirmed they may be redistributed:
+# !paper/*.pdf
+
+# Generated data artifacts (reproducible via the CLI) - keep the folders, drop the contents
+data/raw/*
+data/interim/*
+data/processed/*
+data/outputs/*
+!data/**/.gitkeep
+
+# Real hazard evidence produced by the parser.
+parser/*.geojson
+parser/*.csv
+
+# Per-deployment workspaces. workspaces/.gitignore denies everything but the template;
+# this entry keeps the rule visible from the top level too.
+workspaces/*
+!workspaces/.gitignore
+!workspaces/README.md
+!workspaces/_template/
+
+# Notebooks / OS
+.ipynb_checkpoints/
+.DS_Store

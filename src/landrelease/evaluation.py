@@ -1,0 +1,421 @@
+# Copyright 2026 Copenhagen Hazard Mapping and GeoLambda GmbH
+# SPDX-License-Identifier: Apache-2.0
+
+"""Evaluation utilities.
+
+Four groups of things live here.
+
+1. :func:`clf_metrics` - a compact, robust set of binary-classification metrics. F1 is
+   macro-averaged over both classes, as the paper argues it must be: missing a hazard costs
+   lives, and flagging clear ground costs the socio-economic benefit of releasing it.
+2. Spatially-blocked cross-validation. Samples close together are strongly correlated, so a
+   naive random split leaks information and inflates scores. Points are grouped into square
+   blocks and whole blocks stay inside one fold.
+3. The paper's experiment structure: the train-dataset x test-dataset matrix over negative
+   sampling strategies (Fig. 7 and 8), and held-out study areas (Fig. 9 and 10).
+4. Diagnostics the paper reports on: multicollinearity (VIF, Table 2), feature importance
+   (Tables 3 and 4) and the five-level risk banding used for the maps (section 6.5).
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+import pandas as pd
+from sklearn.metrics import (
+    accuracy_score,
+    average_precision_score,
+    balanced_accuracy_score,
+    f1_score,
+    precision_score,
+    recall_score,
+    roc_auc_score,
+)
+from sklearn.model_selection import GroupKFold
+
+from landrelease.sampling import HARD, KIND_COL, LABEL_COL, POSITIVE, RANDOM, SOURCE_COL
+
+log = logging.getLogger(__name__)
+
+#: Names of the five risk bands, from the lowest probability band upward (section 6.5).
+RISK_LEVELS = ("very low", "low", "medium", "high", "very high")
+
+
+# --------------------------------------------------------------------------- metrics
+
+
+def clf_metrics(y, pred, prob: Optional[Sequence[float]] = None) -> Dict[str, float]:
+    """Binary classification metrics; probability-based metrics added when ``prob`` given."""
+    y = np.asarray(y)
+    res: Dict[str, float] = {
+        "f1_macro": float(f1_score(y, pred, average="macro", zero_division=0)),
+        "precision": float(precision_score(y, pred, zero_division=0)),
+        "recall": float(recall_score(y, pred, zero_division=0)),
+        "accuracy": float(accuracy_score(y, pred)),
+        "balanced_accuracy": float(balanced_accuracy_score(y, pred)),
+    }
+    if prob is not None and len(np.unique(y)) > 1:
+        res["roc_auc"] = float(roc_auc_score(y, prob))
+        res["average_precision"] = float(average_precision_score(y, prob))
+    return res
+
+
+def spatial_block_labels(x: Sequence[float], y: Sequence[float], block_size_m: float) -> np.ndarray:
+    """Assign each point to a square spatial block, returning integer group ids."""
+    x = np.asarray(x, dtype="float64")
+    y = np.asarray(y, dtype="float64")
+    if len(x) == 0:
+        return np.zeros(0, dtype=np.int64)
+    bx = np.floor((x - x.min()) / block_size_m).astype(np.int64)
+    by = np.floor((y - y.min()) / block_size_m).astype(np.int64)
+    keys = bx * (by.max() + 1) + by
+    _, groups = np.unique(keys, return_inverse=True)  # densify to 0..n_groups-1
+    return groups
+
+
+# --------------------------------------------------------------------------- helpers
+
+
+def _take(X, idx):
+    return X.iloc[idx] if isinstance(X, pd.DataFrame) else np.asarray(X)[idx]
+
+
+def _needs_coords(model) -> bool:
+    return bool(getattr(model, "requires_coords", False))
+
+
+def _fit(model, X, y, coords=None):
+    if _needs_coords(model):
+        model.fit(X, y, coords=coords)
+    else:
+        model.fit(X, y)
+    return model
+
+
+def positive_proba(model, X, coords=None) -> Optional[np.ndarray]:
+    """Probability of class 1, whichever interface the estimator offers."""
+    if hasattr(model, "positive_proba"):
+        return np.asarray(model.positive_proba(X, coords) if _needs_coords(model) else model.positive_proba(X))
+    if hasattr(model, "predict_proba"):
+        proba = model.predict_proba(X, coords) if _needs_coords(model) else model.predict_proba(X)
+        proba = np.asarray(proba)
+        classes = list(getattr(model, "classes_", [0, 1]))
+        index = classes.index(1) if 1 in classes else proba.shape[1] - 1
+        return proba[:, index]
+    return None
+
+
+def _score(model, X, y, coords=None, threshold: float = 0.5) -> Dict[str, float]:
+    prob = positive_proba(model, X, coords)
+    if prob is None:  # pragma: no cover - every estimator in the registry has predict_proba
+        pred = model.predict(X)
+        return clf_metrics(y, pred)
+    return clf_metrics(y, (prob >= threshold).astype(int), prob)
+
+
+# --------------------------------------------------------------------------- cross-validation
+
+
+def spatial_cross_validate(
+    model_factory: Callable[[], object],
+    X,
+    y,
+    groups: np.ndarray,
+    n_splits: int = 5,
+    threshold: float = 0.5,
+    coords: Optional[np.ndarray] = None,
+) -> Dict[str, object]:
+    """Run group-aware CV and return aggregate + per-fold metrics.
+
+    ``model_factory`` must return a fresh, unfitted estimator on every call. The number of
+    folds is capped at the number of distinct spatial blocks. Folds whose training half is
+    single-class are skipped rather than crashing, which happens when one block holds all the
+    positives.
+    """
+    y = np.asarray(y)
+    coords = None if coords is None else np.asarray(coords, dtype="float64")
+    n_groups = len(np.unique(groups))
+    n_splits = max(2, min(int(n_splits), n_groups))
+
+    fold_metrics: List[Dict[str, float]] = []
+    gkf = GroupKFold(n_splits=n_splits)
+    for train_idx, test_idx in gkf.split(np.zeros(len(y)), y, groups):
+        if len(np.unique(y[train_idx])) < 2 or len(np.unique(y[test_idx])) < 2:
+            continue
+        model = model_factory()  # a fresh, unfitted estimator per fold
+        _fit(model, _take(X, train_idx), y[train_idx], None if coords is None else coords[train_idx])
+        fold_metrics.append(
+            _score(model, _take(X, test_idx), y[test_idx], None if coords is None else coords[test_idx], threshold)
+        )
+
+    return {
+        "n_splits": n_splits,
+        "n_groups": int(n_groups),
+        "folds": fold_metrics,
+        "mean": _aggregate(fold_metrics, np.mean),
+        "std": _aggregate(fold_metrics, np.std),
+    }
+
+
+def _aggregate(folds: List[Dict[str, float]], fn) -> Dict[str, float]:
+    if not folds:
+        return {}
+    keys = set().union(*(f.keys() for f in folds))
+    return {k: float(fn([f[k] for f in folds if k in f])) for k in sorted(keys)}
+
+
+# --------------------------------------------------------------------------- sampling-strategy matrix
+
+
+def dataset_masks(features: pd.DataFrame) -> Dict[str, np.ndarray]:
+    """Row masks for each negative-sampling dataset the paper compares.
+
+    Every dataset carries *all* the positives - they are the same confirmed hazardous areas
+    in each case - and differs only in which negatives it admits. Returned names are
+    ``random``, one per hard buffer (``hard_50``, ...), ``hard_mixed`` (every buffer) and
+    ``hybrid`` (hard buffers plus random).
+    """
+    if SOURCE_COL not in features.columns:
+        raise KeyError(f"features frame has no {SOURCE_COL!r} column; re-run the sampling stage")
+    source = features[SOURCE_COL].to_numpy()
+    kind = features[KIND_COL].to_numpy() if KIND_COL in features.columns else None
+    is_pos = features[LABEL_COL].to_numpy() == 1
+    if kind is None:  # older feature tables only recorded the source
+        kind = np.where(is_pos, POSITIVE, np.where(source == RANDOM, RANDOM, HARD))
+
+    masks: Dict[str, np.ndarray] = {}
+    hard_sources = sorted({s for s, k in zip(source, kind) if k == HARD})
+    if (source == RANDOM).any():
+        masks[RANDOM] = is_pos | (source == RANDOM)
+    for name in hard_sources:
+        masks[name] = is_pos | (source == name)
+    if len(hard_sources) > 1:
+        masks["hard_mixed"] = is_pos | (kind == HARD)
+    if hard_sources and (source == RANDOM).any():
+        masks["hybrid"] = np.ones(len(features), dtype=bool)
+    return masks
+
+
+def strategy_matrix(
+    model_factory: Callable[[], object],
+    features: pd.DataFrame,
+    feature_columns: Sequence[str],
+    groups: np.ndarray,
+    test_fraction: float = 0.25,
+    seed: int = 0,
+    threshold: float = 0.5,
+) -> Dict[str, Dict[str, Dict[str, float]]]:
+    """Train on each sampling dataset and test on every one (paper Fig. 7 and 8).
+
+    A single spatially-blocked train/test partition is drawn first and *then* intersected with
+    each dataset. Doing it the other way round would put the same positive point in the
+    training half of one dataset and the test half of another, and every number in the matrix
+    would be optimistic.
+    """
+    y_all = features[LABEL_COL].to_numpy()
+    coords_all = features[["x", "y"]].to_numpy(dtype="float64")
+    X_all = features[list(feature_columns)]
+    train_mask, test_mask = blocked_holdout(groups, test_fraction=test_fraction, seed=seed)
+    masks = dataset_masks(features)
+
+    results: Dict[str, Dict[str, Dict[str, float]]] = {}
+    for train_name, train_dataset in masks.items():
+        rows = np.flatnonzero(train_dataset & train_mask)
+        if len(np.unique(y_all[rows])) < 2:
+            log.warning("training dataset %r has a single class after the split; skipped", train_name)
+            continue
+        model = _fit(model_factory(), _take(X_all, rows), y_all[rows], coords_all[rows])
+        per_test: Dict[str, Dict[str, float]] = {}
+        for test_name, test_dataset in masks.items():
+            test_rows = np.flatnonzero(test_dataset & test_mask)
+            if len(np.unique(y_all[test_rows])) < 2:
+                continue
+            per_test[test_name] = _score(
+                model, _take(X_all, test_rows), y_all[test_rows], coords_all[test_rows], threshold
+            )
+            per_test[test_name]["n_test"] = len(test_rows)
+        results[train_name] = {"n_train": len(rows), "tested_on": per_test}
+    return results
+
+
+def blocked_holdout(groups: np.ndarray, test_fraction: float = 0.25, seed: int = 0) -> Tuple[np.ndarray, np.ndarray]:
+    """Split whole spatial blocks into a train and a test mask."""
+    groups = np.asarray(groups)
+    unique = np.unique(groups)
+    rng = np.random.default_rng(seed)
+    if len(unique) == 0:
+        empty = np.zeros(len(groups), dtype=bool)
+        return ~empty, empty
+    shuffled = rng.permutation(unique)
+    n_test = max(1, round(len(unique) * test_fraction))
+    # np.isin rather than a comprehension: it stays boolean (and vectorised) for empty input.
+    test_mask = np.isin(groups, shuffled[:n_test])
+    return ~test_mask, test_mask
+
+
+# --------------------------------------------------------------------------- study areas
+
+
+def points_in_bounds(x: Sequence[float], y: Sequence[float], bounds: Sequence[float]) -> np.ndarray:
+    """Boolean mask of points inside ``[minx, miny, maxx, maxy]``."""
+    minx, miny, maxx, maxy = (float(b) for b in bounds)
+    x = np.asarray(x, dtype="float64")
+    y = np.asarray(y, dtype="float64")
+    return (x >= minx) & (x <= maxx) & (y >= miny) & (y <= maxy)
+
+
+def study_area_evaluation(
+    model_factory: Callable[[], object],
+    features: pd.DataFrame,
+    feature_columns: Sequence[str],
+    bounds: Sequence[float],
+    threshold: float = 0.5,
+) -> Dict[str, object]:
+    """Train on everything outside a study area, test on everything inside it.
+
+    This is the paper's uncharted-area experiment: the model never sees a single point from
+    the region it is scored on, which is the only setup that answers "would this help in a
+    province we have no records for?".
+    """
+    inside = points_in_bounds(features["x"], features["y"], bounds)
+    y = features[LABEL_COL].to_numpy()
+    coords = features[["x", "y"]].to_numpy(dtype="float64")
+    X = features[list(feature_columns)]
+
+    train_rows = np.flatnonzero(~inside)
+    test_rows = np.flatnonzero(inside)
+    summary: Dict[str, object] = {
+        "n_train": len(train_rows),
+        "n_test": len(test_rows),
+        "n_test_positive": int((y[test_rows] == 1).sum()) if len(test_rows) else 0,
+    }
+    if len(test_rows) == 0 or len(np.unique(y[test_rows])) < 2 or len(np.unique(y[train_rows])) < 2:
+        summary["skipped"] = "study area has too few points or only one class"
+        return summary
+
+    model = _fit(model_factory(), _take(X, train_rows), y[train_rows], coords[train_rows])
+    summary["metrics"] = _score(model, _take(X, test_rows), y[test_rows], coords[test_rows], threshold)
+    return summary
+
+
+# --------------------------------------------------------------------------- diagnostics
+
+
+def variance_inflation_factors(frame: pd.DataFrame, columns: Optional[Sequence[str]] = None) -> Dict[str, float]:
+    """VIF per numeric column (paper Table 2): ``1 / (1 - R^2)`` of that column on the rest.
+
+    A VIF above 5-10 flags multicollinearity, which is what makes Logistic Regression
+    coefficients unstable on the expanded feature set while the tree models are unaffected.
+    Columns are standardised first so the least-squares fit stays well conditioned, and a
+    constant column returns ``inf`` rather than dividing by zero.
+    """
+    columns = list(columns) if columns is not None else [c for c in frame.columns if pd.api.types.is_numeric_dtype(frame[c])]
+    data = frame[columns].apply(pd.to_numeric, errors="coerce")
+    data = data.dropna()
+    out: Dict[str, float] = {}
+    if len(data) <= len(columns) + 1:
+        log.warning("not enough complete rows (%d) to compute VIF for %d columns", len(data), len(columns))
+        return {c: float("nan") for c in columns}
+
+    values = data.to_numpy(dtype="float64")
+    std = values.std(axis=0)
+    for j, name in enumerate(columns):
+        if std[j] == 0:
+            out[name] = float("inf")
+            continue
+        others = [i for i in range(len(columns)) if i != j and std[i] > 0]
+        if not others:
+            out[name] = 1.0
+            continue
+        A = np.column_stack([np.ones(len(values)), values[:, others]])
+        target = values[:, j]
+        coef, *_ = np.linalg.lstsq(A, target, rcond=None)
+        residual = target - A @ coef
+        ss_res = float(residual @ residual)
+        ss_tot = float(((target - target.mean()) ** 2).sum())
+        r2 = 1.0 - ss_res / ss_tot if ss_tot > 0 else 0.0
+        out[name] = float("inf") if r2 >= 1.0 else float(1.0 / (1.0 - r2))
+    return out
+
+
+def permutation_importance(
+    model,
+    X: pd.DataFrame,
+    y,
+    coords: Optional[np.ndarray] = None,
+    columns: Optional[Sequence[str]] = None,
+    n_repeats: int = 5,
+    seed: int = 0,
+    metric: str = "roc_auc",
+) -> Dict[str, float]:
+    """Drop in ``metric`` when a column is shuffled - a model-agnostic importance.
+
+    Shuffling the *raw* column rather than an encoded one keeps a one-hot-expanded categorical
+    such as the controlling authority as a single, interpretable feature.
+
+    Pass **held-out** rows. Scoring the data a model was fitted on measures memorisation rather
+    than reliance, and for the graph models it does not even do that: a training point stays in
+    the model's spatial context, so its unpermuted copy sits at distance zero from its own
+    permuted row and feeds the original value straight back in.
+    """
+    y = np.asarray(y)
+    columns = list(columns) if columns is not None else list(X.columns)
+    rng = np.random.default_rng(seed)
+    baseline = _score(model, X, y, coords).get(metric)
+    if baseline is None:
+        return {}
+    out: Dict[str, float] = {}
+    for column in columns:
+        drops = []
+        for _ in range(n_repeats):
+            shuffled = X.copy()
+            shuffled[column] = rng.permutation(shuffled[column].to_numpy())
+            score = _score(model, shuffled, y, coords).get(metric)
+            if score is not None:
+                drops.append(baseline - score)
+        out[column] = float(np.mean(drops)) if drops else float("nan")
+    return dict(sorted(out.items(), key=lambda kv: kv[1], reverse=True))
+
+
+def impurity_importance(model) -> Optional[Dict[str, float]]:
+    """Built-in importances of a tree model, keyed by encoded feature name (Tables 3 and 4)."""
+    estimator = getattr(model, "estimator", model)
+    importances = getattr(estimator, "feature_importances_", None)
+    if importances is None:
+        return None
+    names = model.encoded_feature_names() if hasattr(model, "encoded_feature_names") else None
+    if names is None or len(names) != len(importances):
+        names = [f"f{i}" for i in range(len(importances))]
+    pairs = sorted(zip(names, (float(v) for v in importances)), key=lambda kv: kv[1], reverse=True)
+    return dict(pairs)
+
+
+def risk_levels(prob: Sequence[float], thresholds: Sequence[float] = (0.1, 0.2, 0.4, 0.6)) -> np.ndarray:
+    """Bin probabilities into the five risk bands used on the maps (section 6.5).
+
+    Returns integer codes ``0..4`` indexing :data:`RISK_LEVELS`. NaN probabilities - grid cells
+    where a feature could not be computed - map to ``-1`` so they can be masked out rather than
+    silently shown as the lowest risk.
+    """
+    prob = np.asarray(prob, dtype="float64")
+    codes = np.digitize(prob, np.asarray(thresholds, dtype="float64"), right=False).astype(int)
+    return np.where(np.isnan(prob), -1, codes)
+
+
+def risk_level_names(codes: Sequence[int]) -> np.ndarray:
+    """Map the codes from :func:`risk_levels` to their display names."""
+    codes = np.asarray(codes, dtype=int)
+    names = np.array(RISK_LEVELS, dtype=object)
+    return np.where((codes >= 0) & (codes < len(names)), names[np.clip(codes, 0, len(names) - 1)], None)
+
+
+def risk_distribution(codes: Sequence[int]) -> Dict[str, float]:
+    """Share of points in each risk band (paper Fig. 18)."""
+    codes = np.asarray(codes, dtype=int)
+    valid = codes[codes >= 0]
+    if len(valid) == 0:
+        return {name: 0.0 for name in RISK_LEVELS}
+    counts = np.bincount(valid, minlength=len(RISK_LEVELS))
+    return {name: float(counts[i] / len(valid)) for i, name in enumerate(RISK_LEVELS)}

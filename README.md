@@ -1,0 +1,302 @@
+# LandRelease
+
+Geospatial machine-learning pipeline for humanitarian mine-action desk assessment.
+
+It turns known hazardous areas and supporting geospatial layers into an area-level risk map
+for expert prioritization.
+
+The method is taken from the published description in Cirillo, Solmaz, Peng, Bizer & Jebens
+(2024), *Desk-AId: Humanitarian Aid Desk Assessment with Geospatial AI for Predicting Landmine
+Areas*, [arXiv:2405.09444](https://arxiv.org/abs/2405.09444),
+https://doi.org/10.48550/arXiv.2405.09444 — referred to throughout as
+**the reference paper**.
+
+> **This is not that system.** LandRelease is an independent implementation written from the
+> paper alone. No code from the authors' implementation was consulted, and none is included.
+> Where this pipeline departs from the paper — the coordinate reference system, the
+> hard-negative geometry, the graph edge weighting, the neural networks — the deviation and
+> its reasoning are listed in [`reports/assumptions.md`](reports/assumptions.md).
+> See [`PROVENANCE.md`](PROVENANCE.md).
+
+```
+raw layers ──▶ sampling ──▶ feature generation ──▶ model training ──▶ spatial evaluation ──▶ risk export
+```
+
+1. Load hazard polygons and the supporting layers (boundary, roads, waterways, buildings,
+   POIs, controlled areas, conflict events, elevation, population).
+2. Sample **positive** points inside known hazardous areas — two per polygon, regardless of
+   polygon size. Which records count as positive evidence is explicit:
+   `sampling.positive_label_states` defaults to `[positive, unknown]` and **excludes `zero`**,
+   a record whose findings list was parsed and was empty, i.e. ground that was surveyed and
+   found clear. Admitting `unknown` is a weak-supervision choice with consequences —
+   see [`reports/assumptions.md`](reports/assumptions.md).
+3. Sample **negative** points with `random`, `hard` or `hybrid` strategies. Hard negatives sit
+   at a fixed distance (50 / 500 / 5000 m) from a hazard, on the reasoning that ground close to
+   a confirmed hazardous area was far more likely surveyed — and found clear — than remote ground.
+4. Generate the paper's feature table: distance-to-layer, nearest-hub type, carried attributes,
+   raster samples and terrain slope.
+5. Train Random Forest, Logistic Regression, a feedforward network and a graph convolutional
+   network over the five-nearest-neighbour location graph (optionally XGBoost / LightGBM / CatBoost).
+6. Evaluate with **spatially blocked** cross-validation and the negative-sampling matrix.
+   Declared study areas are removed from the development data *and* are not scored unless
+   `--holdout` is passed, so tuning cannot quietly spend the held-out region; each scored run
+   is appended to an audit log with a fingerprint of the settings used.
+7. Export per-cell risk probabilities and five-level risk bands as a GeoPackage for GIS review.
+
+> This project predicts **area-level risk** for expert prioritization.
+> It does **not** detect individual mines and is decision-support only.
+
+## Install
+
+```bash
+git clone https://github.com/Copenhagen-Hazard-Mapping/landrelease.git
+cd landrelease
+uv sync --locked              # reproducible, hash-verified install from uv.lock (preferred)
+```
+
+Or with pip, selecting only the parts you need:
+
+```bash
+pip install -e .              # core pipeline (RF, LR, FNN, GNN — no deep-learning framework needed)
+pip install -e ".[boosting]"  # optional LightGBM / CatBoost / XGBoost
+pip install -e ".[dev]"       # tests + linter
+pip install -e ".[parser]"    # parser/: .docx / .xlsx / .pdf completion reports
+pip install -e ".[analysis]"  # notebooks/: plotting deps for the corpus overview (bring your own Jupyter)
+pip install -e ".[crosscheck]"  # optional `mgrs` cross-check in the parser
+```
+
+Extras are additive: `pip install -e ".[dev,parser]"` installs the core plus both.
+
+The `dev` extra covers the tests and linter, but the pre-commit secret scan also needs
+`gitleaks` installed locally (`brew install gitleaks`, or your distribution's package).
+
+`uv.lock` is the real pin; the floors in `pyproject.toml` only stop a plain `pip install`
+resolving to an ancient release. Prefer `uv sync --locked` anywhere reproducibility matters.
+
+Python >= 3.11 is required, and the lock resolves in three bands — 3.11, 3.12–3.13, and
+3.14+ (numpy 2.4.6 on 3.11, 2.5.2 from 3.12). Note that **Ubuntu 22.04 ships Python 3.10**,
+below the floor — there, `uv sync` is the easy route because it fetches a suitable
+interpreter itself; a bare `pip install -e .` will fail on the Python version, not on the
+libraries. Ubuntu 24.04 ships 3.12 and needs nothing special. The wheels for the whole
+geospatial stack (GDAL, GEOS, PROJ via pyogrio/rasterio/shapely/pyproj) are manylinux, so no
+`apt-get install libgdal-dev` is needed.
+
+## Using it on your own data
+
+Clone this repository, then create one **workspace** per deployment. Everything a run reads
+and writes stays inside that workspace, so several organisations can share one checkout
+without touching each other's data or results.
+
+```bash
+cp -r workspaces/_template workspaces/fsd_PLACE_north
+# put your layers in workspaces/fsd_PLACE_north/data/raw/
+landrelease check   --config workspaces/fsd_PLACE_north/configs/run.yaml
+landrelease run-all --config workspaces/fsd_PLACE_north/configs/run.yaml
+```
+
+`check` validates every configured layer before anything runs - present, readable, has a
+CRS, carries the attribute columns it promised, geometries usable, hazards actually inside
+the boundary - and reports the scale the run implies (samples, spatial blocks, grid cells).
+It exits non-zero when something would stop or invalidate a run, so it can gate a script.
+Run it first, every time you change the data.
+
+```
+workspaces/fsd_PLACE_north/
+  configs/run.yaml      the config - it must sit in a `configs/` directory
+  data/raw/             YOUR INPUT LAYERS
+  data/outputs/         YOUR RESULTS: predictions.gpkg, metrics.json, models/
+```
+
+Nothing under `workspaces/` is version-controlled except the template, so `git pull` never
+touches your data and `git add` can never publish it. See `workspaces/README.md` for the
+input-layer requirements.
+
+A config's location fixes the root: `<workspace>/configs/run.yaml` roots the run at
+`<workspace>/`. A config anywhere else is **refused** rather than silently resolving one
+level up - which here would be a different deployment's workspace. Set `root:` explicitly if
+you need another layout. Every run logs the workspace it resolved to.
+
+## Configurations
+
+Configs layer with `extends:`, resolved against the declaring file's directory. Mappings
+merge key by key; lists replace wholesale.
+
+| file | owner | purpose |
+|---|---|---|
+| `configs/default.yaml` | ML developer | the paper-faithful reference: all five models, the 18-feature expanded set. Do not narrow it to suit a project phase. |
+| `configs/ml_phase.yaml` | ML developer | the current method: classical models only on the paper's 7 base features. Differs from the default in exactly two keys; `tests/test_config.py` asserts they do not drift apart. |
+| `workspaces/<name>/configs/run.yaml` | mine-action analyst | one deployment: `extends` the method config, then declares `paths`, `evaluation.study_areas`, `evaluation.risk_thresholds` and `predict.grid_resolution_m`. |
+
+**Where to change hyper-parameters.** `models`, `sampling`, `features`, `graph`,
+`evaluation.n_splits` and `evaluation.block_size_m` are *method* settings and belong in
+`configs/ml_phase.yaml`, shared by every deployment. Overriding one in a workspace is
+allowed but forks the method: that deployment's results are no longer comparable with any
+other, so do it only for a recorded reason.
+
+`synth` refuses to overwrite a layer it did not write - in particular one declaring
+`dataProvenance: real`. That override is call-site only (`synthetic.generate(cfg,
+overwrite_real=True)`); there is no config key and no CLI flag, for the same reason
+`allow_synthetic` has neither. To replace a real layer, move or delete it first. Layers
+`synth` writes carry `dataProvenance: synthetic`, so the guard recognises them as its own on
+a re-run.
+
+## Quickstart (with synthetic data)
+
+No real data is required to try the pipeline. A deterministic synthetic scene covering every
+layer of the paper's Table 1 is generated into a throwaway workspace and pushed through every
+stage. **Generate into a workspace, never into the repository's own `data/raw/`** — that is
+where a real corpus lives, and `synth` will refuse to overwrite one.
+
+```bash
+cp -r workspaces/_template workspaces/demo
+W=workspaces/demo/configs/run.yaml
+
+landrelease synth      --config $W   # 1. fabricate the raw layers
+landrelease check      --config $W   # 2. validate them (exits non-zero if a run would fail)
+landrelease run-all    --config $W   # 3. sample -> features -> train -> predict
+landrelease experiment --config $W   # 4. the paper's experiments; study areas NOT scored
+
+# 5. score any reserved study areas - opt-in; with study areas configured, each run is
+#    appended to the holdout log. The shipped template reserves none, so this is a no-op.
+landrelease experiment --config $W --holdout
+```
+
+Delete `workspaces/demo` when you are done; nothing under `workspaces/` is version-controlled.
+
+Individual stages are also exposed:
+
+```bash
+landrelease check    --config $W
+landrelease sample   --config $W
+landrelease features --config $W
+landrelease train    --config $W [--feature-set base|expanded]
+landrelease predict  --config $W [--model random_forest]
+```
+
+Outputs, all relative to the workspace:
+
+| Path | Contents |
+| --- | --- |
+| `data/raw/.synthetic_scene.json` | manifest of the layers `synth` wrote, so a later run knows its own output |
+| `data/processed/samples.parquet` | labelled sample points, tagged with the strategy and the hazard `label_state` behind each |
+| `data/processed/features.parquet` | the feature matrix |
+| `data/outputs/models/*.joblib` | trained model + preprocessing + provenance (which `label_state` values counted as positive) |
+| `data/outputs/models/*.joblib.sha256` | integrity digest, verified on load — a bundle without one is refused |
+| `data/outputs/metrics.json` | spatial cross-validation metrics |
+| `data/outputs/experiments.json` | sampling matrix, feature-set comparison, diagnostics, and the development/holdout split |
+| `data/outputs/holdout_evaluations.jsonl` | append-only record of every `--holdout` run, with a fingerprint of the settings used |
+| `data/outputs/predictions.gpkg` | risk grid with `risk`, `risk_level` and `risk_label` |
+
+## Feature sets
+
+The config declares each source layer once; `features.feature_set` then picks between the
+paper's two sets.
+
+| Set | Size | Columns |
+| --- | --- | --- |
+| `base` | 7 | distance to buildings / roads / waterways / border, elevation, population density, hill slope |
+| `expanded` | 18 | the above plus distance to financial, education, airport, health and controlled-area features, their nearest-hub types, and the distance to and death toll of the nearest recorded conflict |
+
+## Models
+
+| Config name | Model |
+| --- | --- |
+| `random_forest` | Random Forest |
+| `logistic_regression` | Logistic Regression |
+| `xgboost`, `lightgbm`, `catboost` | gradient boosting (optional extra) |
+| `fnn` | feedforward network, AdamW, early stopping on validation accuracy |
+| `gnn` | 2-layer graph convolution over the 5-NN location graph, unweighted |
+| `gnn_weighted` | the same graph, edges weighted by distance |
+
+The `fnn` and `gnn` models are implemented directly on NumPy (`src/landrelease/nn.py`), so the
+package needs no deep-learning framework. Their backward passes are verified against finite
+differences in `tests/test_nn.py`.
+
+## Coordinate reference systems
+
+Every geometric quantity — buffers, distances, block sizes, grid step — is in metres, so the
+working CRS must be projected and metre-denominated. `project.crs_metric: auto` resolves the
+UTM zone covering the data; an explicit national grid overrides it.
+
+**Do not use `EPSG:3857` (Web Mercator) for real data.** Its scale factor is `1 / cos(latitude)`,
+so a "500 m" buffer is 412 real metres at Kabul (34.5°N) and 490 at Phnom Penh (11.6°N) — and the
+error varies across a single country. The pipeline warns when it sees one.
+
+## Python API
+
+```python
+from landrelease.config import load_config
+from landrelease.pipeline import Pipeline
+
+# A workspace config, not configs/default.yaml: the latter roots the run at the repository,
+# where generate_synthetic() would be refused if a real hazard layer is present.
+cfg = load_config("workspaces/demo/configs/run.yaml")
+pipe = Pipeline(cfg)
+
+pipe.generate_synthetic()          # demo/testing only; refuses to overwrite data it did not write
+result = pipe.run_all()
+print(result.metrics)
+
+# Sampling matrix, feature sets, diagnostics. Study areas are excluded from the development
+# data and are not scored unless you ask; each ask is logged.
+report = pipe.run_experiments()
+report = pipe.run_experiments(holdout=True)
+```
+
+Validate a configuration without running a stage:
+
+```python
+from landrelease.check import check_config
+
+report = check_config(cfg)
+print(report.render())
+assert report.ok
+```
+
+## Layout
+
+```
+landrelease/
+├── configs/
+│   ├── default.yaml            # paper-faithful reference method (all five models, 18 features)
+│   └── ml_phase.yaml           # current method: classical models, 7 base features
+├── workspaces/                 # one directory per deployment; only _template is tracked
+│   └── _template/              # copy this to start; configs/run.yaml + data/{raw,…}
+├── data/{raw,interim,processed,outputs}   # this checkout's own scratch scene (git-ignored)
+├── src/landrelease/
+│   ├── config.py               # typed configuration loader, `extends:` layering, root resolution
+│   ├── check.py                # pre-flight validation of a deployment's input layers
+│   ├── crs.py                  # metric CRS resolution and validation
+│   ├── io.py                   # vector + raster read/write, geometry repair
+│   ├── provenance.py           # real/synthetic guards, both directions
+│   ├── synthetic.py            # deterministic scene generator + overwrite guard
+│   ├── hazards.py              # FSD/DMA completion reports -> the hazard layer
+│   ├── corpus_stats.py         # corpus characterisation helpers
+│   ├── sampling.py             # positive / random / hard / hybrid sampling, label semantics
+│   ├── features.py             # distance, nearest-hub, raster and slope features
+│   ├── graph.py                # 5-NN location graph + normalised adjacency
+│   ├── nn.py                   # NumPy feedforward and graph convolutional networks
+│   ├── models.py               # model registry + preprocessing
+│   ├── evaluation.py           # metrics, spatial CV, experiment matrix, diagnostics
+│   ├── pipeline.py             # end-to-end orchestration, model artifact integrity
+│   └── cli.py                  # command-line entrypoint
+├── parser/                     # FSD/DMA completion-report parser (.docx/.xlsx/.pdf)
+├── scripts/                    # one-off audits and repository tooling
+├── notebooks/                  # corpus overview
+├── reports/                    # assumptions (incl. deviations from the paper) + ethics
+└── tests/                      # pytest suite (runs on generated data only)
+```
+
+See [`reports/assumptions.md`](reports/assumptions.md) — which lists where this implementation
+deliberately departs from the paper — and [`reports/ethics_and_risks.md`](reports/ethics_and_risks.md)
+before any operational use.
+
+## Authors and license
+
+Created by **Copenhagen Hazard Mapping** and **GeoLambda GmbH**.
+
+Copyright 2026 Copenhagen Hazard Mapping and GeoLambda GmbH.
+
+Licensed under the Apache License, Version 2.0 — see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).
+
+To cite this software, see [`CITATION.cff`](CITATION.cff).

@@ -1,0 +1,500 @@
+# Copyright 2026 Copenhagen Hazard Mapping and GeoLambda GmbH
+# SPDX-License-Identifier: Apache-2.0
+
+"""Regression tests for the artifact- and path-handling guards.
+
+Each control here exists because the input it screens crosses a trust boundary: a CLI flag, a
+comment inside a mapping YAML, an id read out of a training log, a filename supplied by a
+partner organisation. None of them are hot paths, so nothing else in the suite would notice
+if a refactor dropped one - hence a test per control rather than a smoke test over the group.
+"""
+
+from __future__ import annotations
+
+import csv
+import fnmatch
+import importlib.util
+import io
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from landrelease.config import PathsCfg
+from landrelease.models import REGISTRY
+from landrelease.pipeline import ModelIntegrityError, _load_model, _model_path, _write_model
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+def _load(path: Path, name: str):
+    """Import a standalone script by path - these live outside any package."""
+    if not path.exists():  # pragma: no cover - guards a broken checkout
+        pytest.skip(f"script missing: {path}")
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+# --------------------------------------------------------------- model artifacts
+
+
+def test_every_registered_model_name_still_resolves(tmp_path):
+    """The validation must not narrow the set of models the CLI can actually predict with."""
+    for name in REGISTRY:
+        assert _model_path(tmp_path, name).parent == tmp_path.resolve()
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["../../../../tmp/evil", "/etc/passwd", "a/b", "..", "", "rf;rm -rf /", "rf.joblib"],
+)
+def test_model_name_cannot_be_a_path(tmp_path, name):
+    """``--model`` reaches ``joblib.load``, which executes the file; it may only name a model."""
+    with pytest.raises(ValueError):
+        _model_path(tmp_path, name)
+
+
+def test_model_round_trips_through_its_digest(tmp_path):
+    path = _write_model({"model": "payload"}, _model_path(tmp_path, "random_forest"))
+    assert path.with_suffix(path.suffix + ".sha256").exists()
+    assert _load_model(path) == {"model": "payload"}
+
+
+def test_a_tampered_artifact_is_refused(tmp_path):
+    path = _write_model({"model": "payload"}, _model_path(tmp_path, "random_forest"))
+    path.write_bytes(path.read_bytes() + b"\x00")
+    with pytest.raises(ModelIntegrityError, match="does not match its recorded digest"):
+        _load_model(path)
+
+
+def test_an_artifact_with_no_digest_is_refused(tmp_path):
+    """A bundle that appears in the models directory from elsewhere is not unpickled."""
+    path = _model_path(tmp_path, "fnn")
+    path.write_bytes(b"\x80\x04N.")
+    with pytest.raises(ModelIntegrityError, match="no .sha256"):
+        _load_model(path)
+
+
+def test_training_writes_a_digest_for_every_model(scene):
+    from landrelease.pipeline import Pipeline
+
+    pipe = Pipeline(scene)
+    result = pipe.run_training(pipe.run_features(pipe.run_sampling()))
+    assert result.model_paths
+    for path in result.model_paths.values():
+        assert path.with_suffix(path.suffix + ".sha256").exists(), path
+    # and the round trip the predict stage relies on still works end to end
+    assert pipe.run_predict().exists()
+
+
+# --------------------------------------------------------------- config path keys
+
+
+def test_path_key_lookup_is_restricted_to_declared_fields():
+    paths = PathsCfg()
+    assert paths.get("hazards") == Path("data/raw/hazards.gpkg")
+    for attribute in ["get", "has", "keys", "__class__", "__init__"]:
+        assert not paths.has(attribute)
+        with pytest.raises(KeyError):
+            paths.get(attribute)
+
+
+# --------------------------------------------------------------- inherited scripts
+
+
+@pytest.fixture(scope="module")
+def ingest_all():
+    return _load(REPO / "inherited/iraqpilot/scripts/Ingestion/ingest_all.py", "ingest_all")
+
+
+def test_every_shipped_mapping_still_resolves(ingest_all):
+    """Containment must not reject any real mapping - all 68 use relative ``cleaned/`` paths."""
+    mappings = sorted((REPO / "inherited/iraqpilot/mappings").glob("*.yaml"))
+    assert mappings, "no mapping YAMLs found"
+    for mapping in mappings:
+        _, _, cleaned = ingest_all.parse_yaml_header(mapping)
+        ingest_all.resolve_geojson(cleaned)
+
+
+@pytest.mark.parametrize(
+    "cleaned",
+    ["../../../../etc/passwd", "/etc/passwd", "cleaned/../../../../etc/hosts", "..\\..\\secret"],
+)
+def test_cleaned_file_comment_cannot_escape_the_project(ingest_all, cleaned):
+    """Whatever this names is read and POSTed to the broker, so it must stay inside the repo."""
+    with pytest.raises(ValueError):
+        ingest_all.resolve_geojson(cleaned)
+
+
+@pytest.fixture(scope="module")
+def fetch_model_jsons():
+    return _load(
+        REPO / "inherited/iraqpilot/scripts/evaluation/Model-evaluation/fetch_model_jsons.py",
+        "fetch_model_jsons",
+    )
+
+
+def test_model_urns_still_map_to_the_expected_filename(fetch_model_jsons):
+    assert (
+        fetch_model_jsons.model_id_to_filename("urn:ngsi-ld:TrainedModel:rf_h3_run17")
+        == "TrainedModel_rf_h3_run17.json"
+    )
+
+
+@pytest.mark.parametrize(
+    "model_id",
+    [
+        "urn:ngsi-ld:TrainedModel:../../../../../../etc/cron.d/x",
+        "urn:ngsi-ld:TrainedModel:/etc/cron.d/x",
+        "urn:ngsi-ld:TrainedModel:a/b",
+        "urn:ngsi-ld:TrainedModel:x\\y",
+    ],
+)
+def test_a_model_id_cannot_steer_the_write_out_of_the_output_dir(fetch_model_jsons, model_id):
+    with pytest.raises(ValueError):
+        fetch_model_jsons.model_id_to_filename(model_id)
+
+
+# --------------------------------------------------------------- parser CSV report
+
+
+@pytest.fixture(scope="module")
+def parser_module():
+    return _load(REPO / "parser/parse_completion_reports.py", "parse_completion_reports")
+
+
+@pytest.mark.parametrize("cell", ["=cmd|'/c calc'!A1", "+1+1", "-2+3", "@SUM(A1)"])
+def test_formula_cells_are_defused(parser_module, cell):
+    """``files`` carries partner-supplied filenames; the report is opened in a spreadsheet."""
+    assert parser_module.csv_safe(cell) == "'" + cell
+
+
+@pytest.mark.parametrize("cell", ["1 NTS Survey Report.pdf", "HA-A", "self_intersecting"])
+def test_ordinary_cells_are_untouched(parser_module, cell):
+    assert parser_module.csv_safe(cell) == cell
+
+
+def test_numeric_columns_are_not_escaped(parser_module):
+    """A legitimately negative residual must stay a number, not become a quoted string."""
+    assert "areaResidual" not in parser_module.CSV_TEXT_COLUMNS
+    for column in ("vertices", "areaComputed", "areaReported", "itemsFound"):
+        assert column not in parser_module.CSV_TEXT_COLUMNS
+    assert parser_module.csv_safe(-813.2) == -813.2
+
+
+def test_the_written_report_survives_a_round_trip(parser_module):
+    """Escaping changes what a spreadsheet evaluates, not what a CSV reader reads back."""
+    row = {"stem": "x", "files": "=evil.pdf", "flags": "self_intersecting", "vertices": 25}
+    buffer = io.StringIO()
+    writer = csv.DictWriter(buffer, fieldnames=list(row))
+    writer.writeheader()
+    writer.writerow(
+        {k: (parser_module.csv_safe(v) if k in parser_module.CSV_TEXT_COLUMNS else v)
+         for k, v in row.items()}
+    )
+    back = next(iter(csv.DictReader(io.StringIO(buffer.getvalue()))))
+    assert back["files"] == "'=evil.pdf"
+    assert back["vertices"] == "25"
+
+
+# --------------------------------------------------------------- what may be published
+
+#: Lines carrying this marker are the guard's own pattern definitions. Only these are
+#: exempt - skipping the whole file, as an earlier version did, hid a real record id that had
+#: been written into a test in this very module.
+_GUARD_EXEMPT = "publication-guard-pattern"
+
+#: Absolute paths and usernames identify a machine and the people who use it. In a repository
+#: that is cloned by other organisations they are a disclosure, not a portability wart: the
+#: path that prompted this test named a developer, an employer and a client engagement, and
+#: pinned a suite of guard tests to one laptop, where they passed while skipping everywhere else.
+_IDENTIFYING = re.compile(  # publication-guard-pattern
+    r"/Users/|/home/[a-z]|[A-Za-z]:\\\\Users\\\\"          # publication-guard-pattern
+    r"|~/(?:Downloads|Documents|Desktop|Library)"     # publication-guard-pattern
+)
+
+#: Hazard evidence, in the forms it actually leaks in. Each pattern below caught something
+#: real: an MGRS lifted from a completion report and used as a docstring "format example", a
+#: survey traverse quoted verbatim in a report, and record ids scattered through analysis
+#: notes. Coordinates are bounded to the corpus region so ordinary numbers do not trip it.
+_HAZARD_EVIDENCE = {
+    "MGRS grid reference": re.compile(r"\b\d{1,2}\s?[C-HJ-NP-X]\s?[A-HJ-NP-Z]{2}\s?\d{6,10}\b"),  # publication-guard-pattern
+    "coordinate in the corpus region": re.compile(r"\b(?:3[2-7]|4[2-8])\.\d{4,}"),  # publication-guard-pattern
+    "hazard record id": re.compile(r"\bH[AZ][-_ ]?(?:CI[-_ ]?)?\d{3,6}\b"),
+}
+
+#: Values that look like evidence but are invented, and are load-bearing where they appear:
+#: the MGRS parsing example and its expected output, the pseudonymised record ids in the
+#: reports, and the fabricated ids the provenance guard is tested against.
+_INVENTED = re.compile(
+    r"38SLE\s?1234567890|3967890|312345"
+    r"|38SLE\s?100[0-4]0100[0-4]0"          # the invented traverse in guard_consolidation.md
+    r"|HA-[A-Z](?:\d{2})?\b"                # pseudonymised records in the reports
+    r"|HA-nnnn|H[AZ][-_ ](?:CI[-_ ]|CL[-_ ])?000\d"   # documented invented-id convention
+    r"|SYN-"
+)
+
+#: Suffixes the content scanners read. `""` covers suffix-less files - `.gitignore`, `LICENSE`,
+#: `NOTICE`, `.gitkeep` - and `.lock` covers `uv.lock`, which records resolved URLs and can
+#: carry an absolute `file://` path from a local override. `.gitignore` earns its place by
+#: being the file most likely to be edited under pressure, and the one whose failure is silent.
+_SCAN_SUFFIXES = {"", ".py", ".yaml", ".yml", ".toml", ".md", ".json", ".jsonl", ".cfg", ".txt",
+                  ".ipynb", ".lock"}
+#: Directories the content scanners do not descend into. Named by *kind*, not by tool: any
+#: hidden directory is machine-local by convention and is never published (asserted by
+#: `test_no_hidden_directory_is_tracked`), so listing individual editor or agent directories
+#: here would only date the file. `workspaces/` holds per-deployment data, also unpublished.
+_SCAN_SKIP = {"__pycache__", "workspaces"}
+
+
+def _is_scannable(path: Path) -> bool:
+    """True when `path` is a file the content scanners should read.
+
+    The hidden-directory test is applied to the path *relative to the repository*, and to its
+    directory components only. Both halves matter: a hidden **file** at the root is scannable,
+    and an absolute path is not judged by its ancestors - a checkout beneath any hidden
+    directory (a CI cache, a per-user config tree) would otherwise make every file
+    unscannable and let all three content guards pass having read nothing.
+    """
+    try:
+        relative = path.relative_to(REPO)
+    except ValueError:  # pragma: no cover - defensive; scanners only walk REPO
+        relative = path
+    parts = relative.parts
+    if set(parts) & _SCAN_SKIP or any(part.startswith(".") for part in parts[:-1]):
+        return False
+    return path.is_file() and path.suffix in _SCAN_SUFFIXES
+
+
+def _is_text(path: Path) -> bool:
+    """True when `path` looks like text: no NUL byte in its first block.
+
+    Widening the suffix set to include extensionless files brings in local binary state -
+    a coverage database, a directory-metadata file - which carry absolute paths and would be
+    reported as leaks. Filtering on *content* rather than on name keeps the scanners
+    tool-agnostic, and does not narrow which directories they read.
+    """
+    try:
+        return b"\x00" not in path.read_bytes()[:4096]
+    except OSError:  # pragma: no cover - unreadable file
+        return False
+
+
+def _scannable_files():
+    """Every file the content scanners read, refusing to yield an empty set.
+
+    A guard that scans nothing passes. The three scanners below all assert the *absence* of
+    offenders, so an empty walk is indistinguishable from a clean repository; this is where
+    that is caught, once, rather than in each of them.
+    """
+    files = [path for path in REPO.rglob("*") if _is_scannable(path) and _is_text(path)]
+    assert files, (
+        f"the content scanners resolved no files under {REPO} - they would pass having read "
+        "nothing. Check _SCAN_SKIP and _SCAN_SUFFIXES."
+    )
+    return files
+
+
+def test_no_absolute_home_path_is_committed():
+    """Guards every file that would reach a clone, not just the one that was wrong once."""
+    offenders = []
+    for path in _scannable_files():
+        for number, line in enumerate(path.read_text(errors="ignore").splitlines(), 1):
+            if _GUARD_EXEMPT in line:
+                continue
+            if _IDENTIFYING.search(line):
+                offenders.append(f"{path.relative_to(REPO)}:{number}: {line.strip()[:90]}")
+    assert not offenders, (
+        "absolute home paths must not be committed - use a relative path, an environment "
+        "variable, or a generated fixture:\n  " + "\n  ".join(offenders)
+    )
+
+
+#: Place names from the corpus region. Scoped deliberately: the same names appear as *column
+#: names* in `inherited/*/mappings/` for public IOM/HDX datasets on displacement, where they
+#: are schema rather than evidence, so those are not scanned.
+_PLACE_NAMES = re.compile(  # publication-guard-pattern
+    r"\b(PLACE|PLACE|PLACE|PLACE|PLACE|PLACE|PLACE|PLACE|PLACE|PLACE|PLACE"  # publication-guard-pattern
+    r"|Tal\s*Al?reem)\b", re.IGNORECASE)  # publication-guard-pattern
+
+_PLACE_SCAN_ROOTS = ("reports", "src", "parser", "scripts", "tests", "configs", "workspaces")
+
+
+def test_no_corpus_place_names_are_committed():
+    """A place name plus a record count is still a statement about where contamination is."""
+    offenders = []
+    for root in _PLACE_SCAN_ROOTS:
+        for path in _scannable_files():
+            if not path.is_relative_to(REPO / root):
+                continue
+            for number, line in enumerate(path.read_text(errors="ignore").splitlines(), 1):
+                if _GUARD_EXEMPT in line:
+                    continue
+                match = _PLACE_NAMES.search(line)
+                if match:
+                    offenders.append(f"{path.relative_to(REPO)}:{number}: {match.group(0)!r}")
+    assert not offenders, (
+        "corpus place names must not be committed - withhold them or use a placeholder such "
+        "as <CORRIDOR> / <SITE-1>:\n  " + "\n  ".join(offenders)
+    )
+
+
+def test_no_hazard_evidence_is_committed():
+    """Coordinates and record ids identify contaminated ground and must stay out of the repo.
+
+    The corpus files are excluded by .gitignore; this covers the other route, which is the one
+    that actually happened - real values copied into source comments, docstrings and analysis
+    notes, where no ignore rule can reach them.
+    """
+    offenders = []
+    for path in _scannable_files():
+        for number, line in enumerate(path.read_text(errors="ignore").splitlines(), 1):
+            if _GUARD_EXEMPT in line:
+                continue
+            for label, pattern in _HAZARD_EVIDENCE.items():
+                match = pattern.search(line)
+                if match and not _INVENTED.search(line):
+                    offenders.append(
+                        f"{path.relative_to(REPO)}:{number}: {label}: {match.group(0)!r}"
+                        f"  in: {line.strip()[:70]}"
+                    )
+    assert not offenders, (
+        "hazard evidence must not be committed. Replace it with an invented value, withhold "
+        "it, or move it to a data file beside the corpus:\n  " + "\n  ".join(offenders)
+    )
+
+
+# --------------------------------------------------------------- what a clone receives
+
+def _ignore_rules():
+    """The deny rules, read from `.gitignore` rather than restated here.
+
+    The tests below check that the rules in that file are *effective*, not that a second copy
+    of them agrees with the first. A rule that is missing from `.gitignore` is missing from
+    this list too - completeness is what the content scanners above cover, from the other side.
+    """
+    globs, directories = [], []
+    for line in (REPO / ".gitignore").read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith(("#", "!")):
+            continue
+        if line.startswith("*.") and not line.endswith("/"):
+            globs.append(line)
+        elif line.endswith("/") and "/" not in line[:-1] and not line.startswith("*"):
+            directories.append(line[:-1])
+    return globs, directories
+
+
+def _published_paths(probe_dir):
+    """Every path a clone would receive, as git itself resolves it.
+
+    Two sources, because they fail differently: the working tree filtered through the ignore
+    rules (what a first commit would pick up), and - once the repository exists - the index,
+    which keeps carrying a file that was tracked before a rule was written for it.
+
+    `core.excludesFile=/dev/null` is deliberate. A personal global ignore on the author's
+    machine would otherwise make this pass here and fail for whoever clones it.
+    """
+    if shutil.which("git") is None:  # pragma: no cover - git absent in the environment
+        pytest.skip("git is not installed")
+
+    def run(*args, git_dir):
+        result = subprocess.run(
+            ["git", "-c", "core.excludesFile=/dev/null", "--git-dir", str(git_dir),
+             "--work-tree", str(REPO), *args],
+            cwd=REPO, capture_output=True, text=True,
+        )
+        assert result.returncode == 0, result.stderr
+        return [Path(p) for p in result.stdout.split("\0") if p]
+
+    subprocess.run(["git", "init", "-q", str(probe_dir)], check=True, capture_output=True)
+    paths = run("ls-files", "--others", "--exclude-standard", "-z", git_dir=probe_dir / ".git")
+    if (REPO / ".git").is_dir():
+        paths += run("ls-files", "--cached", "-z", git_dir=REPO / ".git")
+    assert paths, "resolved no publishable files at all - the probe is not working"
+    return sorted(set(paths))
+
+
+def test_no_data_file_would_reach_a_clone(tmp_path):
+    """The ignore rules are only a promise until something checks that git agrees with them.
+
+    PROVENANCE.md tells a reader that a clone contains no coordinates and no record ids. The
+    scanners above enforce that for values pasted into source; this enforces it for the files
+    themselves, which is the route the rules were written for and the one nothing tested.
+    """
+    globs, _ = _ignore_rules()
+    offenders = [
+        f"{path}  (matches {glob!r} in .gitignore)"
+        for path in _published_paths(tmp_path / "probe")
+        for glob in globs
+        if fnmatch.fnmatch(path.name, glob)
+    ]
+    assert not offenders, (
+        "these files would reach a clone despite a rule denying them - the corpus is "
+        "restricted material and must stay outside the repository:\n  " + "\n  ".join(offenders)
+    )
+
+
+#: Hidden paths that are genuinely part of the project and may be tracked. Everything else
+#: beginning with a dot is machine-local state and belongs to the developer, not the repo.
+_ALLOWED_HIDDEN = {".gitignore", ".pre-commit-config.yaml", ".github"}
+
+
+def test_no_hidden_directory_is_tracked():
+    """No machine-local state may be tracked, whatever tool happens to have produced it.
+
+    Editor and agent directories are excluded through the developer's *global* ignore file,
+    not through this repository's `.gitignore`, so a test that reads `.gitignore` cannot see
+    the rule and would be red for the wrong reason. This asserts the outcome instead: whatever
+    the mechanism, nothing hidden is in the index. Naming individual tools would only have to
+    be revised each time someone adopts a different one - and would put their names in a
+    published repository.
+    """
+    if shutil.which("git") is None:  # pragma: no cover - git absent in the environment
+        pytest.skip("git is not installed")
+    if not (REPO / ".git").is_dir():  # pragma: no cover - running from an export
+        pytest.skip("not a git repository")
+
+    result = subprocess.run(
+        ["git", "ls-files", "-z"], cwd=REPO, capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    tracked = [Path(x) for x in result.stdout.split("\0") if x]
+    assert tracked, "git ls-files returned nothing - the check would pass vacuously"
+
+    offenders = sorted(
+        str(path) for path in tracked
+        if path.parts[0].startswith(".") and path.parts[0] not in _ALLOWED_HIDDEN
+    )
+    assert not offenders, (
+        "hidden paths are tracked. Editor and agent state is machine-local and must not be "
+        "published; exclude it through your global ignore file, and `git rm --cached` "
+        "whatever is already in the index:\n  " + "\n  ".join(offenders)
+    )
+
+
+def test_no_denied_directory_would_reach_a_clone(tmp_path):
+    """Every directory rule in `.gitignore` must actually hold against the working tree.
+
+    Machine-local editor and agent state is covered separately, by
+    `test_no_hidden_directory_is_tracked`, because it is excluded through the developer's
+    global ignore file rather than through this repository's `.gitignore`.
+    """
+    _, directories = _ignore_rules()
+    denied = set(directories)
+    offenders = [
+        f"{path}  (inside {sorted(set(path.parts) & denied)[0]}/)"
+        for path in _published_paths(tmp_path / "probe")
+        if set(path.parts) & denied
+    ]
+    assert not offenders, (
+        "a file under a denied directory would reach a clone:\n  " + "\n  ".join(offenders)
+    )
+
+

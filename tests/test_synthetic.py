@@ -1,0 +1,198 @@
+# Copyright 2026 Copenhagen Hazard Mapping and GeoLambda GmbH
+# SPDX-License-Identifier: Apache-2.0
+
+from __future__ import annotations
+
+import numpy as np
+
+from landrelease import io
+
+LAYERS = [
+    "boundary", "hazards", "roads", "waterways", "buildings",
+    "financial", "education", "airports", "health", "control_areas", "conflicts",
+    "elevation", "population",
+]
+
+
+def test_every_layer_of_the_feature_table_exists(scene):
+    for key in LAYERS:
+        assert scene.path(key).exists(), f"missing layer: {key}"
+
+
+def test_hazard_polygons_are_valid_and_counted(scene):
+    hazards = io.read_vec(scene.path("hazards"))
+    assert len(hazards) == scene.synthetic.n_hazards
+    assert (hazards.geometry.area > 0).all()
+    assert hazards.geometry.is_valid.all(), "invalid hazard polygons would break the union"
+    assert hazards.geometry.union_all().area > 0
+
+
+def test_categorical_layers_carry_their_type_field(scene):
+    for key, field in [("education", "amenity"), ("airports", "aeroway"), ("health", "amenity"),
+                       ("control_areas", "authority")]:
+        layer = io.read_vec(scene.path(key))
+        assert field in layer.columns, f"{key} has no {field} column"
+        assert layer[field].notna().all()
+        assert layer[field].nunique() > 1
+
+
+def test_conflicts_carry_an_estimated_death_toll(scene):
+    conflicts = io.read_vec(scene.path("conflicts"))
+    assert "best" in conflicts.columns
+    assert (conflicts["best"] > 0).all()
+
+
+def test_scene_is_written_in_the_configured_metric_crs(scene):
+    from landrelease import crs as crs_mod
+
+    hazards = io.read_vec(scene.path("hazards"))
+    assert str(hazards.crs) == scene.synthetic.crs
+    # `crs_metric: auto` must resolve back to the same zone, so nothing gets reprojected
+    assert crs_mod.resolve("auto", hazards) == scene.synthetic.crs
+
+
+def test_rasters_are_readable_and_finite(scene):
+    for key in ["elevation", "population"]:
+        arr, _transform, crs = io.read_raster(scene.path(key))
+        assert arr.shape == (scene.synthetic.raster_size, scene.synthetic.raster_size)
+        assert np.isfinite(arr).all()
+        assert crs is not None
+
+
+def test_generation_is_deterministic(cfg):
+    from landrelease import synthetic
+
+    synthetic.generate(cfg)
+    a, _, _ = io.read_raster(cfg.path("elevation"))
+    hazards_a = io.read_vec(cfg.path("hazards")).geometry.area.to_numpy()
+    synthetic.generate(cfg)
+    b, _, _ = io.read_raster(cfg.path("elevation"))
+    hazards_b = io.read_vec(cfg.path("hazards")).geometry.area.to_numpy()
+    assert np.allclose(a, b)
+    assert np.allclose(hazards_a, hazards_b)
+
+
+# --------------------------------------------------------------- overwrite guard
+
+
+def test_every_generated_vector_layer_declares_synthetic_provenance(scene):
+    """The generator must obey the convention it enforces.
+
+    The overwrite guard probes each vector target for a declared provenance before consulting
+    the manifest, so unlabelled output left that convention inapplicable to the generator's own
+    data - and `landrelease check` warned about a missing column on a scene it had just made.
+    Rasters carry no attribute table and are excluded.
+    """
+    from landrelease import synthetic
+    from landrelease.provenance import PROVENANCE_FIELD, SYNTHETIC, declares_real
+
+    checked = 0
+    for key, path in synthetic.scene_targets(scene).items():
+        if path.suffix.lower() not in synthetic._VECTOR_SUFFIXES:
+            continue
+        layer = io.read_vec(path)
+        assert PROVENANCE_FIELD in layer.columns, f"{key} carries no {PROVENANCE_FIELD}"
+        values = set(layer[PROVENANCE_FIELD])
+        assert values == {SYNTHETIC}, f"{key} declares {values}, expected {{{SYNTHETIC!r}}}"
+        # and the stamp must never itself trip the guard it feeds
+        assert not declares_real(layer[PROVENANCE_FIELD].tolist())
+        checked += 1
+    assert checked == 11, f"expected 11 vector layers in the scene, stamped {checked}"
+
+
+def test_scene_layers_matches_what_generate_actually_writes(scene):
+    """``SCENE_LAYERS`` drives the guard, so it must not drift from the real output."""
+    from landrelease import synthetic
+
+    assert set(synthetic.SCENE_LAYERS) == set(LAYERS)
+    for path in synthetic.scene_targets(scene).values():
+        assert path.exists(), path
+
+
+def test_regenerating_its_own_scene_is_allowed(scene):
+    """``synth`` has to stay re-runnable; only foreign data is protected."""
+    from landrelease import synthetic
+
+    synthetic.generate(scene)  # must not raise
+
+
+def test_a_real_hazard_layer_is_never_overwritten(scene):
+    """The accident this guards: importing the real corpus, then re-running ``synth``."""
+    import geopandas as gpd
+    import pytest
+
+    from landrelease import synthetic
+    from landrelease.provenance import PROVENANCE_FIELD, REAL, RealDataOverwriteError
+
+    hazards = io.read_vec(scene.path("hazards"))
+    hazards[PROVENANCE_FIELD] = REAL
+    io.write_vec(hazards, scene.path("hazards"))
+    before = scene.path("hazards").read_bytes()
+
+    with pytest.raises(RealDataOverwriteError, match=PROVENANCE_FIELD):
+        synthetic.generate(scene)
+    assert scene.path("hazards").read_bytes() == before, "guard raised but the file changed"
+    assert (gpd.read_file(scene.path("hazards"))[PROVENANCE_FIELD] == REAL).all()
+
+
+def test_a_declared_layer_outranks_the_manifest(scene):
+    """A real layer copied onto a path a previous run claimed must still be protected."""
+    import pytest
+
+    from landrelease import synthetic
+    from landrelease.provenance import PROVENANCE_FIELD, REAL, RealDataOverwriteError
+
+    assert synthetic._manifest_path(scene).exists(), "the scene fixture should have written one"
+    assert str(scene.path("hazards").resolve()) in synthetic._previously_generated(scene)
+
+    hazards = io.read_vec(scene.path("hazards"))
+    hazards[PROVENANCE_FIELD] = REAL
+    io.write_vec(hazards, scene.path("hazards"))
+    with pytest.raises(RealDataOverwriteError):
+        synthetic.generate(scene)
+
+
+def test_foreign_layers_without_provenance_are_caught_by_the_manifest(scene):
+    """Real roads or an elevation raster carry no provenance field of their own."""
+    import pytest
+
+    from landrelease import synthetic
+    from landrelease.provenance import RealDataOverwriteError
+
+    synthetic._manifest_path(scene).unlink()
+    with pytest.raises(RealDataOverwriteError, match="not written by this generator"):
+        synthetic.generate(scene)
+
+
+def test_the_override_is_keyword_only_and_works(scene):
+    import inspect
+
+    from landrelease import synthetic
+    from landrelease.provenance import PROVENANCE_FIELD, REAL, SYNTHETIC
+
+    parameter = inspect.signature(synthetic.generate).parameters["overwrite_real"]
+    assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
+
+    hazards = io.read_vec(scene.path("hazards"))
+    hazards[PROVENANCE_FIELD] = REAL
+    io.write_vec(hazards, scene.path("hazards"))
+    synthetic.generate(scene, overwrite_real=True)
+    # The override rewrote the layer, so the `real` stamp is replaced by the generator's own.
+    assert (io.read_vec(scene.path("hazards"))[PROVENANCE_FIELD] == SYNTHETIC).all()
+
+
+def test_the_override_has_no_config_or_cli_channel():
+    """Rule 3's reasoning applies here too: the decision has to be visible in code."""
+    import argparse
+    from pathlib import Path
+
+    from landrelease.cli import build_parser
+
+    # Anchored to the repo, not the working directory: pytest may be invoked from anywhere.
+    repo = Path(__file__).resolve().parents[1]
+    source = (repo / "src" / "landrelease" / "config.py").read_text()
+    assert "overwrite_real" not in source, "no config key may carry this override"
+
+    actions = {a.dest for a in build_parser()._subparsers._group_actions[0].choices["synth"]._actions}
+    assert "overwrite_real" not in actions, "no CLI flag may carry this override"
+    assert isinstance(build_parser(), argparse.ArgumentParser)

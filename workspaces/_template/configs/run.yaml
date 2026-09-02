@@ -1,0 +1,63 @@
+# Deployment config for one workspace.
+#
+# Copy the whole `_template` directory, rename it, and edit the keys below. This file must
+# stay in a `configs/` directory one level inside the workspace - that is what roots every
+# relative path at the workspace rather than somewhere else in the checkout.
+#
+#   cp -r workspaces/_template workspaces/fsd_PLACE_north
+#   landrelease run-all --config workspaces/fsd_PLACE_north/configs/run.yaml
+#
+# Everything not listed here is inherited from the method config named below, which is shared
+# by every deployment and updated with `git pull`. Only override a method setting when you
+# mean to make this deployment incomparable to the others.
+
+# Relative to THIS file, so the workspace must stay inside the checkout. Move it
+# elsewhere and make this an absolute path instead.
+extends: ../../../configs/ml_phase.yaml
+
+# ---------------------------------------------------------------------------- inputs
+# Relative paths resolve against the workspace. Point these at absolute paths on a controlled
+# mount if the corpus must not live inside the checkout.
+paths:
+  hazards:    data/raw/hazards.gpkg
+  boundary:   data/raw/boundary.gpkg
+  roads:      data/raw/roads.gpkg
+  waterways:  data/raw/waterways.gpkg
+  buildings:  data/raw/buildings.gpkg
+  elevation:  data/raw/elevation.tif
+  population: data/raw/population.tif
+  # Optional layers - delete a line to leave the layer out entirely.
+  # education:     data/raw/education.gpkg
+  # airports:      data/raw/airports.gpkg
+  # health:        data/raw/health.gpkg
+  # control_areas: data/raw/control_areas.gpkg
+  # conflicts:     data/raw/conflicts.gpkg
+  # financial:     data/raw/financial.gpkg
+
+evaluation:
+  # Regions held out of training entirely, then scored - the honest answer to "would this
+  # help in a district we have no records for?". Leave empty until you have a region to
+  # reserve, and then look at the result as few times as possible: every look spends some of
+  # what makes it a held-out set.
+  study_areas: []
+  # - name: north_district
+  #   bounds: [minx, miny, maxx, maxy]
+  #   crs: EPSG:4326          # or the projected CRS the bounds are given in
+  #   description: no completion reports on record
+
+  # Cut-offs between the five reported risk classes. Operational policy, not a model
+  # setting: lowering the first threshold widens what is flagged for survey.
+  risk_thresholds: [0.1, 0.2, 0.4, 0.6]
+
+predict:
+  # Cell size of the exported risk grid, in metres.
+  grid_resolution_m: 250
+
+# ---------------------------------------------------------------------------- overrides
+# Hyper-parameters are inherited from the method config. Override here only for a documented
+# reason specific to this deployment, and record the reason - a workspace that quietly tunes
+# its own model can no longer be compared with any other.
+#
+# models:
+#   random_forest:
+#     n_estimators: 800

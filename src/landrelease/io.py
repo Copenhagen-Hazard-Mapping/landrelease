@@ -1,0 +1,174 @@
+# Copyright 2026 Copenhagen Hazard Mapping and GeoLambda GmbH
+# SPDX-License-Identifier: Apache-2.0
+
+"""Vector and raster I/O helpers.
+
+Thin, dependency-isolating wrappers around geopandas and rasterio so the rest of the
+pipeline never touches those libraries directly. Every reader can optionally reproject to a
+target CRS, which keeps all downstream geometry in the metric CRS declared in the config.
+"""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from typing import Iterable, List, Optional, Sequence, Tuple
+
+import geopandas as gpd
+import numpy as np
+import rasterio
+import shapely
+from rasterio.transform import Affine
+
+log = logging.getLogger(__name__)
+
+
+# --------------------------------------------------------------------------- vectors
+
+
+def repair_geometries(gdf: gpd.GeoDataFrame, label: str = "layer") -> gpd.GeoDataFrame:
+    """Drop null/empty geometries and repair invalid ones.
+
+    Hazard polygons digitised over decades by many different organisations routinely contain
+    self-intersections. GEOS refuses to union such a layer - it raises ``TopologyException`` -
+    which would take down the whole sampling stage, so invalid rings are rebuilt with
+    ``make_valid`` before anything else touches them.
+    """
+    if len(gdf) == 0:
+        return gdf
+    geoms = gdf.geometry
+    # Tested through shapely rather than GeoSeries.notna(), which warns whenever the series
+    # holds empty geometries. An empty ring is just as unusable here as a missing one.
+    array = geoms.to_numpy()
+    usable = ~shapely.is_missing(array) & ~shapely.is_empty(array)
+    if not bool(usable.all()):
+        log.warning("%s: dropping %d null/empty geometr(ies)", label, int((~usable).sum()))
+        gdf = gdf[usable]
+        geoms = gdf.geometry
+    invalid = ~geoms.is_valid
+    if invalid.any():
+        log.warning("%s: repairing %d invalid geometr(ies)", label, int(invalid.sum()))
+        repaired = geoms.to_numpy().copy()
+        repaired[invalid.to_numpy()] = shapely.make_valid(geoms[invalid].to_numpy())
+        gdf = gdf.set_geometry(gpd.GeoSeries(repaired, index=gdf.index, crs=gdf.crs))
+        still_empty = gdf.geometry.is_empty
+        if still_empty.any():
+            log.warning("%s: dropping %d geometr(ies) that could not be repaired", label, int(still_empty.sum()))
+            gdf = gdf[~still_empty]
+    return gdf
+
+
+def read_vec(path: str | Path, crs: Optional[str] = None, repair: bool = True) -> gpd.GeoDataFrame:
+    """Read a vector file, repairing invalid geometry and optionally reprojecting to ``crs``."""
+    path = Path(path)
+    gdf = gpd.read_file(path)
+    if repair:
+        gdf = repair_geometries(gdf, label=path.name)
+    if crs is not None and gdf.crs is not None and str(gdf.crs) != str(crs):
+        gdf = gdf.to_crs(crs)
+    elif crs is not None and gdf.crs is None:
+        log.warning("%s has no CRS; assuming %s", path.name, crs)
+        gdf = gdf.set_crs(crs)
+    return gdf
+
+
+def read_field_values(path: str | Path, field: str) -> Optional[List]:
+    """Values of a single attribute, or ``None`` when the layer has no such field.
+
+    Reads one column and no geometry, which is what makes it cheap enough to run as a
+    pre-flight check rather than a full load. ``None`` and ``[]`` mean different things: no
+    such field, versus a field that is present and empty.
+
+    Returns ``None`` for anything that cannot be opened at all. The callers are guards
+    deciding whether a file is safe to overwrite, and an unreadable file carries no claim
+    worth honouring - the alternative, refusing on any read error, would wedge the generator
+    behind a truncated leftover with no way out but a manual delete.
+    """
+    path = Path(path)
+    if not path.exists():
+        return None
+    try:
+        frame = gpd.read_file(path, columns=[field], ignore_geometry=True)
+    except (TypeError, ValueError):
+        # An engine that does not accept `columns=`; fall back to a full read.
+        try:
+            frame = gpd.read_file(path)
+        except Exception:  # noqa: BLE001 - see docstring: unreadable means "no claim"
+            log.warning("%s could not be read while checking for %r", path.name, field)
+            return None
+    except Exception:  # noqa: BLE001 - see docstring
+        log.warning("%s could not be read while checking for %r", path.name, field)
+        return None
+    if field not in frame.columns:
+        return None
+    return frame[field].tolist()
+
+
+def write_vec(gdf: gpd.GeoDataFrame, path: str | Path, **kwargs) -> Path:
+    """Write a GeoDataFrame, creating parent directories as needed."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    driver = kwargs.pop("driver", _driver_for(path))
+    gdf.to_file(path, driver=driver, **kwargs)
+    return path
+
+
+def _driver_for(path: Path) -> str:
+    suffix = path.suffix.lower()
+    return {".gpkg": "GPKG", ".geojson": "GeoJSON", ".json": "GeoJSON", ".shp": "ESRI Shapefile"}.get(suffix, "GPKG")
+
+
+# --------------------------------------------------------------------------- rasters
+
+
+def write_raster(path: str | Path, array: np.ndarray, transform: Affine, crs: str, nodata: Optional[float] = None) -> Path:
+    """Write a single-band float32 raster."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    array = np.asarray(array, dtype="float32")
+    with rasterio.open(
+        path,
+        "w",
+        driver="GTiff",
+        height=array.shape[0],
+        width=array.shape[1],
+        count=1,
+        dtype="float32",
+        crs=crs,
+        transform=transform,
+        nodata=nodata,
+    ) as dst:
+        dst.write(array, 1)
+    return path
+
+
+def sample_raster(path: str | Path, xy: Sequence[Tuple[float, float]]) -> np.ndarray:
+    """Sample band-1 raster values at the given ``(x, y)`` coordinates.
+
+    Points outside the raster (or on nodata) are returned as ``np.nan``.
+    """
+    coords: List[Tuple[float, float]] = [(float(x), float(y)) for x, y in xy]
+    if not coords:
+        return np.empty(0, dtype="float64")
+    with rasterio.open(Path(path)) as src:
+        nodata = src.nodata
+        values = np.array([v[0] for v in src.sample(coords)], dtype="float64")
+    if nodata is not None:
+        values = np.where(values == nodata, np.nan, values)
+    return values
+
+
+def read_raster(path: str | Path) -> Tuple[np.ndarray, Affine, Optional[str]]:
+    """Read band-1 of a raster as ``(array, transform, crs)`` with nodata as NaN."""
+    with rasterio.open(Path(path)) as src:
+        array = src.read(1).astype("float64")
+        if src.nodata is not None:
+            array = np.where(array == src.nodata, np.nan, array)
+        crs = str(src.crs) if src.crs is not None else None
+        return array, src.transform, crs
+
+
+def transform_from_bounds(bounds: Iterable[float], width: int, height: int) -> Affine:
+    """Build an affine transform mapping pixel indices to ``(minx, miny, maxx, maxy)``."""
+    minx, miny, maxx, maxy = (float(b) for b in bounds)
+    return rasterio.transform.from_bounds(minx, miny, maxx, maxy, width, height)

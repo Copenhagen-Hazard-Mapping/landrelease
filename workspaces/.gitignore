@@ -1,0 +1,14 @@
+# Deny by default. Everything a deployment puts here - hazard layers, covariates, configs,
+# trained models, risk grids - stays local to the machine it was created on and never reaches
+# this repository. Hazard evidence carries device-level coordinates for live contaminated
+# ground (reports/ethics_and_risks.md, "Data sensitivity"); git preserves neither the file
+# modes it was given nor any later decision to withdraw it.
+#
+# Only the template and this file are tracked.
+# Leading slashes matter: a bare `*` in a nested .gitignore matches at every level, which
+# would re-exclude the template's own subdirectories after `!_template/` re-included it.
+# Anchoring to this directory keeps the rule to the workspaces themselves.
+/*
+!/.gitignore
+!/README.md
+!/_template/

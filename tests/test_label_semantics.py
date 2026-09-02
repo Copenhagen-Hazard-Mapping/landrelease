@@ -1,0 +1,163 @@
+# Copyright 2026 Copenhagen Hazard Mapping and GeoLambda GmbH
+# SPDX-License-Identifier: Apache-2.0
+
+"""What ``label = 1`` is allowed to mean.
+
+The hazard corpus records three outcomes, and they are not interchangeable. ``positive``
+means items were found. ``zero`` means a findings list was parsed and was empty - the ground
+was surveyed and found *clear*. ``unknown`` means the report does not say. Sampling a
+positive inside a ``zero`` polygon teaches the opposite of what that record establishes,
+which is the failure these tests exist to prevent.
+"""
+
+from __future__ import annotations
+
+import geopandas as gpd
+import numpy as np
+import pytest
+from shapely.geometry import Point
+
+from landrelease import io, sampling
+from landrelease.config import LABEL_STATES, SamplingCfg
+
+REPO_HAZARDS = "data/raw/hazards.gpkg"
+
+
+def _hazards(states):
+    return gpd.GeoDataFrame(
+        {sampling.LABEL_STATE_COL: list(states)},
+        geometry=[Point(i * 2000, 0).buffer(400) for i in range(len(states))],
+        crs="EPSG:32638",
+    )
+
+
+def _states_of(frame):
+    return frame[sampling.LABEL_STATE_COL].value_counts().to_dict()
+
+
+def test_label_states_constant_matches_what_the_importer_produces():
+    """`config.LABEL_STATES` is the validation vocabulary; `hazards.label_state` is its source."""
+    from landrelease.hazards import label_state
+
+    produced = {
+        label_state(3, [{"item": "AP"}]),   # items found
+        label_state(0, [{"item": "AP"}]),   # findings parsed, none present
+        label_state(0, None),               # no findings table parsed at all
+        label_state(None, None),            # no count at all
+    }
+    assert produced <= set(LABEL_STATES)
+    assert produced == {"positive", "zero", "unknown"}
+
+
+def test_a_surveyed_clear_polygon_supplies_no_positives():
+    hazards = _hazards(["positive", "positive", "unknown", "zero"])
+    got = sampling.sample_positives(hazards, 2, np.random.default_rng(0),
+                                    states=SamplingCfg().positive_label_states)
+    assert "zero" not in _states_of(got)
+    assert _states_of(got) == {"positive": 4, "unknown": 2}
+
+
+def test_the_default_policy_admits_positive_and_unknown_but_not_zero():
+    assert SamplingCfg().positive_label_states == ["positive", "unknown"]
+
+
+def test_an_evidenced_only_policy_drops_the_weak_supervision():
+    hazards = _hazards(["positive", "unknown", "unknown", "zero"])
+    got = sampling.sample_positives(hazards, 2, np.random.default_rng(0), states=["positive"])
+    assert _states_of(got) == {"positive": 2}
+
+
+def test_a_layer_with_no_label_state_column_is_unaffected():
+    """A deployment bringing plain polygons must behave exactly as before."""
+    hazards = _hazards(["positive"] * 5).drop(columns=[sampling.LABEL_STATE_COL])
+    got = sampling.sample_positives(hazards, 2, np.random.default_rng(0),
+                                    states=SamplingCfg().positive_label_states)
+    assert len(got) == 10
+    assert set(got[sampling.LABEL_STATE_COL]) == {sampling.STATE_UNDECLARED}
+
+
+def test_states_the_policy_does_not_recognise_raise_instead_of_emptying_the_dataset():
+    hazards = _hazards(["confirmed"] * 4)
+    with pytest.raises(ValueError, match="no hazard polygon is eligible"):
+        sampling.sample_positives(hazards, 2, np.random.default_rng(0), states=["positive", "unknown"])
+
+
+@pytest.mark.parametrize("states", [["nope"], [], ["positive", "bogus"]])
+def test_the_config_refuses_an_unknown_label_state(states):
+    with pytest.raises(ValueError, match="positive_label_states"):
+        SamplingCfg(positive_label_states=states)
+
+
+def test_negatives_carry_no_label_state(scene):
+    samples = sampling.build_samples(scene)
+    negatives = samples[samples[sampling.LABEL_COL] == 0]
+    assert set(negatives[sampling.LABEL_STATE_COL]) == {sampling.STATE_UNDECLARED}
+
+
+def test_label_state_reaches_the_feature_table(featured):
+    _cfg, features = featured
+    assert sampling.LABEL_STATE_COL in features.columns
+
+
+def test_an_excluded_polygon_still_shapes_the_negatives(scene):
+    """'Not usable as a positive' is not the same claim as 'ordinary ground'."""
+    hazards = io.read_vec(scene.path("hazards"))
+    hazards[sampling.LABEL_STATE_COL] = ["zero"] + ["positive"] * (len(hazards) - 1)
+    io.write_vec(hazards, scene.path("hazards"))
+
+    samples = sampling.build_samples(scene)
+    excluded = hazards.to_crs(samples.crs).geometry.iloc[0]
+    inside = samples.geometry.within(excluded)
+    assert not inside.any(), "no sample may be drawn inside an excluded hazard polygon"
+
+
+def test_the_policy_is_recorded_with_the_model_and_in_the_report(scene):
+    import joblib
+
+    from landrelease.pipeline import Pipeline
+
+    pipe = Pipeline(scene)
+    result = pipe.run_training(pipe.run_features(pipe.run_sampling()))
+    bundle = joblib.load(next(iter(result.model_paths.values())))
+    assert bundle["positive_label_states"] == scene.sampling.positive_label_states
+    assert bundle["label_state_counts"], "a bundle must say what its positives were made of"
+
+    report = pipe.run_experiments()
+    assert report["sampling"]["positive_label_states"] == scene.sampling.positive_label_states
+    assert report["sampling"]["label_state_counts"]
+
+
+def test_check_reports_the_label_breakdown(scene):
+    from landrelease.check import ERROR, WARN, check_config
+
+    hazards = io.read_vec(scene.path("hazards"))
+    hazards[sampling.LABEL_STATE_COL] = (["positive"] * 4 + ["unknown"] * 6 + ["zero"] * 2)[: len(hazards)]
+    io.write_vec(hazards, scene.path("hazards"))
+
+    report = check_config(scene)
+    labels = [f.message for f in report.findings if f.scope == "labels"]
+    assert any("label_state on the hazard layer" in m for m in labels)
+    assert any("excluded from positives" in m and "zero" in m for m in labels)
+    assert not report.of(ERROR)
+
+    # and a layer that declares nothing is told what it is missing
+    io.write_vec(hazards.drop(columns=[sampling.LABEL_STATE_COL]), scene.path("hazards"))
+    warned = [f.message for f in check_config(scene).of(WARN) if f.scope == "labels"]
+    assert any("declares no" in m for m in warned)
+
+
+@pytest.mark.parametrize("_", [0])
+def test_the_repo_corpus_excludes_its_one_surveyed_clear_polygon(_):
+    """Regression guard on the real corpus, skipped where it is not present."""
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[1] / REPO_HAZARDS
+    if not path.exists():  # pragma: no cover - corpus is not in version control
+        pytest.skip(f"hazard corpus not present at {path}")
+    hazards = io.read_vec(path)
+    if sampling.LABEL_STATE_COL not in hazards.columns:  # pragma: no cover
+        pytest.skip("corpus carries no label_state column")
+    admitted = sampling.positive_source_mask(hazards, SamplingCfg().positive_label_states)
+    excluded = hazards.loc[~admitted, sampling.LABEL_STATE_COL].tolist()
+    assert set(excluded) <= {"zero"}, f"only surveyed-clear records may be excluded, got {set(excluded)}"
+    assert (hazards[sampling.LABEL_STATE_COL] == "zero").sum() == len(excluded)

@@ -1,0 +1,68 @@
+[project]
+name = "landrelease"
+version = "0.1.0"
+description = "Geospatial ML pipeline for humanitarian mine-action desk assessment (method after arXiv:2405.09444)"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+authors = [
+    { name = "Gerrit Tombrink" },
+    { name = "Copenhagen Hazard Mapping" }
+]
+
+# Floors are the lowest version uv.lock resolves for any supported Python (numpy, scipy,
+# rasterio and xgboost each lock two versions: one for 3.11, one for 3.12+). The lock stays
+# the real pin: install with
+# `uv sync --locked` for a hash-verified environment. The floors exist so that a plain
+# `pip install .` cannot silently resolve to a years-old release.
+dependencies = [
+    "numpy>=2.4.6",
+    "pandas>=3.0.5",
+    "scipy>=1.17.1",
+    "scikit-learn>=1.9.0",
+    "geopandas>=1.1.4",
+    "shapely>=2.1.2",
+    "pyproj>=3.7.2",
+    "rasterio>=1.4.4",
+    "joblib>=1.5.3",
+    "pyyaml>=6.0.3",
+    "pyarrow>=25.0.1"
+]
+
+[project.urls]
+Repository = "https://github.com/Copenhagen-Hazard-Mapping/landrelease"
+Issues = "https://github.com/Copenhagen-Hazard-Mapping/landrelease/issues"
+
+[project.optional-dependencies]
+boosting = ["lightgbm>=4.7.0", "catboost>=1.2.10", "xgboost>=3.2.0"]
+dev = ["pytest>=9.1.1", "ruff>=0.16.4"]
+
+# parser/parse_completion_reports.py reads .docx / .xlsx / .pdf supplied by partner
+# organisations. These were previously imported without being declared anywhere, which left
+# the project's highest-risk input path outside both this manifest and the lockfile.
+parser = ["openpyxl>=3.1.5", "python-docx>=1.2.0", "pdfplumber>=0.11.10"]
+
+# notebooks/01_corpus_overview.ipynb plots the corpus characterisation figures.
+analysis = ["matplotlib>=3.11.1"]
+
+# Optional and degrading: `mgrs` is a cross-check that returns None when absent
+# (parser/chm_geo.py). No floor is given because nothing in this repo records a version it was
+# ever verified against; pin it in the lock once it is actually used.
+crosscheck = ["mgrs"]
+
+[project.scripts]
+landrelease = "landrelease.cli:main"
+
+[tool.ruff]
+line-length = 160
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"

@@ -1,0 +1,39 @@
+# Pre-commit hooks for LandRelease.
+#
+# Install once per clone:  pre-commit install
+# Run over everything:     pre-commit run --all-files
+
+repos:
+  - repo: local
+    hooks:
+      - id: spdx-header
+        name: SPDX licence header on our own Python files
+        description: >-
+          Every Python file we wrote must carry the Apache-2.0 SPDX identifier. inherited/ is
+          excluded because that code is not ours - stamping our copyright on it would be a
+          false claim of authorship.
+        entry: python scripts/check_spdx_headers.py
+        # `python`, not `system`: pre-commit builds and owns the interpreter, so the hook does
+        # not silently bind to whatever `python3` happens to be first on a contributor's PATH.
+        # It was doing exactly that - resolving to a conda 3.9 while the project requires 3.11+.
+        # No `language_version` pin: the checker has no version requirement of its own, and an
+        # exact pin would force every contributor onto one interpreter.
+        language: python
+        types: [python]
+        exclude: ^inherited/
+        pass_filenames: true
+
+  - repo: https://github.com/gitleaks/gitleaks
+    # v8.30.1 is the latest release tag; existence verified with `git ls-remote --tags`
+    # (83d9cd684c87d95d656c1458ef04895a7f1cbd8e), and it matches the locally installed version.
+    rev: v8.30.1
+    hooks:
+      # `-system`, not the default `gitleaks` id: that one is `language: golang` and needs a Go
+      # toolchain on every machine. This variant runs the gitleaks binary installed by the
+      # system package manager, which is how this project installs it. Requires `brew install
+      # gitleaks` (or the platform equivalent) once per machine.
+      - id: gitleaks-system
+        # Upstream sets `pass_filenames: false` on the `gitleaks` and `gitleaks-docker` ids but
+        # omits it here, so pre-commit appends filenames and `gitleaks git` rejects them
+        # ("accepts at most 1 arg(s)"). Overridden until upstream fixes its hooks manifest.
+        pass_filenames: false
