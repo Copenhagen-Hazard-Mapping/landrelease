@@ -130,3 +130,22 @@ def featured(scene):
 
     samples = sampling.build_samples(scene)
     return scene, F.build_features(scene, samples)
+
+
+@pytest.fixture
+def stem_cfg(tmp_path) -> Config:
+    """The same scene, declared by extension-less stem instead of by filename.
+
+    Kept beside the suffixed `cfg`/`scene` fixtures rather than replacing them: those now prove
+    that a config naming a file still gets exactly that file, and this one exercises resolution.
+    """
+    from landrelease.config import INPUT_KEYS
+
+    data = _small_config_dict()
+    # Inputs only. Stripping an output's extension would have `predictions` written as a
+    # GeoPackage named `predictions`, which GDAL warns about and no reader would find.
+    data["paths"] = {
+        key: str(Path(value).with_suffix("")) if key in INPUT_KEYS else value
+        for key, value in data["paths"].items()
+    }
+    return Config.from_dict(data, root=tmp_path)

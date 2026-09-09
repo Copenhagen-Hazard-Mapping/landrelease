@@ -19,6 +19,12 @@ htmlcov/
 # confirmation of authorship and licensing rights (see PROVENANCE.md)
 inherited/
 
+# Feature specs and the project constitution — local working material, never published.
+# They carry planning, gate and partner context that belongs between GeoLambda and CHM, not
+# in a public repository. What a reader of the shipped code needs instead is `docs/`: the
+# metric definitions and caveats stand on their own there.
+specs/
+
 # ─────────────────────────────────────────────────────────────────────────────
 # DATA — denied by default, everywhere in the tree.
 #

@@ -1,0 +1,274 @@
+# Copyright 2026 Copenhagen Hazard Mapping and GeoLambda GmbH
+# SPDX-License-Identifier: Apache-2.0
+
+"""Areal evaluation metrics: the ones that need the map rather than the sample table.
+
+:mod:`landrelease.evaluation` scores a table of sampled points. The figures a mine-action
+reader expects are areal - "how many false alarms per square kilometre searched", "how much
+of the hazard did the flagged ground actually cover" - and those cannot be computed from
+samples at all. They need the prediction grid and the hazard polygons, which is why they
+live here and why this module, unlike ``evaluation``, depends on geopandas and shapely.
+
+Three definitions carry the whole module, and each is a decision rather than a detail:
+
+**Assessed area.** The union of the squares of grid cells that got a probability. A cell whose
+features could not be built has a NaN risk: it was not assessed, it can never be flagged, and
+it is not in the denominator. The squares are not clipped to the boundary polygon, so cells on
+the edge stick out slightly - this is the area the model actually looked at, which is the
+honest denominator for "per km² searched".
+
+**Flagged area.** The union of the squares of assessed cells whose probability is at or above
+the operating threshold. Squares tile without overlap, so both areas are exactly a cell count
+times the cell area.
+
+**Hit versus false alarm.** A flagged cell that intersects the hazard union at all is a hit;
+one that merely touches a boundary, sharing an edge with zero intersection area, is a false
+alarm. See :func:`is_hit` - the rule is one function precisely so that it can be replaced.
+
+**Hazard geometry is repaired before it is dissolved.** Field-digitised polygons - walked
+perimeters, GPS fixes - can be topologically invalid, and a dissolve over invalid input either
+raises or quietly returns a wrong area: a bow-tie's two lobes cancel each other under the
+shoelace formula. See :func:`prepare_hazards`.
+
+Both false-alarm figures - the rate in ``evaluation`` and the per-area one here - are an
+**upper bound**. Negatives are weak: ground outside a recorded hazard polygon may be
+uncharted contamination rather than clear land, so a counted false alarm may be a true
+detection nobody has surveyed yet.
+
+References: CWA 14747:2003 §8.5 (adopted by IMAS as T&E Protocol 07.05) for PoD and per-area
+FAR; IMAS 07.11 for why the unflagged share is candidate area for *cancellation* and never
+"reduced land".
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Sequence
+
+import geopandas as gpd
+import numpy as np
+import shapely
+
+from landrelease import crs as crs_mod
+
+log = logging.getLogger(__name__)
+
+#: Square metres in a square kilometre.
+M2_PER_KM2 = 1_000_000.0
+
+
+def require_metric_crs(crs, *, what: str = "prediction grid") -> None:
+    """Refuse to compute an area unless the CRS is projected and denominated in metres.
+
+    Not a warning. Everything below multiplies coordinates into square metres and divides by
+    a million; run on a geographic CRS it would return square degrees labelled km², and no
+    reader of the artefact could tell. The rest of the pipeline warns about a questionable
+    CRS and carries on (``landrelease.crs.validate``); an area that silently means nothing is
+    not something to carry on from.
+    """
+    if crs is None:
+        raise ValueError(f"the {what} has no CRS; areal metrics need a projected, metre-denominated one")
+    metric, units = crs_mod.describe(crs)
+    if not metric:
+        raise ValueError(
+            f"the {what} is in {crs!s}, whose units are {units!r}, not metres. Areal metrics "
+            f"would report square degrees as km². Reproject to a projected metric CRS first."
+        )
+
+
+def cell_squares(grid: gpd.GeoDataFrame, step_m: float) -> np.ndarray:
+    """The grid's cell centroids expanded back into the squares they stand for.
+
+    ``Pipeline._prediction_grid`` keeps cells as points at ``step_m`` spacing, so the square a
+    cell represents is the box half a step around it. Spacing equals the step, so the squares
+    tile the assessed region without overlap and areas can be counted rather than unioned.
+    """
+    if step_m <= 0:
+        raise ValueError(f"step_m must be positive, got {step_m}")
+    x = grid["x"].to_numpy(dtype="float64") if "x" in grid.columns else grid.geometry.x.to_numpy()
+    y = grid["y"].to_numpy(dtype="float64") if "y" in grid.columns else grid.geometry.y.to_numpy()
+    half = step_m / 2.0
+    return shapely.box(x - half, y - half, x + half, y + half)
+
+
+def is_hit(intersection_area_m2, cell_area_m2=None) -> np.ndarray:
+    """Does a flagged cell count as a hit? **Any intersection of positive area does.**
+
+    The rule of the phase spec, in one place so that changing it is one edit. It is the
+    conservative reading: it never turns a partially contaminated cell into a false alarm,
+    and it matches how positives are sampled - anywhere inside a hazard polygon, not at its
+    centre. A cell sharing only an edge or a corner with a polygon has zero intersection area
+    and is *not* a hit: nothing of it is contaminated.
+
+    Two alternatives were considered and rejected. Centroid-in-polygon is cheaper but calls a
+    cell 49 % covered by a hazard clean, which is the wrong direction to be wrong in for mine
+    action. A minimum overlap fraction is defensible but needs a cut-off nobody yet has
+    evidence for. ``cell_area_m2`` is accepted, and ignored, so that such a rule can be
+    written here later without changing a single call site.
+    """
+    return np.asarray(intersection_area_m2, dtype="float64") > 0.0
+
+
+def prepare_hazards(hazards: gpd.GeoDataFrame) -> tuple[gpd.GeoDataFrame, dict[str, int]]:
+    """Drop null and empty geometries, repair the rest, and refuse anything still broken.
+
+    Invalid input is a **plausible risk rather than a measured property** of the data here:
+    hazard polygons are digitised in the field, and self-intersections and bow-ties are a
+    known hazard of that process. How common they are in IMSMA exports has not been verified
+    for this corpus. What is certain is the consequence if one arrives: ``union_all`` over an
+    invalid polygon either raises, or returns an area that is silently wrong, because the
+    shoelace formula lets a bow-tie's two lobes cancel. An area metric that is wrong without
+    saying so is worse than one that refuses to run.
+
+    Returns the usable frame and the counts of what happened, which the caller reports so a
+    reader can see how much repair stood between the input and the number.
+    """
+    counts = {"n_hazard_input": len(hazards), "n_hazard_empty_dropped": 0, "n_hazard_made_valid": 0}
+    if len(hazards) == 0:
+        return hazards, counts
+
+    # shapely's own predicates rather than the GeoSeries ones: they take None in their stride
+    # and carry no history about what `notna` used to mean for an empty geometry.
+    geoms = hazards.geometry.to_numpy()
+    usable = ~(shapely.is_missing(geoms) | shapely.is_empty(geoms))
+    present = hazards[usable]
+    counts["n_hazard_empty_dropped"] = len(hazards) - len(present)
+
+    invalid = ~present.geometry.is_valid
+    counts["n_hazard_made_valid"] = int(invalid.sum())
+    if counts["n_hazard_made_valid"]:
+        log.warning(
+            "%d of %d hazard geometries are invalid and are being repaired with make_valid; "
+            "the repaired area is what every areal metric is computed against",
+            counts["n_hazard_made_valid"],
+            len(present),
+        )
+        repaired = present.copy()
+        repaired.geometry = shapely.make_valid(repaired.geometry.to_numpy())
+        present = repaired
+
+    still_broken = int((~present.geometry.is_valid).sum())
+    if still_broken:
+        raise ValueError(
+            f"{still_broken} hazard geometries are still invalid after make_valid; refusing to "
+            f"dissolve them, because the resulting area would be wrong without saying so"
+        )
+    return present, counts
+
+
+def _hazard_intersection_areas(squares: np.ndarray, hazards: gpd.GeoDataFrame) -> tuple[np.ndarray, float]:
+    """Per-cell intersection area with the hazard union, and the union's own area.
+
+    The hazards are dissolved first, so overlapping records cannot have their overlap counted
+    twice, and the dissolved parts are disjoint - which is what makes summing the per-part
+    intersections per cell exact. An STRtree keeps it to the cells that can touch a hazard at
+    all rather than every cell in the country.
+    """
+    per_cell = np.zeros(len(squares), dtype="float64")
+    if len(hazards) == 0 or len(squares) == 0:
+        return per_cell, 0.0
+
+    union = hazards.geometry.union_all()
+    if union.is_empty:
+        return per_cell, 0.0
+    parts = np.asarray(list(union.geoms) if hasattr(union, "geoms") else [union])
+
+    tree = shapely.STRtree(parts)
+    cell_idx, part_idx = tree.query(squares, predicate="intersects")
+    if len(cell_idx):
+        overlaps = shapely.area(shapely.intersection(squares[cell_idx], parts[part_idx]))
+        per_cell = np.bincount(cell_idx, weights=overlaps, minlength=len(squares))
+    return per_cell, float(shapely.area(union))
+
+
+def areal_metrics(
+    grid: gpd.GeoDataFrame,
+    risk: Sequence[float],
+    hazards: gpd.GeoDataFrame,
+    *,
+    step_m: float,
+    threshold: float,
+    hazard_filter: str = "none (label_state filter lands in A6)",
+) -> dict[str, object]:
+    """Every areal figure for one prediction grid, with the counts behind each of them.
+
+    ``risk`` is the per-cell probability, NaN where no prediction could be made. An undefined
+    metric comes back as ``None`` with a ``reason``, never as ``0.0``: nothing to divide by is
+    not the same finding as a perfect score, and these values are read by people.
+    """
+    require_metric_crs(grid.crs)
+    if len(hazards) and hazards.crs is not None and str(hazards.crs) != str(grid.crs):
+        raise ValueError(
+            f"hazards are in {hazards.crs!s} but the grid is in {grid.crs!s}; reproject before "
+            f"scoring rather than letting an areal metric mix two coordinate systems"
+        )
+
+    risk = np.asarray(risk, dtype="float64")
+    if len(risk) != len(grid):
+        raise ValueError(f"risk has {len(risk)} values for {len(grid)} grid cells")
+
+    hazards, repair = prepare_hazards(hazards)
+
+    assessed = np.isfinite(risk)
+    flagged = assessed & (risk >= threshold)
+    n_assessed, n_flagged = int(assessed.sum()), int(flagged.sum())
+    cell_area = float(step_m) ** 2
+    assessed_area = n_assessed * cell_area
+    flagged_area = n_flagged * cell_area
+
+    squares = cell_squares(grid, step_m)
+    overlap = np.zeros(len(grid), dtype="float64")
+    hazard_area = 0.0
+    if assessed.any():
+        overlap[assessed], hazard_area = _hazard_intersection_areas(squares[assessed], hazards)
+
+    hit = is_hit(overlap, cell_area) & flagged
+    partial = flagged & (overlap > 0.0) & (overlap < cell_area)
+    # Hazard ground the grid could actually have flagged: anything outside the assessed cells
+    # was never scored, and counting it would penalise the model for not being asked.
+    hazard_clipped = float(overlap[assessed].sum())
+    intersection = float(overlap[flagged].sum())
+
+    out: dict[str, object] = {
+        "threshold": float(threshold),
+        "cell_size_m": float(step_m),
+        "n_cells": len(grid),
+        "n_assessed": n_assessed,
+        "n_flagged": n_flagged,
+        "n_flagged_hit": int(hit.sum()),
+        "n_flagged_partial_overlap": int(partial.sum()),
+        "assessed_area_km2": assessed_area / M2_PER_KM2,
+        "flagged_area_km2": flagged_area / M2_PER_KM2,
+        "hazard_area_km2": hazard_area / M2_PER_KM2,
+        "hazard_area_clipped_km2": hazard_clipped / M2_PER_KM2,
+        "n_hazard_polygons": len(hazards),
+        **repair,
+        "hazard_filter": hazard_filter,
+        "far_per_km2": None,
+        "polygon_overlap_iou": None,
+        "unflagged_area_share": None,
+        "unflagged_area_note": (
+            "candidate area for cancellation, subject to non-technical survey and the "
+            "all-reasonable-effort standard (IMAS 07.11). Not 'reduced land': reduction is "
+            "the output of a technical survey, which a desk assessment is not."
+        ),
+    }
+
+    if assessed_area <= 0.0:
+        out["reason"] = "no cell in the grid carries a prediction, so there is no assessed area to divide by"
+        return out
+
+    # CWA 14747 §8.5: false alarms over the size of the area *searched*, never over the area
+    # flagged. An upper bound, because ground outside a recorded polygon is not known clear.
+    out["far_per_km2"] = (int(out["n_flagged"]) - int(out["n_flagged_hit"])) / (assessed_area / M2_PER_KM2)
+    out["unflagged_area_share"] = 1.0 - flagged_area / assessed_area
+
+    if hazard_clipped <= 0.0:
+        out["reason"] = (
+            "no hazard polygon falls inside the assessed area, so there is nothing for the "
+            "flagged cells to overlap and the IoU is undefined rather than zero"
+        )
+        return out
+    union_area = flagged_area + hazard_clipped - intersection
+    out["polygon_overlap_iou"] = intersection / union_area if union_area > 0 else None
+    return out

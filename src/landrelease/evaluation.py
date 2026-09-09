@@ -3,11 +3,16 @@
 
 """Evaluation utilities.
 
-Four groups of things live here.
+Five groups of things live here. A sixth - the metrics that need the prediction grid and the
+hazard polygons rather than a table of samples - lives in :mod:`landrelease.areal`, which
+depends on geopandas and shapely where this module deliberately does not.
 
 1. :func:`clf_metrics` - a compact, robust set of binary-classification metrics. F1 is
    macro-averaged over both classes, as the paper argues it must be: missing a hazard costs
-   lives, and flagging clear ground costs the socio-economic benefit of releasing it.
+   lives, and flagging clear ground costs the socio-economic benefit of releasing it. It also
+   carries the mine-action gate metrics (:func:`gate_metrics`): PoD, its Wilson interval, and
+   the false-alarm *rate*. The per-area false-alarm figure a CWA 14747 reader expects is not
+   here - it needs the prediction grid, and lives in :mod:`landrelease.areal`.
 2. Spatially-blocked cross-validation. Samples close together are strongly correlated, so a
    naive random split leaks information and inflates scores. Points are grouped into square
    blocks and whole blocks stay inside one fold.
@@ -15,6 +20,8 @@ Four groups of things live here.
    sampling strategies (Fig. 7 and 8), and held-out study areas (Fig. 9 and 10).
 4. Diagnostics the paper reports on: multicollinearity (VIF, Table 2), feature importance
    (Tables 3 and 4) and the five-level risk banding used for the maps (section 6.5).
+5. The shape the artefacts want: :func:`as_ranking` turns an importance or VIF mapping into an
+   ordered list, and :func:`flagged_band_min` names the risk band the operating threshold opens.
 """
 
 from __future__ import annotations
@@ -24,6 +31,7 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
+from scipy.stats import norm
 from sklearn.metrics import (
     accuracy_score,
     average_precision_score,
@@ -46,8 +54,77 @@ RISK_LEVELS = ("very low", "low", "medium", "high", "very high")
 # --------------------------------------------------------------------------- metrics
 
 
+def confusion_counts(y, pred) -> dict[str, int]:
+    """The four cells of the binary confusion matrix, as plain ints."""
+    y = np.asarray(y) == 1
+    pred = np.asarray(pred) == 1
+    return {
+        "tp": int((y & pred).sum()),
+        "fp": int((~y & pred).sum()),
+        "tn": int((~y & ~pred).sum()),
+        "fn": int((y & ~pred).sum()),
+    }
+
+
+def wilson_interval(successes: int, trials: int, confidence: float = 0.95) -> list[float] | None:
+    """Wilson score interval for a binomial proportion; ``None`` when there is nothing to bound.
+
+    CWA 14747 asks for a binomial interval on PoD, and Wilson is the one to use: the textbook
+    normal approximation runs off the end of [0, 1] and collapses to zero width at p = 0 or 1,
+    which is exactly where a detection-reliability number tends to sit.
+    """
+    if trials <= 0:
+        return None
+    z = float(norm.ppf(1 - (1 - confidence) / 2))
+    p = successes / trials
+    denom = 1 + z**2 / trials
+    centre = (p + z**2 / (2 * trials)) / denom
+    half = z / denom * np.sqrt(p * (1 - p) / trials + z**2 / (4 * trials**2))
+    lo, hi = max(0.0, centre - half), min(1.0, centre + half)
+    # At the extremes the endpoints are exactly 0 and 1 - the score equation's root at
+    # p_hat = 0 is p = 0 - but centre and half are then two nearly equal floats whose
+    # difference lands around 1e-17. Reported as a confidence bound that is noise, so the
+    # exact value is used where it is known exactly.
+    return [0.0 if successes == 0 else float(lo), 1.0 if successes == trials else float(hi)]
+
+
+def metrics_from_counts(counts: dict[str, int]) -> dict[str, object]:
+    """PoD, its Wilson interval and the false-alarm rate, from confusion counts alone.
+
+    Separated out so the pooled figures of a cross-validation can be computed from summed
+    counts rather than by averaging per-fold ratios - see :func:`spatial_cross_validate`.
+
+    ``pod`` is recall under the name a mine-action reader knows (CWA 14747 §8.5: detected
+    targets over total targets). ``far_rate`` is ``FP / (FP + TN)``, the ML false-positive
+    rate. It is **not** the per-area FAR of CWA 14747, which divides by the size of the area
+    searched and needs a grid; that one is :func:`landrelease.areal.far_per_km2`.
+
+    An undefined metric is ``None``, never ``0.0``: with no positives there is no PoD, and
+    reporting zero would read as "found nothing" rather than "nothing to find". ``None``
+    rather than NaN because these values are written to JSON, where NaN is not valid.
+    """
+    positives = counts["tp"] + counts["fn"]
+    negatives = counts["fp"] + counts["tn"]
+    return {
+        "pod": float(counts["tp"] / positives) if positives else None,
+        "pod_ci95": wilson_interval(counts["tp"], positives),
+        "far_rate": float(counts["fp"] / negatives) if negatives else None,
+    }
+
+
+def gate_metrics(y, pred) -> dict[str, object]:
+    """The contract's gate metrics at a fixed threshold: confusion matrix, PoD, FAR rate."""
+    counts = confusion_counts(y, pred)
+    return {**metrics_from_counts(counts), "confusion_matrix": counts}
+
+
 def clf_metrics(y, pred, prob: Optional[Sequence[float]] = None) -> Dict[str, float]:
-    """Binary classification metrics; probability-based metrics added when ``prob`` given."""
+    """Binary classification metrics; probability-based metrics added when ``prob`` given.
+
+    Carries the gate metrics of :func:`gate_metrics` as well. ``pod`` duplicates ``recall`` by
+    design - one computation, two names - so that a report can be read by whichever vocabulary
+    its audience uses without anyone recomputing anything.
+    """
     y = np.asarray(y)
     res: Dict[str, float] = {
         "f1_macro": float(f1_score(y, pred, average="macro", zero_division=0)),
@@ -56,10 +133,36 @@ def clf_metrics(y, pred, prob: Optional[Sequence[float]] = None) -> Dict[str, fl
         "accuracy": float(accuracy_score(y, pred)),
         "balanced_accuracy": float(balanced_accuracy_score(y, pred)),
     }
+    res.update(gate_metrics(y, pred))
     if prob is not None and len(np.unique(y)) > 1:
         res["roc_auc"] = float(roc_auc_score(y, prob))
         res["average_precision"] = float(average_precision_score(y, prob))
     return res
+
+
+def as_ranking(values: dict[str, float] | None) -> list[dict[str, object]] | None:
+    """A ``{name: value}`` mapping as an ordered list of ``{"feature", "value"}``, best first.
+
+    A ranking is an ordered thing and a JSON object is not: readers, diffs and every language
+    that parses the artefact are entitled to reorder a mapping's keys. Writing the order out
+    as a list makes "third most important feature" a fact of the file rather than a property
+    of whoever serialised it. NaN becomes ``None`` on the way out - it is not valid JSON, and
+    a VIF that could not be computed is not a VIF of zero.
+    """
+    if values is None:
+        return None
+    ordered = sorted(values.items(), key=lambda kv: (-np.inf if np.isnan(kv[1]) else kv[1]), reverse=True)
+    out: list[dict[str, object]] = []
+    for name, value in ordered:
+        entry: dict[str, object] = {"feature": name, "value": float(value)}
+        if not np.isfinite(value):
+            # JSON has no NaN and no infinity, and this project writes strict JSON. The value
+            # becomes null and the finding survives as a word: a VIF of infinity means a column
+            # is perfectly collinear with the others, which is not the same as a missing number.
+            entry["value"] = None
+            entry["non_finite"] = "nan" if np.isnan(value) else ("inf" if value > 0 else "-inf")
+        out.append(entry)
+    return out
 
 
 def spatial_block_labels(x: Sequence[float], y: Sequence[float], block_size_m: float) -> np.ndarray:
@@ -126,6 +229,10 @@ def spatial_cross_validate(
     n_splits: int = 5,
     threshold: float = 0.5,
     coords: Optional[np.ndarray] = None,
+    importance: bool = False,
+    importance_repeats: int = 5,
+    importance_metric: str = "roc_auc",
+    seed: int = 0,
 ) -> Dict[str, object]:
     """Run group-aware CV and return aggregate + per-fold metrics.
 
@@ -133,6 +240,13 @@ def spatial_cross_validate(
     folds is capped at the number of distinct spatial blocks. Folds whose training half is
     single-class are skipped rather than crashing, which happens when one block holds all the
     positives.
+
+    With ``importance=True`` each fold's model is also permutation-scored **on that fold's
+    held-out half**, and the drops are averaged across folds. That is the only honest place to
+    measure it: the models are already fitted, so it costs no extra fits, and permuting a
+    column on the rows a model was trained on measures memorisation rather than reliance. The
+    result carries how it was produced - scorer, repeats, seed, and which rows - because an
+    importance number means nothing without them.
     """
     y = np.asarray(y)
     coords = None if coords is None else np.asarray(coords, dtype="float64")
@@ -140,30 +254,138 @@ def spatial_cross_validate(
     n_splits = max(2, min(int(n_splits), n_groups))
 
     fold_metrics: List[Dict[str, float]] = []
+    fold_importances: list[dict[str, float]] = []
     gkf = GroupKFold(n_splits=n_splits)
     for train_idx, test_idx in gkf.split(np.zeros(len(y)), y, groups):
         if len(np.unique(y[train_idx])) < 2 or len(np.unique(y[test_idx])) < 2:
             continue
         model = model_factory()  # a fresh, unfitted estimator per fold
+        test_coords = None if coords is None else coords[test_idx]
         _fit(model, _take(X, train_idx), y[train_idx], None if coords is None else coords[train_idx])
-        fold_metrics.append(
-            _score(model, _take(X, test_idx), y[test_idx], None if coords is None else coords[test_idx], threshold)
-        )
+        fold_metrics.append(_score(model, _take(X, test_idx), y[test_idx], test_coords, threshold))
+        if importance and isinstance(X, pd.DataFrame):
+            drops = permutation_importance(
+                model,
+                _take(X, test_idx),
+                y[test_idx],
+                test_coords,
+                n_repeats=importance_repeats,
+                seed=seed,
+                metric=importance_metric,
+            )
+            if drops:
+                fold_importances.append(drops)
 
-    return {
+    totals = _pool_counts(fold_metrics)
+    result: dict[str, object] = {
         "n_splits": n_splits,
         "n_groups": int(n_groups),
         "folds": fold_metrics,
         "mean": _aggregate(fold_metrics, np.mean),
         "std": _aggregate(fold_metrics, np.std),
+        # How many folds each mean is a mean *of*. A metric is undefined in a fold that holds
+        # no positives, and that fold contributes nothing rather than a zero - so without this
+        # a mean over three folds is indistinguishable from a mean over five.
+        "n_folds": _fold_counts(fold_metrics),
+        "confusion_matrix_total": totals,
+        # Recomputed from the pooled counts, never averaged from the folds. A mean of ratios
+        # is not the ratio of the sums: a fold holding three positives and a fold holding
+        # three hundred would count equally toward a mean PoD, which is not what "PoD over
+        # this dataset" means to anyone reading it.
+        "pooled": metrics_from_counts(totals),
+    }
+    if importance:
+        result["importance"] = _permutation_block(
+            fold_importances,
+            metric=importance_metric,
+            n_repeats=importance_repeats,
+            seed=seed,
+            threshold=threshold,
+        )
+    return result
+
+
+#: Scorers whose value does not depend on where the operating threshold is put.
+THRESHOLD_FREE_SCORERS = frozenset({"roc_auc", "average_precision"})
+
+
+def _permutation_block(
+    fold_importances: list[dict[str, float]],
+    *,
+    metric: str,
+    n_repeats: int,
+    seed: int,
+    threshold: float,
+) -> dict[str, object]:
+    """Averaged permutation importances, with everything needed to reproduce them.
+
+    ``threshold`` is recorded as ``None`` for a threshold-free scorer such as ROC-AUC, which
+    is scored over the whole probability range and cannot be affected by where the operating
+    point sits. Saying so is the point: an importance ranking that does not state its scorer
+    invites the reader to assume it was measured at the threshold they have in mind.
+    """
+    threshold_free = metric in THRESHOLD_FREE_SCORERS
+    keys = sorted(set().union(*(f.keys() for f in fold_importances))) if fold_importances else []
+    def _values(key: str) -> list[float]:
+        return [f[key] for f in fold_importances if key in f and not np.isnan(f[key])]
+
+    averaged = {key: float(np.mean(_values(key))) for key in keys if _values(key)}
+    return {
+        "ranking": as_ranking(averaged),
+        "scorer": metric,
+        "threshold_free": threshold_free,
+        "threshold": None if threshold_free else float(threshold),
+        "n_repeats": n_repeats,
+        "seed": seed,
+        "computed_on": "the held-out half of each spatial cross-validation fold, averaged over folds",
+        "n_folds": len(fold_importances),
+        "units": f"mean drop in {metric} when the column is shuffled",
     }
 
 
+def _pool_counts(folds: list[dict[str, object]]) -> dict[str, int]:
+    """Sum the per-fold confusion matrices. Folds are disjoint, so the sum is the whole."""
+    totals = {"tp": 0, "fp": 0, "tn": 0, "fn": 0}
+    for fold in folds:
+        counts = fold.get("confusion_matrix")
+        if isinstance(counts, dict):
+            for key in totals:
+                totals[key] += int(counts.get(key, 0))
+    return totals
+
+
+def _averageable(value) -> bool:
+    """A real scalar, and not a bool wearing an int's clothes."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def _aggregate(folds: List[Dict[str, float]], fn) -> Dict[str, float]:
+    """Mean or standard deviation per metric, over the folds that defined it.
+
+    Only real scalars are averaged. The confusion matrix is a mapping and is pooled instead
+    (:func:`_pool_counts`); the Wilson interval is a pair and does not average meaningfully;
+    a metric that was undefined in a fold contributes nothing rather than a zero. How many
+    folds stood behind each mean is reported separately by :func:`_fold_counts`, because a
+    mean over a subset that does not say so is a number nobody can check.
+    """
     if not folds:
         return {}
     keys = set().union(*(f.keys() for f in folds))
-    return {k: float(fn([f[k] for f in folds if k in f])) for k in sorted(keys)}
+    out: dict[str, float] = {}
+    for key in sorted(keys):
+        values = [f[key] for f in folds if _averageable(f.get(key))]
+        if values:
+            out[key] = float(fn(values))
+    return out
+
+
+def _fold_counts(folds: list[dict[str, float]]) -> dict[str, int]:
+    """Number of folds contributing to each averaged metric; keys match :func:`_aggregate`."""
+    if not folds:
+        return {}
+    keys = set().union(*(f.keys() for f in folds))
+    counts = {key: sum(1 for f in folds if _averageable(f.get(key))) for key in sorted(keys)}
+    return {key: n for key, n in counts.items() if n}
 
 
 # --------------------------------------------------------------------------- sampling-strategy matrix
@@ -402,6 +624,18 @@ def risk_levels(prob: Sequence[float], thresholds: Sequence[float] = (0.1, 0.2, 
     prob = np.asarray(prob, dtype="float64")
     codes = np.digitize(prob, np.asarray(thresholds, dtype="float64"), right=False).astype(int)
     return np.where(np.isnan(prob), -1, codes)
+
+
+def flagged_band_min(threshold: float, thresholds: Sequence[float]) -> str | None:
+    """The name of the lowest risk band a flagged cell can be in.
+
+    Recorded in every metrics artefact rather than left to be reconstructed. The operating
+    threshold is required to sit on a band cutoff (``EvaluationCfg``), so "p >= threshold" and
+    "band >= this one" describe the same cells - but that is a fact about the run, and a
+    reader should not have to rediscover it by comparing two numbers.
+    """
+    code = int(np.digitize([float(threshold)], np.asarray(thresholds, dtype="float64"), right=False)[0])
+    return RISK_LEVELS[code] if 0 <= code < len(RISK_LEVELS) else None
 
 
 def risk_level_names(codes: Sequence[int]) -> np.ndarray:

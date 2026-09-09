@@ -1,0 +1,189 @@
+# Reading the metrics artefacts
+
+Two files carry the numbers this pipeline reports, and this page defines every field in both.
+It is meant to be enough on its own: nothing here assumes access to the project's planning
+material.
+
+| file | written by | holds |
+|---|---|---|
+| `data/outputs/metrics.json` | `landrelease train` | sample-level metrics per model, from spatially blocked cross-validation |
+| `data/outputs/areal_metrics.json` | `landrelease predict` | metrics that need the prediction grid and the hazard polygons |
+
+Both carry the same header, and the two files from one run agree on it field for field.
+
+## The header
+
+| field | meaning |
+|---|---|
+| `run_id` | identifies the run: a 16-character fingerprint of the settings, a hyphen, then the UTC time the run started in ISO 8601 basic form to whole seconds — `802475a2b85502b7-20260908T103818Z`. `predict` takes it from the model bundle it loaded, so a risk grid scored weeks later still pairs with the training run that produced the model. |
+| `threshold` | the **operating threshold**: at or above this probability a cell counts as *flagged*. Every decision drawn from a probability uses it. |
+| `risk_thresholds` | the four cut-offs between the five risk bands: very low, low, medium, high, very high. |
+| `flagged_band_min` | the lowest band a flagged cell can be in — `"high"` when the threshold is 0.4. The threshold is required to sit on a band cut-off, so "flagged" and "this band or above" always describe the same cells. Recorded rather than reconstructed. |
+| `positive_label_states` | which hazard records were allowed to supply positive samples. **Every figure in the file was produced under this policy**; a metric read without it means something else. |
+| `hazard_filter` | which hazard records the **areal** metrics were scored against. See the note below — it is not the same set as `positive_label_states`. |
+| `resolved_inputs` | which file each input layer resolved to, one entry per input key. See *Which files were read*, below. |
+| `input_digests` | size and SHA-256 of the hazard and boundary layers. |
+| `caveats` | see *The upper bound*, below. It is repeated in the file because it belongs beside the numbers, not in a footnote. |
+| `created_utc`, `landrelease_version`, `feature_set` | when, with which code, over which feature set. |
+
+The operating threshold is a **domain decision**, set by a deployment's mine-action experts. It
+is not a property of the model, and changing it changes what every figure below means — which is
+why `predict` refuses to score a model at a threshold other than the one it was measured at.
+
+**The two hazard sets are not the same set.** `positive_label_states` says which hazard records
+were allowed to supply training positives. `hazard_filter` says which ones the areal metrics were
+scored against — and **at present the areal metrics use every hazard polygon, irrespective of
+`label_state`**. So a record excluded from training because its label state was not admitted can
+still turn a flagged cell into a hit. Read the two fields as what they are: one describes the
+training labels, the other the scoring geometry.
+
+### Which files each input key resolved to
+
+Input layers may be declared by extension-less stem — `data/raw/hazards` rather than
+`data/raw/hazards.gpkg` — in which case the pipeline finds the one file of that name with a
+recognised extension. That convenience creates a question the artefact has to answer: **which
+file did that stem point at for this run?**
+
+`run_id` cannot answer it. It is a fingerprint of the *method* — sampling, features, models,
+evaluation settings — and deliberately excludes file paths, so two runs that read different
+hazard layers can carry the same `run_id`. `resolved_inputs` closes that gap.
+
+| | |
+|---|---|
+| `resolved_inputs` | Every input key, mapped to the absolute path it resolved to. **A key that resolved to nothing is `null`, never omitted** — so "this deployment has no conflict data" is distinguishable from "nobody looked". |
+| `input_digests` | For `hazards` and `boundary` only: `size_bytes` and a `sha256` of the resolved file. These two decide what the model learned and where it looked, which is why they are worth hashing; digesting a country-scale raster on every run is not. |
+
+`resolved_inputs` records which file each input key resolves to for the process that wrote the
+artefact, not which files that process opened; `predict` reads the feature layers too, so they
+are normally populated in both artefacts.
+
+Two artefacts from one run agree on both blocks, as they do on `run_id`.
+
+### Rounding
+
+Every floating-point number in both files is rounded to **six decimal places** as the last step
+before it is written. That is finer than anything here is measured to — a square metre expressed
+in km² is 1e-6 — and it is one uniform rule over every field rather than a list of special cases.
+
+Nothing computed from these values is rounded: the rounding happens at the file boundary only,
+and the order of a ranking is fixed before it is applied. Its purpose is to stop two figures that
+are equal in principle from differing in the fifteenth decimal because of the order the additions
+happened in, which invites a reader to look for meaning in noise.
+
+## `metrics.json` — sample-level
+
+Per model, under `models.<name>.cv`. The cross-validation is spatially blocked: samples that sit
+close together are correlated, so whole blocks of ground stay inside one fold.
+
+| field | definition |
+|---|---|
+| `confusion_matrix` (per fold) | `tp`, `fp`, `tn`, `fn` at the operating threshold. |
+| `confusion_matrix_total` | those counts **summed** over the folds. |
+| `pooled.pod` | **Probability of Detection**: `tp / (tp + fn)`, recomputed from the pooled counts. Equivalent to CWA 14747 §8.5 PoD — detected targets over total targets. Identical in value to `recall`; two names for one number, so the file can be read in either vocabulary. |
+| `pooled.pod_ci95` | Wilson 95 % binomial interval on PoD. `null` when there were no positives to bound. |
+| `pooled.far_rate` | **false-alarm rate**: `fp / (fp + tn)`. This is the ML false-positive rate. It is **not** the per-area FAR a mine-action reader may expect — that one is in the other file. |
+| `mean`, `std` | mean and standard deviation of the per-fold values. **`mean.pod` is a mean of ratios and is not the same as `pooled.pod`**: it weights a fold holding three positives as heavily as one holding three hundred. Quote the pooled figure. |
+| `n_folds` | how many folds stood behind each `mean`. A metric is undefined in a fold with no positives, and such a fold contributes nothing — so a mean over three of five folds says so here. |
+| `f1_macro`, `precision`, `recall`, `accuracy`, `balanced_accuracy`, `roc_auc`, `average_precision` | standard classification metrics. F1 is macro-averaged over both classes. |
+| `cv.importance` | permutation importance — see *Feature rankings*. |
+| `models.<name>.impurity_importance` | how often the fitted trees split on each column. A different question from permutation importance, so a different key; never merge the two rankings. |
+
+## `areal_metrics.json` — on the grid
+
+The prediction grid is a lattice of square cells. A cell whose features could not be built has no
+probability: it was **not assessed**, it can never be flagged, and it is outside every
+denominator here.
+
+| field | definition |
+|---|---|
+| `status` | `"ok"`, or `"skipped"` with a `reason` when the workspace has no hazard layer to score against. The file is always written, so a run with no areal metrics is distinguishable from a run nobody made. |
+| `n_cells`, `n_assessed`, `n_flagged` | cells in the grid; cells with a probability; cells at or above the threshold. |
+| `assessed_area_km2` | the assessed cells' own area. Cells at the edge of the boundary are not clipped: this is the ground the model actually looked at. |
+| `flagged_area_km2` | the flagged cells' area. |
+| `far_per_km2` | **false alarms per km² searched**: flagged cells that are not hits, divided by `assessed_area_km2`. This follows CWA 14747 §8.5, where the denominator is the area *searched*. False positives per km² of *flagged* area is a different quantity, is easy to confuse with this one, and is deliberately not reported. |
+| `polygon_overlap_iou` | intersection over union of the flagged area against the hazard polygons, **clipped to the assessed area**. Hazards outside the grid could never have been flagged, so counting them would lower the score for a reason unrelated to the model. `null`, with a `reason`, when no hazard falls inside the assessed area — undefined is not the same finding as zero. |
+| `hazard_area_km2`, `hazard_area_clipped_km2` | the hazard union before and after that clip, so the clip is visible. |
+| `unflagged_area_share` | `1 − flagged / assessed`. See *Cancellation, not reduction*. |
+| `n_hazard_polygons` | how many polygons were scored against, after the repair step below. |
+
+### Hit or false alarm
+
+A flagged cell that intersects a hazard polygon **at all** is a hit. A cell that merely touches a
+polygon's boundary — sharing an edge or a corner, with zero intersection area — is a false alarm:
+none of it is contaminated.
+
+This is the conservative rule. It never turns a partly contaminated cell into a false alarm, and
+it matches how positive samples are drawn in the first place: anywhere inside a polygon, not at
+its centre. Two alternatives were considered and rejected — a centroid test, which calls a cell
+49 % covered by a hazard clean, and a minimum overlap percentage, which needs a cut-off nobody
+has evidence for.
+
+**`n_flagged_partial_overlap`** counts the flagged cells that intersect a hazard without lying
+wholly inside one. That is the population the rule governs: if the count is large, the choice
+matters on this run; if it is small, it does not.
+
+### Geometry repair
+
+Hazard polygons digitised in the field can be topologically invalid. Dissolving an invalid
+polygon either fails or, worse, silently returns a wrong area: a self-intersecting "bow-tie"
+measures **exactly zero** under the standard area formula, so the hazard would vanish from every
+figure without a word. Before anything is measured, null and empty geometries are dropped, the
+rest are repaired, and anything still invalid stops the run.
+
+| field | meaning |
+|---|---|
+| `n_hazard_input` | hazard records received. |
+| `n_hazard_empty_dropped` | records with no geometry, or an empty one. |
+| `n_hazard_made_valid` | records that had to be repaired. **If this is not zero, the metrics describe the repaired geometry**, which is the right thing to measure but worth knowing. |
+
+### Cancellation, not reduction
+
+`unflagged_area_share` is the share of assessed ground the model did not flag. Read it as
+**candidate area for cancellation**, subject to non-technical survey and the all-reasonable-effort
+standard.
+
+It is deliberately not called "reduced land". Under IMAS 07.11, reduction is the output of a
+**technical survey**, which is intrusive. This is a desk assessment: it can support cancellation,
+and it can support nothing at all on its own.
+
+## The upper bound
+
+**Both false-alarm figures — `far_rate` and `far_per_km2` — are an upper bound.**
+
+Negative labels are not ground truth. Ground outside a recorded hazard polygon may be uncharted
+contamination rather than clear land, so a counted false alarm may be a true detection nobody has
+surveyed yet. Any comparison between two runs has to be read with this in mind.
+
+For the same reason there is **no confidence interval on `far_per_km2`**. The interval a
+detector-trial reader would expect is a Poisson one, which assumes independent discrete alarms in
+a test lane. Contiguous cells of a smooth probability surface are not independent events —
+neighbouring cells share features and are spatially correlated, which is why the cross-validation
+is spatially blocked in the first place. A Poisson interval over them would look precise and be
+wrong. PoD does get an interval: it is a binomial count over targets, which is what the method
+assumes.
+
+## Feature rankings
+
+Both rankings are **ordered lists** of `{"feature", "value"}`, not objects — the order is part of
+the statement, and a JSON object's key order is not guaranteed by anything. A value that could not
+be computed is `null` with a `non_finite` note beside it: an infinite VIF means a column is
+perfectly collinear with the others, which is a finding, not a missing number.
+
+The permutation block records how it was produced, because an importance number without its
+scorer invites the reader to assume the wrong one:
+
+| field | meaning |
+|---|---|
+| `scorer` | the metric that was watched while a column was shuffled, e.g. `roc_auc`. |
+| `threshold_free` / `threshold` | whether that scorer depends on the operating point. ROC-AUC does not, and records `threshold: null` rather than claiming one. |
+| `n_repeats`, `seed` | shuffles per column, and the random seed. |
+| `computed_on` | which rows, in words — the held-out half of each cross-validation fold, or a single blocked holdout. Importances measured on training rows would measure memorisation instead. |
+| `units` | what the value is: the mean drop in the scorer when the column is shuffled. |
+
+## References
+
+- Cirillo, Solmaz, Peng, Bizer, Jebens (2024). *Desk-AId: Humanitarian Aid Landmine Desk
+  Assessment with Geospatial Data.* arXiv:2405.09444.
+- CWA 14747:2003, *Humanitarian Mine Action — Test and Evaluation — Metal Detectors*, §8.5
+  (detection reliability tests); adopted by IMAS as Test and Evaluation Protocol 07.05.
+- IMAS 07.11, *Land Release* — the cancelled / reduced / cleared distinction.

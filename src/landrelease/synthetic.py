@@ -45,6 +45,10 @@ SCENE_LAYERS = (
     "elevation", "population",
 )
 
+#: The scene layers that are rasters. They get ``.tif`` where the vectors get ``.gpkg``, and
+#: they carry no attribute table, so the provenance stamp does not apply to them.
+SCENE_RASTERS = frozenset({"elevation", "population"})
+
 #: Record of the layers this generator wrote, kept beside the hazard layer. Its only job is to
 #: let a later run tell its own output apart from data that arrived some other way.
 SCENE_MANIFEST = ".synthetic_scene.json"
@@ -68,9 +72,33 @@ def _write_layer(gdf: gpd.GeoDataFrame, path: Path) -> Path:
     return io.write_vec(gdf, path)
 
 
+def scene_target(cfg: Config, key: str) -> Path:
+    """The concrete file this generator would write for one scene layer.
+
+    **Resolution comes first, and inventing an extension is the last resort.** ``cfg.path``
+    already answers a declared stem with the file that is actually on disk, whatever extension
+    it carries; only when nothing is there does it hand back the bare stem, and only then does
+    this function choose - ``.tif`` for a raster, ``.gpkg`` for everything else.
+
+    That order is what keeps the generator from polluting a workspace. Going straight to
+    ``hazards.gpkg`` without looking would leave a real ``hazards.geojson`` under the same stem
+    examined by nothing: the overwrite guard would inspect a path that does not exist, find
+    nothing to protect, and write a synthetic layer *beside* the real one. The directory would
+    then hold two files under one stem, every later resolution would be ambiguous, and the one
+    command whose entire purpose is to never touch real data would have contaminated the corpus.
+
+    Raises :class:`~landrelease.config.AmbiguousLayerPathError` when the stem already matches
+    more than one file - the same refusal to guess that applies everywhere else.
+    """
+    path = cfg.path(key).resolve()
+    if path.suffix:
+        return path
+    return path.with_suffix(".tif" if key in SCENE_RASTERS else ".gpkg")
+
+
 def scene_targets(cfg: Config) -> Dict[str, Path]:
     """Absolute path this generator would write for each layer of the scene."""
-    return {key: cfg.path(key).resolve() for key in SCENE_LAYERS}
+    return {key: scene_target(cfg, key) for key in SCENE_LAYERS}
 
 
 def _manifest_path(cfg: Config) -> Path:
@@ -90,14 +118,14 @@ def _previously_generated(cfg: Config) -> set:
     return {str(v) for v in (payload.get("layers") or {}).values()}
 
 
-#: Suffixes :func:`landrelease.io.read_field_values` can open. Rasters carry no attribute
-#: table, so probing one would only log a failed read.
-_VECTOR_SUFFIXES = frozenset({".gpkg", ".geojson", ".json", ".shp"})
-
-
 def _declares_real_provenance(path: Path) -> bool:
-    """True when the layer at ``path`` carries a ``dataProvenance`` of ``real``."""
-    if path.suffix.lower() not in _VECTOR_SUFFIXES:
+    """True when the layer at ``path`` carries a ``dataProvenance`` of ``real``.
+
+    The suffix test uses :data:`landrelease.io.VECTOR_SUFFIXES` rather than a list of its own.
+    This function decides whether real data may be overwritten, and a second copy of the
+    allowlist is exactly the thing that drifts from the first and takes the guard with it.
+    """
+    if path.suffix.lower() not in io.VECTOR_SUFFIXES:
         return False
     values = io.read_field_values(path, prov.PROVENANCE_FIELD)
     return values is not None and prov.declares_real(values)
@@ -195,7 +223,7 @@ def generate(cfg: Config, *, overwrite_real: bool = False) -> None:
 
     # boundary ------------------------------------------------------------------
     boundary = gpd.GeoDataFrame({"name": ["study_area"]}, geometry=[box(minx, miny, maxx, maxy)], crs=crs)
-    _write_layer(boundary, cfg.path("boundary"))
+    _write_layer(boundary, scene_target(cfg, "boundary"))
 
     # hazards -------------------------------------------------------------------
     hazard_geoms: List[Polygon] = []
@@ -215,7 +243,7 @@ def generate(cfg: Config, *, overwrite_real: bool = False) -> None:
         geometry=hazard_geoms,
         crs=crs,
     )
-    _write_layer(hazards, cfg.path("hazards"))
+    _write_layer(hazards, scene_target(cfg, "hazards"))
 
     # roads ---------------------------------------------------------------------
     roads = gpd.GeoDataFrame(
@@ -223,7 +251,7 @@ def generate(cfg: Config, *, overwrite_real: bool = False) -> None:
         geometry=[_random_polyline(rng, cfg.synthetic.bounds, n_points=5) for _ in range(cfg.synthetic.n_roads)],
         crs=crs,
     )
-    _write_layer(roads, cfg.path("roads"))
+    _write_layer(roads, scene_target(cfg, "roads"))
 
     # waterways -----------------------------------------------------------------
     waterways = gpd.GeoDataFrame(
@@ -231,7 +259,7 @@ def generate(cfg: Config, *, overwrite_real: bool = False) -> None:
         geometry=[_random_polyline(rng, cfg.synthetic.bounds, n_points=6) for _ in range(cfg.synthetic.n_waterways)],
         crs=crs,
     )
-    _write_layer(waterways, cfg.path("waterways"))
+    _write_layer(waterways, scene_target(cfg, "waterways"))
 
     # buildings: clustered near hazard centres to create a usable signal --------
     building_pts: List[Point] = []
@@ -241,7 +269,7 @@ def generate(cfg: Config, *, overwrite_real: bool = False) -> None:
         by = np.clip(cy + rng.normal(0, 0.06 * span), miny, maxy)
         building_pts.append(Point(bx, by))
     buildings = gpd.GeoDataFrame({"building_id": np.arange(len(building_pts))}, geometry=building_pts, crs=crs)
-    _write_layer(buildings, cfg.path("buildings"))
+    _write_layer(buildings, scene_target(cfg, "buildings"))
 
     # points of interest: financial, education, health, air traffic ------------
     # Placed with a mild pull toward the hazard centres so the distance features carry a
@@ -272,7 +300,7 @@ def generate(cfg: Config, *, overwrite_real: bool = False) -> None:
         geometry=control_geoms,
         crs=crs,
     )
-    _write_layer(control, cfg.path("control_areas"))
+    _write_layer(control, scene_target(cfg, "control_areas"))
 
     # recorded conflict events with an estimated death toll --------------------
     conflict_pts: List[Point] = []
@@ -293,7 +321,7 @@ def generate(cfg: Config, *, overwrite_real: bool = False) -> None:
         geometry=conflict_pts,
         crs=crs,
     )
-    _write_layer(conflicts, cfg.path("conflicts"))
+    _write_layer(conflicts, scene_target(cfg, "conflicts"))
 
     # rasters -------------------------------------------------------------------
     size = cfg.synthetic.raster_size
@@ -311,7 +339,7 @@ def generate(cfg: Config, *, overwrite_real: bool = False) -> None:
         + 30.0 * np.cos(grid_y / span * 2 * np.pi)
         + rng.normal(0, 5.0, size=(size, size))
     )
-    io.write_raster(cfg.path("elevation"), elevation, transform, crs, nodata=-9999.0)
+    io.write_raster(scene_target(cfg, "elevation"), elevation, transform, crs, nodata=-9999.0)
 
     # population: gaussian bumps around hazard centres (proxy for settlement)
     population = np.full((size, size), 5.0)
@@ -320,7 +348,13 @@ def generate(cfg: Config, *, overwrite_real: bool = False) -> None:
         population += 500.0 * np.exp(-d2 / (2 * (0.05 * span) ** 2))
     population += rng.normal(0, 2.0, size=(size, size))
     population = np.clip(population, 0.0, None)
-    io.write_raster(cfg.path("population"), population, transform, crs, nodata=-9999.0)
+    io.write_raster(scene_target(cfg, "population"), population, transform, crs, nodata=-9999.0)
+
+    # The stems these layers were declared under resolved to nothing a moment ago; the files
+    # exist now. Nothing cached those misses - only successes are cached - so this is belt and
+    # braces rather than a fix, and it stays because the next reader of `Config.path` should not
+    # have to re-derive that argument to be sure the scene is visible.
+    cfg.forget_resolved(*SCENE_LAYERS)
 
     # Last, so a run that failed part way through leaves no claim on the layers it wrote.
     _write_manifest(cfg)
@@ -357,4 +391,4 @@ def _write_poi_layer(
     data = {"poi_id": np.arange(len(points))}
     if type_field and categories:
         data[type_field] = rng.choice(categories, size=len(points))
-    _write_layer(gpd.GeoDataFrame(data, geometry=points, crs=cfg.synthetic.crs), cfg.path(path_key))
+    _write_layer(gpd.GeoDataFrame(data, geometry=points, crs=cfg.synthetic.crs), scene_target(cfg, path_key))

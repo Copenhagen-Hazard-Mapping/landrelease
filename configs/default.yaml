@@ -15,24 +15,29 @@ project:
   strict_crs: false
 
 paths:
-  boundary: data/raw/boundary.gpkg
-  hazards: data/raw/hazards.gpkg
-  roads: data/raw/roads.gpkg
-  waterways: data/raw/waterways.gpkg
-  buildings: data/raw/buildings.gpkg
-  financial: data/raw/financial.gpkg
-  education: data/raw/education.gpkg
-  airports: data/raw/airports.gpkg
-  health: data/raw/health.gpkg
-  control_areas: data/raw/control_areas.gpkg
-  conflicts: data/raw/conflicts.gpkg
-  elevation: data/raw/elevation.tif
-  population: data/raw/population.tif
+  # Inputs are extension-less stems: the run reads whichever allowed extension is present, so
+  # a deployment holding GeoJSON needs no edit here. Two files under one stem is an error
+  # naming both, never a guess. Outputs below keep their extensions - the writer picks its
+  # driver from them.
+  boundary: data/raw/boundary
+  hazards: data/raw/hazards
+  roads: data/raw/roads
+  waterways: data/raw/waterways
+  buildings: data/raw/buildings
+  financial: data/raw/financial
+  education: data/raw/education
+  airports: data/raw/airports
+  health: data/raw/health
+  control_areas: data/raw/control_areas
+  conflicts: data/raw/conflicts
+  elevation: data/raw/elevation
+  population: data/raw/population
   samples: data/processed/samples.parquet
   features: data/processed/features.parquet
   models: data/outputs/models
   predictions: data/outputs/predictions.gpkg
   metrics: data/outputs/metrics.json
+  areal_metrics: data/outputs/areal_metrics.json
   experiments: data/outputs/experiments.json
 
 sampling:
@@ -150,6 +155,21 @@ evaluation:
   strategy_matrix: true
   # Cut-offs between very low / low / medium / high / very high risk.
   risk_thresholds: [0.1, 0.2, 0.4, 0.6]
+  # Operating threshold for PoD, FAR and the areal metrics: at or above this probability a cell
+  # counts as flagged. It must stay equal to one of the cut-offs above, so that "flagged" and a
+  # named risk band always mean the same cells; 0.4 is the edge of the `high` band.
+  #
+  # This is a domain decision, not an engineering one (mission principle 1): a deployment's
+  # mine-action experts set it. 0.4 is GeoLambda's working default pending CHM confirmation,
+  # and specs/2026-09-08-gate-metrics records that the Gate 1 baseline is not frozen until
+  # that confirmation is on record.
+  threshold: 0.4
+  # Feature ranking: how much held-out performance leans on each column, measured by shuffling
+  # it. Costs n_repeats re-scorings per feature per fold - cheap for the tree models, and
+  # superlinear for the graph models, which rebuild a neighbourhood over every scored point.
+  permutation_importance:
+    enabled: true
+    n_repeats: 5
   # Regions removed from training and used as uncharted test areas. Bounds may be given in
   # lon/lat by setting `crs: EPSG:4326`.
   study_areas: []

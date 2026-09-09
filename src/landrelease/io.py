@@ -22,6 +22,21 @@ from rasterio.transform import Affine
 
 log = logging.getLogger(__name__)
 
+#: Primary file extensions a layer may arrive as. **One definition, imported everywhere.**
+#:
+#: These are *primary* extensions, never a denylist of sidecars: a shapefile arrives as ``.shp``
+#: plus ``.dbf``, ``.shx``, ``.prj``, ``.cpg`` and sometimes more, and a denylist would fail open
+#: on whichever sidecar somebody adds next. Anything not listed here is not a layer, so the
+#: sidecars are excluded by saying nothing about them.
+#:
+#: Comparison is always against ``path.suffix.lower()``: macOS is case-insensitive and Linux is
+#: not, so a ``.GeoJSON`` that works on one machine must work on the other.
+VECTOR_SUFFIXES = frozenset({".gpkg", ".geojson", ".json", ".shp", ".fgb", ".gml", ".kml", ".sqlite"})
+
+#: Raster extensions, kept apart because a raster carries no attribute table: probing one for a
+#: field would only log a failed read.
+RASTER_SUFFIXES = frozenset({".tif", ".tiff"})
+
 
 # --------------------------------------------------------------------------- vectors
 
@@ -113,9 +128,15 @@ def write_vec(gdf: gpd.GeoDataFrame, path: str | Path, **kwargs) -> Path:
     return path
 
 
+#: GDAL driver per extension. Deliberately *not* the same thing as :data:`VECTOR_SUFFIXES`: a
+#: format can be readable without this project ever writing it. Every key here must be an
+#: allowed suffix, which a test asserts, so a new suffix cannot arrive with no driver behind it.
+_DRIVERS = {".gpkg": "GPKG", ".geojson": "GeoJSON", ".json": "GeoJSON", ".shp": "ESRI Shapefile"}
+
+
 def _driver_for(path: Path) -> str:
-    suffix = path.suffix.lower()
-    return {".gpkg": "GPKG", ".geojson": "GeoJSON", ".json": "GeoJSON", ".shp": "ESRI Shapefile"}.get(suffix, "GPKG")
+    """GDAL driver for a path's extension, defaulting to GeoPackage for anything unlisted."""
+    return _DRIVERS.get(path.suffix.lower(), "GPKG")
 
 
 # --------------------------------------------------------------------------- rasters

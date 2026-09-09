@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
+from pathlib import Path
 
 import joblib
 import numpy as np
@@ -27,7 +29,7 @@ def test_run_all_produces_artifacts(scene):
     assert result.predictions_path is not None and result.predictions_path.exists()
 
     metrics = json.loads(cfg.path("metrics").read_text())
-    assert 0.5 < metrics["random_forest"]["mean"]["roc_auc"] <= 1.0
+    assert 0.5 < metrics["models"]["random_forest"]["cv"]["mean"]["roc_auc"] <= 1.0
 
     preds = io.read_vec(result.predictions_path)
     valid = preds["risk"].dropna()
@@ -239,3 +241,301 @@ def test_importances_are_measured_on_held_out_data(scene):
     holdout = report["diagnostics"]["importance_holdout"]
     assert holdout["n_train"] > 0 and holdout["n_test"] > 0
     assert holdout["n_train"] + holdout["n_test"] == report["n_samples"]
+
+
+# --------------------------------------------------------------------------- A1 artefacts
+
+
+def _strict(path):
+    """Parse the way a strict consumer would: `NaN` and `Infinity` are not JSON."""
+
+    def refuse(constant):
+        raise AssertionError(f"{path.name} contains the non-JSON literal {constant!r}")
+
+    return json.loads(path.read_text(), parse_constant=refuse)
+
+
+HEADER = ("run_id", "threshold", "risk_thresholds", "flagged_band_min", "positive_label_states", "caveats")
+
+
+def test_both_artefacts_carry_the_header_and_parse_strictly(scene):
+    pipe = Pipeline(scene)
+    pipe.run_all()
+
+    metrics = _strict(scene.path("metrics"))
+    areal = _strict(scene.path("areal_metrics"))
+    for key in HEADER:
+        assert key in metrics, key
+        assert key in areal, key
+    assert metrics["flagged_band_min"] == "high"
+    assert metrics["positive_label_states"], "mission principle 2: the label policy travels with the numbers"
+    assert any("upper bound" in c for c in metrics["caveats"])
+
+
+def test_a_separate_predict_pairs_with_the_training_run_that_made_the_model(featured):
+    """The case a per-instance run id would fail: two processes, two Pipelines, one model."""
+    scene, feats = featured
+    Pipeline(scene).run_training(features=feats)
+    metrics = _strict(scene.path("metrics"))
+
+    Pipeline(scene).run_predict()  # a *different* Pipeline instance, as a second CLI call is
+    areal = _strict(scene.path("areal_metrics"))
+
+    for key in ("run_id", "threshold", "risk_thresholds", "flagged_band_min"):
+        assert areal[key] == metrics[key], key
+
+
+def test_changing_the_threshold_between_train_and_predict_is_refused(featured):
+    """A YAML edit between the two commands would otherwise produce two operating points."""
+    from landrelease.pipeline import OperatingPointError
+
+    scene, feats = featured
+    Pipeline(scene).run_training(features=feats)
+    moved = dataclasses.replace(
+        scene,
+        evaluation=dataclasses.replace(scene.evaluation, risk_thresholds=[0.1, 0.2, 0.35, 0.6], threshold=0.35),
+    )
+    with pytest.raises(OperatingPointError, match="retrain"):
+        Pipeline(moved).run_predict()
+
+
+def test_a_bundle_without_an_operating_point_demands_a_retrain(featured):
+    """A model trained before A1 has metrics measured at an unrecorded threshold."""
+    from landrelease.pipeline import OperatingPointError, _load_model, _model_path, _write_model
+
+    scene, feats = featured
+    Pipeline(scene).run_training(features=feats)
+    path = _model_path(scene.path("models"), "random_forest")
+    bundle = _load_model(path)
+    for key in ("run_id", "threshold", "risk_thresholds"):
+        bundle.pop(key)
+    _write_model(bundle, path)
+
+    with pytest.raises(OperatingPointError, match="retrain required"):
+        Pipeline(scene).run_predict()
+
+
+def test_a_workspace_without_a_hazard_layer_still_gets_an_areal_file(featured):
+    """No hazards is a finding, not a crash: the file says so, with the same header.
+
+    The scene declares its metric CRS explicitly, as a deployment on a national grid does.
+    With `crs_metric: auto` the CRS is derived from the hazard layer, so its absence stops the
+    run well before the areal metrics - a different failure, and not the one under test.
+    """
+    scene, feats = featured
+    scene = dataclasses.replace(scene, project=dataclasses.replace(scene.project, crs_metric="EPSG:32642"))
+    Pipeline(scene).run_training(features=feats)
+    scene.path("hazards").unlink()
+
+    Pipeline(scene).run_predict()
+    areal = _strict(scene.path("areal_metrics"))
+    assert areal["status"] == "skipped"
+    assert "hazard" in areal["reason"]
+    for key in HEADER:  # the pairing test must pass on a skipped file too
+        assert key in areal, key
+    assert areal["run_id"] == _strict(scene.path("metrics"))["run_id"]
+
+
+def test_the_writer_refuses_nan_and_leaves_no_file(cfg, tmp_path):
+    """`NaN` is not JSON. A file a strict parser rejects is worse than no file at all."""
+    target = tmp_path / "outputs" / "broken.json"
+    with pytest.raises(ValueError):
+        Pipeline(cfg)._write_json({"metric": float("nan")}, target)
+    assert not target.exists(), "a refused serialisation must not leave a half-written artefact"
+
+
+def test_the_metrics_envelope_holds_each_cv_fact_once(featured):
+    """Pooled counts and fold counts live inside `cv`; nothing is copied out beside it."""
+    scene, feats = featured
+    Pipeline(scene).run_training(features=feats)
+    model = _strict(scene.path("metrics"))["models"]["random_forest"]
+    assert set(model) == {"cv", "impurity_importance"}
+    assert {"pooled", "confusion_matrix_total", "n_folds"} <= set(model["cv"])
+
+
+def test_artefact_floats_are_rounded_at_the_boundary_only(cfg, tmp_path):
+    """One rule for every float on the way out; nothing computed from them is rounded."""
+    target = tmp_path / "outputs" / "rounded.json"
+    payload = {
+        "scalar": 1.0 / 3.0,
+        "nested": {"deep": [0.1234567891, {"deeper": 2.0000000004}]},
+        "untouched": {"count": 7, "name": "text", "flag": True},
+    }
+    Pipeline(cfg)._write_json(payload, target)
+    written = json.loads(target.read_text())
+
+    assert written["scalar"] == 0.333333
+    assert written["nested"]["deep"][0] == 0.123457
+    assert written["nested"]["deep"][1]["deeper"] == 2.0
+    assert written["untouched"] == {"count": 7, "name": "text", "flag": True}
+    # The payload itself is untouched: rounding happens on the way out, not in place.
+    assert payload["scalar"] == 1.0 / 3.0
+
+
+def test_a_ranking_is_ordered_before_it_is_rounded(cfg, tmp_path):
+    """Rounding must never be able to reorder a ranking, only to shorten its numbers."""
+    target = tmp_path / "outputs" / "ranking.json"
+    ranking = [
+        {"feature": "first", "value": 0.12345678},
+        {"feature": "second", "value": 0.12345612},
+    ]
+    Pipeline(cfg)._write_json({"ranking": ranking}, target)
+    written = json.loads(target.read_text())["ranking"]
+    assert [entry["feature"] for entry in written] == ["first", "second"]
+    assert written[0]["value"] == 0.123457 and written[1]["value"] == 0.123456
+
+
+def test_the_run_id_is_a_fingerprint_and_a_whole_second_utc_stamp(cfg):
+    run_id = Pipeline(cfg).run_id
+    fingerprint, _, stamp = run_id.partition("-")
+    assert len(fingerprint) == 16 and all(c in "0123456789abcdef" for c in fingerprint)
+    assert re.fullmatch(r"\d{8}T\d{6}Z", stamp), run_id
+
+
+def test_the_areal_header_states_which_hazards_it_scored_against(featured):
+    """`positive_label_states` governs training positives, not what the areal metrics saw."""
+    scene, feats = featured
+    Pipeline(scene).run_training(features=feats)
+    Pipeline(scene).run_predict()
+    areal = _strict(scene.path("areal_metrics"))
+    assert "label_state" in areal["hazard_filter"]
+    assert areal["hazard_filter"] == _strict(scene.path("metrics"))["hazard_filter"]
+
+
+def test_under_auto_the_crs_comes_from_the_hazard_layer(scene):
+    """`auto` must still pick the UTM zone the hazards sit in."""
+    assert scene.project.crs_metric == "auto"
+    hazards = io.read_vec(scene.path("hazards"))
+    from landrelease import crs as crs_mod
+
+    assert Pipeline(scene).crs == crs_mod.utm_crs_for(hazards)
+
+
+def test_under_an_explicit_crs_the_hazard_file_is_never_opened(scene, monkeypatch):
+    """A deployment on a national grid should not need a hazard layer to resolve its CRS."""
+    from landrelease import io as io_mod
+
+    opened = []
+    real = io_mod.read_vec
+    monkeypatch.setattr(io_mod, "read_vec", lambda path, *a, **k: opened.append(Path(path)) or real(path, *a, **k))
+
+    explicit = dataclasses.replace(scene, project=dataclasses.replace(scene.project, crs_metric="EPSG:32642"))
+    assert Pipeline(explicit).crs == "EPSG:32642"
+    assert not opened, f"resolving an explicit CRS opened {opened}"
+
+
+# --------------------------------------------------------------------------- recorded inputs
+
+
+def test_both_artefacts_record_every_input_key(featured):
+    """Absent optional layers are `null`, not missing: "not configured" must be readable."""
+    from landrelease.config import INPUT_KEYS
+
+    scene, feats = featured
+    Pipeline(scene).run_training(features=feats)
+    Pipeline(scene).run_predict()
+
+    for artefact in ("metrics", "areal_metrics"):
+        recorded = _strict(scene.path(artefact))["resolved_inputs"]
+        assert set(recorded) == set(INPUT_KEYS), f"{artefact} does not name every input key"
+        assert recorded["hazards"] == str(scene.path("hazards"))
+
+    scene.path("conflicts").unlink()
+    Pipeline(scene).run_predict()
+    after = _strict(scene.path("areal_metrics"))["resolved_inputs"]
+    assert "conflicts" in after and after["conflicts"] is None
+
+
+def test_the_digests_cover_hazards_and_boundary_and_match_the_files(featured):
+    import hashlib
+
+    scene, feats = featured
+    Pipeline(scene).run_training(features=feats)
+    digests = _strict(scene.path("metrics"))["input_digests"]
+
+    assert set(digests) == {"hazards", "boundary"}
+    for key, block in digests.items():
+        path = scene.path(key)
+        assert block["size_bytes"] == path.stat().st_size
+        assert block["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_the_model_bundle_records_the_files_it_was_fitted_on(featured):
+    from landrelease.pipeline import _load_model, _model_path
+
+    scene, feats = featured
+    Pipeline(scene).run_training(features=feats)
+    bundle = _load_model(_model_path(scene.path("models"), "random_forest"))
+
+    assert bundle["resolved_inputs"]["hazards"] == str(scene.path("hazards"))
+    assert set(bundle["input_digests"]) == {"hazards", "boundary"}
+
+
+def test_two_runs_on_different_hazard_files_share_a_run_id_and_differ_in_resolved_inputs(stem_cfg):
+    """The problem this block exists to solve, stated as a test.
+
+    `run_id` is a fingerprint of the method plus a timestamp; file paths are not in it. Declaring
+    a layer by stem therefore makes it possible to read a different file under an identical id.
+    The fingerprint half must match - the method did not change - while `resolved_inputs` shows
+    the two runs apart.
+    """
+    from landrelease import synthetic
+    from landrelease.pipeline import _development_fingerprint
+
+    synthetic.generate(stem_cfg)
+    raw = stem_cfg.path("hazards").parent
+    first = raw / "hazards.gpkg"
+    assert first.exists()
+
+    # the same scene, read from a second file under the same stem
+    second = raw / "hazards.geojson"
+    io.write_vec(io.read_vec(first), second)
+
+    a = Pipeline(stem_cfg)._input_provenance()[0]
+
+    first.rename(raw / "hazards.gpkg.parked")   # leave one match: the GeoJSON
+    fresh = dataclasses.replace(stem_cfg)
+    b = Pipeline(fresh)._input_provenance()[0]
+
+    assert a["hazards"] != b["hazards"], "the two runs read the same file"
+    assert a["hazards"].endswith(".gpkg") and b["hazards"].endswith(".geojson")
+    assert _development_fingerprint(stem_cfg) == _development_fingerprint(fresh), (
+        "the method did not change, so the fingerprint half of run_id must not either"
+    )
+
+
+def test_the_hazard_layer_is_digested_once_per_run(featured, monkeypatch):
+    """Two enabled models must not mean two passes over the same file."""
+    from landrelease import pipeline as pipeline_mod
+
+    scene, _ = featured
+    calls = []
+    real = pipeline_mod._sha256
+    monkeypatch.setattr(pipeline_mod, "_sha256", lambda path: calls.append(Path(path)) or real(path))
+
+    pipe = Pipeline(scene)
+    pipe._input_provenance()
+    pipe._input_provenance()
+    hazard_digests = [p for p in calls if p == scene.path("hazards")]
+    assert len(hazard_digests) == 1, f"hazard layer digested {len(hazard_digests)} times"
+
+
+def test_a_layer_that_was_read_is_never_recorded_as_null(stem_cfg):
+    """The record says what this run read, not what happens to be on disk when it is written.
+
+    A cached resolution is authoritative: the file was there when the pipeline opened it, so a
+    later `exists()` check must not be allowed to turn it into "not configured".
+    """
+    from landrelease import synthetic
+
+    synthetic.generate(stem_cfg)
+    pipe = Pipeline(stem_cfg)
+    hazards = stem_cfg.path("hazards")  # resolves, and is cached
+    assert hazards.exists()
+
+    hazards.unlink()  # the file goes away mid-run
+    resolved, digests = pipe._input_provenance()
+
+    assert resolved["hazards"] == str(hazards), "a layer that was read was recorded as absent"
+    assert "hazards" not in digests, "an unreadable file cannot be hashed"
+    assert "boundary" in digests, "the layers still present are still hashed"

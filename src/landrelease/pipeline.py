@@ -30,11 +30,11 @@ import numpy as np
 import pandas as pd
 import shapely
 
+from landrelease import areal, io, sampling, synthetic
 from landrelease import crs as crs_mod
 from landrelease import evaluation as E
 from landrelease import features as F
-from landrelease import io, sampling, synthetic
-from landrelease.config import FEATURE_SETS, Config
+from landrelease.config import FEATURE_SETS, INPUT_KEYS, AmbiguousLayerPathError, Config
 from landrelease.models import build_model
 
 log = logging.getLogger(__name__)
@@ -49,6 +49,18 @@ DIGEST_SUFFIX = ".sha256"
 
 class ModelIntegrityError(RuntimeError):
     """Raised when a model artifact does not match the digest recorded beside it."""
+
+
+class OperatingPointError(RuntimeError):
+    """Raised when a model is scored at a different operating point than it was measured at."""
+
+
+#: Stated beside every false-alarm figure this pipeline writes, in one wording.
+FAR_UPPER_BOUND = (
+    "Both false-alarm figures are an upper bound. Negative labels are not ground truth: ground "
+    "outside a recorded hazard polygon may be uncharted contamination rather than clear land, so "
+    "a counted false alarm may be a true detection nobody has surveyed yet."
+)
 
 
 def _sha256(path: Path) -> str:
@@ -127,14 +139,27 @@ class Pipeline:
     """Stateful runner around a :class:`Config`."""
 
     def __init__(self, cfg: Config):
+        # Computed once, here, and handed to every artefact this run writes. A writer that
+        # timestamps itself would pair correctly on a `run-all` and disagree on every real run,
+        # where `train` and `predict` are separate invocations days apart.
+        self.run_id = f"{_development_fingerprint(cfg)}-{_run_stamp()}"
+        self._input_provenance_cache: tuple[dict[str, str | None], dict[str, dict[str, Any]]] | None = None
         self.cfg = cfg
         self._crs: Optional[str] = None
 
     @property
     def crs(self) -> str:
-        """The resolved metric CRS, derived once from the hazard layer."""
+        """The resolved metric CRS, derived once.
+
+        The hazard layer is read only when `crs_metric: auto` needs it to pick a UTM zone. A
+        deployment that names its national grid explicitly should not have to hold a hazard
+        layer just to have its CRS resolved - and `predict` must still run when that layer has
+        gone missing, so that the areal metrics can report the absence rather than crash on it.
+        """
         if self._crs is None:
-            reference = io.read_vec(self.cfg.path("hazards"))
+            reference = None
+            if str(self.cfg.project.crs_metric).strip().lower() == "auto":
+                reference = io.read_vec(self.cfg.path("hazards"))
             self._crs = crs_mod.resolve(self.cfg.project.crs_metric, reference, strict=self.cfg.project.strict_crs)
         return self._crs
 
@@ -147,6 +172,93 @@ class Pipeline:
         """
         synthetic.generate(self.cfg, overwrite_real=overwrite_real)
         self._crs = None  # the new scene may resolve to a different zone
+        self._input_provenance_cache = None  # and the layers it just wrote are the ones to record
+
+    #: Which hazard records the areal metrics are scored against. Until A6 lands the label-state
+    #: filter does not exist, so they use every polygon - unlike training, which admits only
+    #: `sampling.positive_label_states`. Stated in the header so the two are not confused.
+    HAZARD_FILTER = "none: all hazard polygons, irrespective of label_state (until A6)"
+
+    #: Input layers whose exact bytes decide what the model learned and where it looked. Only
+    #: these two are digested: hashing a country-scale raster on every artefact write is a cost
+    #: with no matching benefit.
+    DIGESTED_INPUTS = ("hazards", "boundary")
+
+    def _input_provenance(self) -> tuple[dict[str, str | None], dict[str, dict[str, Any]]]:
+        """Which file each input key resolved to, and the bytes behind the two that matter.
+
+        Computed once per run and reused, so training two models does not digest the hazard
+        layer twice.
+
+        **Every input key appears, and one that resolved to nothing is ``None``.** Omitting it
+        would leave a reader unable to tell "this deployment has no conflict data" from "nobody
+        looked". A key that cannot be resolved at all - a stem that became ambiguous after the
+        run had already read what it needed - is also ``None``, with the reason logged: the run
+        genuinely did not read a file for it, and failing an artefact write over a directory
+        that changed underneath is the wrong moment to raise.
+
+        Paths come from :meth:`Config.path`, which answers from its resolution cache, so this
+        records what the run actually read rather than a second glob that might disagree.
+        """
+        if self._input_provenance_cache is not None:
+            return self._input_provenance_cache
+
+        already = self.cfg.resolved_paths()
+        resolved: dict[str, str | None] = {}
+        digests: dict[str, dict[str, Any]] = {}
+        for key in sorted(INPUT_KEYS):
+            path = already.get(key)
+            if path is None:
+                # Never resolved during this run, so there is nothing to preserve: look now.
+                try:
+                    candidate = self.cfg.path(key)
+                except AmbiguousLayerPathError as exc:
+                    log.warning("input %r cannot be resolved for the record: %s", key, exc)
+                    resolved[key] = None
+                    continue
+                path = candidate if candidate.exists() else None
+            if path is None:
+                resolved[key] = None
+                continue
+            resolved[key] = str(path)
+            # `exists` is checked again only to decide whether the file can still be hashed: a
+            # layer read earlier in the run and removed since is still the layer that was read,
+            # and recording it as absent would be a lie about what produced these numbers.
+            if key in self.DIGESTED_INPUTS and path.exists():
+                digests[key] = {"size_bytes": path.stat().st_size, "sha256": _sha256(path)}
+
+        self._input_provenance_cache = (resolved, digests)
+        return self._input_provenance_cache
+
+    def _artefact_header(self, run_id: str, threshold: float, risk_thresholds: list[float]) -> dict[str, Any]:
+        """What every metrics artefact must carry to be readable on its own.
+
+        Mission principle 2: a metric that does not name the label policy it was produced under
+        is not a result. The operating point travels with it for the same reason - a PoD without
+        a threshold is not a number anyone can act on.
+        """
+        resolved, digests = self._input_provenance()
+        return {
+            "run_id": run_id,
+            "created_utc": _now(),
+            "landrelease_version": _version(),
+            "threshold": float(threshold),
+            "risk_thresholds": [float(v) for v in risk_thresholds],
+            "flagged_band_min": E.flagged_band_min(threshold, risk_thresholds),
+            "positive_label_states": list(self.cfg.sampling.positive_label_states),
+            # Next to the label policy on purpose: `positive_label_states` governs which hazard
+            # records supplied training positives, `hazard_filter` which ones the areal metrics
+            # are scored against. They are not the same set, and the header would otherwise
+            # imply the label policy applied to both.
+            "hazard_filter": self.HAZARD_FILTER,
+            # Input paths are outside `run_id`: `_development_fingerprint` digests the method,
+            # not the data. Two runs can therefore read different files under one identical id,
+            # which is exactly what declaring a layer by stem makes possible. Recording the
+            # resolution is what closes the hole that resolution opens.
+            "resolved_inputs": resolved,
+            "input_digests": digests,
+            "caveats": [FAR_UPPER_BOUND],
+        }
 
     def run_sampling(self) -> gpd.GeoDataFrame:
         samples = sampling.build_samples(self.cfg)
@@ -176,15 +288,30 @@ class Pipeline:
         models_dir = self.cfg.path("models")
         models_dir.mkdir(parents=True, exist_ok=True)
 
+        importance_cfg = self.cfg.evaluation.permutation_importance
+        impurity: dict[str, Any] = {}
         for name in self.cfg.models.enabled:
             log.info("training %s on %d samples (%s feature set, %d columns)", name, len(clean), feature_set, len(spec))
+            if importance_cfg.enabled and build_model(self.cfg, name, feature_set).requires_coords:
+                log.warning(
+                    "%s rebuilds its neighbourhood on every scored point, so permutation "
+                    "importance over %d features costs %d re-scorings per fold; disable "
+                    "evaluation.permutation_importance if this run is meant to be quick",
+                    name,
+                    len(spec),
+                    importance_cfg.n_repeats * len(spec),
+                )
             cv = E.spatial_cross_validate(
                 lambda n=name: build_model(self.cfg, n, feature_set),
                 X,
                 y,
                 groups,
                 n_splits=self.cfg.evaluation.n_splits,
+                threshold=self.cfg.evaluation.threshold,
                 coords=coords,
+                importance=importance_cfg.enabled,
+                importance_repeats=importance_cfg.n_repeats,
+                seed=self.cfg.project.seed,
             )
             model = build_model(self.cfg, name, feature_set)  # final model, trained on everything
             model.fit(X, y, coords=coords)
@@ -199,7 +326,21 @@ class Pipeline:
                 # compared with one trained under a different positive-evidence policy.
                 "positive_label_states": list(self.cfg.sampling.positive_label_states),
                 "label_state_counts": _label_state_counts(clean),
+                # The operating point the cross-validation numbers were measured at. `predict`
+                # reads these back rather than the config: moving the threshold changes what
+                # every reported figure means, so it is a reason to retrain, not to re-read a
+                # YAML file.
+                "run_id": self.run_id,
+                "threshold": float(self.cfg.evaluation.threshold),
+                "risk_thresholds": [float(v) for v in self.cfg.evaluation.risk_thresholds],
+                # Which files this model was fitted on. `run_id` does not carry them.
+                "resolved_inputs": self._input_provenance()[0],
+                "input_digests": self._input_provenance()[1],
                 "cv_metrics": cv,
+                # Two different questions, so two keys and never one merged ranking: impurity
+                # is how often the fitted trees split on a column, permutation is how much
+                # held-out performance leans on it.
+                "impurity_importance": E.as_ranking(E.impurity_importance(model)),
                 "n_samples": len(clean),
                 "n_positives": int((y == 1).sum()),
                 "created_utc": _now(),
@@ -208,16 +349,67 @@ class Pipeline:
             path = _write_model(bundle, _model_path(models_dir, name))
             result.model_paths[name] = path
             result.metrics[name] = cv
+            impurity[name] = bundle["impurity_importance"]
             log.info("[%s] spatial-CV mean: %s", name, json.dumps(cv.get("mean", {}), sort_keys=True))
 
-        self._write_json(result.metrics, self.cfg.path("metrics"))
+        envelope = {
+            "schema": "landrelease/metrics/1",
+            **self._artefact_header(
+                self.run_id, self.cfg.evaluation.threshold, self.cfg.evaluation.risk_thresholds
+            ),
+            "feature_set": feature_set,
+            "label_state_counts": _label_state_counts(clean),
+            "n_samples": len(clean),
+            "n_positives": int((y == 1).sum()),
+            "models": {
+                name: {
+                    # `cv` is exactly what `spatial_cross_validate` returned: the pooled counts,
+                    # the fold counts and the permutation block live inside it and are not
+                    # copied out, so there is never a second version to disagree with.
+                    "cv": cv,
+                    "impurity_importance": impurity[name],
+                }
+                for name, cv in result.metrics.items()
+            },
+        }
+        self._write_json(envelope, self.cfg.path("metrics"))
         return result
+
+    def _operating_point(self, bundle: dict[str, Any], model_name: str) -> tuple[str, float, list[float]]:
+        """The operating point to score at, taken from the bundle and checked against the config.
+
+        The bundle wins. Every number the training run reported - PoD, FAR, the confusion matrix -
+        was measured at the threshold recorded in it, and scoring the grid at a different one
+        would produce a map and a metrics file that describe different models while sharing a
+        `run_id`. Editing the YAML between `train` and `predict` is exactly the way that happens,
+        and it leaves no trace to notice afterwards, so it is refused here.
+        """
+        missing = [k for k in ("run_id", "threshold", "risk_thresholds") if k not in bundle]
+        if missing:
+            raise OperatingPointError(
+                f"model {model_name!r} was trained before the operating point was recorded "
+                f"(missing {', '.join(missing)}); retrain required. Falling back to the current "
+                f"config would attach today's threshold to yesterday's metrics."
+            )
+        threshold = float(bundle["threshold"])
+        bands = [float(v) for v in bundle["risk_thresholds"]]
+        cfg_threshold = float(self.cfg.evaluation.threshold)
+        cfg_bands = [float(v) for v in self.cfg.evaluation.risk_thresholds]
+        if threshold != cfg_threshold or bands != cfg_bands:
+            raise OperatingPointError(
+                f"model {model_name!r} was trained at threshold {threshold} with bands {bands}, "
+                f"but the config now says threshold {cfg_threshold} with bands {cfg_bands}. "
+                f"Changing the operating point changes what every reported metric means: retrain, "
+                f"or restore the config this model was measured under."
+            )
+        return str(bundle["run_id"]), threshold, bands
 
     def run_predict(self, model_name: Optional[str] = None) -> Path:
         model_name = model_name or self.cfg.models.enabled[0]
         bundle = _load_model(_model_path(self.cfg.path("models"), model_name))
         model = bundle["model"]
         cols: List[str] = bundle["feature_columns"]
+        run_id, threshold, thresholds = self._operating_point(bundle, model_name)
 
         grid = self._prediction_grid()
         builder = F.FeatureBuilder(self.cfg, crs=self.crs)
@@ -244,7 +436,6 @@ class Pipeline:
             coords = grid[["x", "y"]].to_numpy(dtype="float64")[usable]
             risk[usable] = model.positive_proba(feats.iloc[usable][cols], coords)
 
-        thresholds = self.cfg.evaluation.risk_thresholds
         codes = E.risk_levels(risk, thresholds)
         out = grid.drop(columns=["x", "y"]).copy()
         out["risk"] = risk
@@ -254,6 +445,65 @@ class Pipeline:
         path = self.cfg.path("predictions")
         io.write_vec(out, path)
         log.info("risk distribution %s", json.dumps(E.risk_distribution(codes)))
+        self._write_areal_metrics(grid, risk, run_id, threshold, thresholds, model_name)
+        return path
+
+    def _write_areal_metrics(
+        self,
+        grid: gpd.GeoDataFrame,
+        risk: np.ndarray,
+        run_id: str,
+        threshold: float,
+        thresholds: list[float],
+        model_name: str,
+    ) -> Path:
+        """Write `areal_metrics.json`, scored or skipped, but always written.
+
+        A workspace with no hazard layer has nothing to score against. That is a finding, not an
+        error: the file is written with the same header and ``status: "skipped"``, because a run
+        that produced no areal metrics has to be distinguishable from a run nobody made.
+        """
+        payload: dict[str, Any] = {
+            "schema": "landrelease/areal_metrics/1",
+            **self._artefact_header(run_id, threshold, thresholds),
+            "model": model_name,
+        }
+        hazards_path = self.cfg.path("hazards")
+        if not hazards_path.exists():
+            payload["status"] = "skipped"
+            payload["reason"] = (
+                f"no hazard layer at the configured path ({hazards_path.name}), so there is "
+                f"nothing for the flagged cells to be scored against"
+            )
+            log.warning("areal metrics skipped: %s", payload["reason"])
+        else:
+            hazards = io.read_vec(hazards_path, crs=self.crs)
+            payload["status"] = "ok"
+            payload.update(
+                areal.areal_metrics(
+                    grid,
+                    risk,
+                    hazards,
+                    step_m=self.cfg.predict.grid_resolution_m,
+                    threshold=threshold,
+                    hazard_filter=self.HAZARD_FILTER,
+                )
+            )
+            log.info(
+                "areal: FAR %.3f/km2 (upper bound), IoU %s, unflagged share %.3f | "
+                "%d flagged partly overlapping | hazards repaired %d, dropped %d | "
+                "hazard filter: %s",
+                payload["far_per_km2"] if payload["far_per_km2"] is not None else float("nan"),
+                payload["polygon_overlap_iou"],
+                payload["unflagged_area_share"] if payload["unflagged_area_share"] is not None else float("nan"),
+                payload["n_flagged_partial_overlap"],
+                payload["n_hazard_made_valid"],
+                payload["n_hazard_empty_dropped"],
+                payload["hazard_filter"],
+            )
+        path = self.cfg.path("areal_metrics")
+        self._write_json(payload, path)
+        log.info("areal metrics -> %s", path)
         return path
 
     def run_all(self) -> PipelineResult:
@@ -349,6 +599,7 @@ class Pipeline:
                     y,
                     groups,
                     n_splits=self.cfg.evaluation.n_splits,
+                    threshold=self.cfg.evaluation.threshold,
                     coords=coords,
                 )
                 report["feature_sets"][feature_set]["models"][name] = cv.get("mean", {})
@@ -365,6 +616,7 @@ class Pipeline:
                         spec.columns,
                         groups,
                         seed=self.cfg.project.seed,
+                        threshold=self.cfg.evaluation.threshold,
                     )
 
             # Scored from the *full* frame, not `development`: study_area_evaluation makes the
@@ -394,6 +646,7 @@ class Pipeline:
                                 full,
                                 spec.columns,
                                 bounds,
+                                threshold=self.cfg.evaluation.threshold,
                             )
                             for name in self.cfg.models.enabled
                         },
@@ -423,7 +676,9 @@ class Pipeline:
                         prior, self.cfg.path("holdout_log"),
                     )
 
-            report["diagnostics"]["vif"] = E.variance_inflation_factors(clean, spec.numeric)
+            # Exported as a ranking beside the importances: multicollinearity is what makes a
+            # Logistic Regression coefficient untrustworthy, so it is read together with them.
+            report["diagnostics"]["vif"] = E.as_ranking(E.variance_inflation_factors(clean, spec.numeric))
             reference = self.cfg.models.enabled[0]
 
             # Importances are measured on a held-out spatial block, not on the training rows.
@@ -443,12 +698,31 @@ class Pipeline:
                 "n_train": len(train_rows),
                 "n_test": len(test_rows),
             }
-            report["diagnostics"]["impurity_importance"] = {reference: E.impurity_importance(model)}
+            report["diagnostics"]["impurity_importance"] = {reference: E.as_ranking(E.impurity_importance(model))}
             if len(np.unique(y[test_rows])) > 1:
+                repeats = self.cfg.evaluation.permutation_importance.n_repeats
+                drops = E.permutation_importance(
+                    model,
+                    X.iloc[test_rows],
+                    y[test_rows],
+                    coords[test_rows],
+                    n_repeats=repeats,
+                    seed=self.cfg.project.seed,
+                )
                 report["diagnostics"]["permutation_importance"] = {
-                    reference: E.permutation_importance(
-                        model, X.iloc[test_rows], y[test_rows], coords[test_rows], seed=self.cfg.project.seed
-                    )
+                    reference: {
+                        "ranking": E.as_ranking(drops),
+                        "scorer": "roc_auc",
+                        "threshold_free": True,
+                        "threshold": None,
+                        "n_repeats": repeats,
+                        "seed": self.cfg.project.seed,
+                        "computed_on": (
+                            f"a single blocked holdout: {len(test_rows)} rows held out of "
+                            f"{len(train_rows) + len(test_rows)}, test_fraction=0.25"
+                        ),
+                        "units": "mean drop in roc_auc when the column is shuffled",
+                    }
                 }
             else:
                 report["diagnostics"]["permutation_importance"] = {
@@ -549,8 +823,18 @@ class Pipeline:
         return inside
 
     def _write_json(self, payload: Any, path: Path) -> None:
+        """Round, serialise strictly, then write. Never the other way round.
+
+        ``allow_nan=False`` refuses to emit the ``NaN`` and ``Infinity`` literals, which are not
+        JSON and which a strict parser on the other end will reject - after the file has been
+        handed to a partner. Because the whole string is built before anything is written, a
+        refusal leaves no half-written artefact behind. Floats are rounded to
+        :data:`ARTEFACT_DECIMALS` on the way out (:func:`_round_floats`) - at the boundary
+        only, never in the computation.
+        """
+        text = json.dumps(_round_floats(payload), indent=2, default=_json_default, allow_nan=False)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(payload, indent=2, default=_json_default))
+        path.write_text(text)
 
 
 def _development_fingerprint(cfg: Config) -> str:
@@ -576,12 +860,49 @@ def _development_fingerprint(cfg: Config) -> str:
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
 
 
+def _run_stamp() -> str:
+    """UTC, whole seconds, ISO 8601 basic form with a trailing ``Z`` - e.g. ``20260908T103818Z``.
+
+    Microseconds and a ``+00:00`` offset add nothing to an identifier and make it awkward to
+    quote, sort by eye, or paste into a file name.
+    """
+    return _dt.datetime.now(_dt.UTC).strftime("%Y%m%dT%H%M%SZ")
+
+
 def _label_state_counts(frame: pd.DataFrame) -> Dict[str, int]:
     """Positives broken down by the evidence behind them, so a metric can be read in context."""
     if sampling.LABEL_STATE_COL not in frame.columns:
         return {}
     positives = frame[frame[sampling.LABEL_COL] == 1]
     return {str(k): int(v) for k, v in positives[sampling.LABEL_STATE_COL].value_counts().items()}
+
+
+#: Decimal places every float is rounded to when it is written to an artefact.
+ARTEFACT_DECIMALS = 6
+
+
+def _round_floats(value: Any) -> Any:
+    """Round every float in a payload, uniformly, as the last step before serialisation.
+
+    Two figures that are equal in principle can differ in the fifteenth decimal for no better
+    reason than the order the floating-point additions happened in - the clipped hazard area
+    is summed cell by cell, the total is one polygon operation. Printing that difference
+    invites a reader to look for meaning in noise. Six decimals is finer than anything here is
+    measured to: a square metre in km2 is 1e-6.
+
+    One rule for every float, not a list of keys to treat specially, so a field added later
+    cannot be forgotten. The rounding happens **only on the way out**: nothing computed from
+    these values is ever rounded, and the ordering of a ranking is fixed before this runs.
+    """
+    if isinstance(value, float):
+        return round(value, ARTEFACT_DECIMALS)
+    if isinstance(value, dict):
+        return {k: _round_floats(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_round_floats(v) for v in value]
+    if isinstance(value, np.floating):
+        return round(float(value), ARTEFACT_DECIMALS)
+    return value
 
 
 def _json_default(obj: Any):

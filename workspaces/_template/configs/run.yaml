@@ -18,21 +18,25 @@ extends: ../../../configs/ml_phase.yaml
 # ---------------------------------------------------------------------------- inputs
 # Relative paths resolve against the workspace. Point these at absolute paths on a controlled
 # mount if the corpus must not live inside the checkout.
+# No extensions: each name is a *stem*, and the run uses whichever file carries it -
+# hazards.gpkg, hazards.geojson, hazards.shp and the rest are all read. Drop your layers in
+# under these names and nothing here needs editing. Two files under one stem is an error
+# naming both, never a guess. Name a file outright (`hazards.gpkg`) to pin one exactly.
 paths:
-  hazards:    data/raw/hazards.gpkg
-  boundary:   data/raw/boundary.gpkg
-  roads:      data/raw/roads.gpkg
-  waterways:  data/raw/waterways.gpkg
-  buildings:  data/raw/buildings.gpkg
-  elevation:  data/raw/elevation.tif
-  population: data/raw/population.tif
+  hazards:    data/raw/hazards
+  boundary:   data/raw/boundary
+  roads:      data/raw/roads
+  waterways:  data/raw/waterways
+  buildings:  data/raw/buildings
+  elevation:  data/raw/elevation
+  population: data/raw/population
   # Optional layers - delete a line to leave the layer out entirely.
-  # education:     data/raw/education.gpkg
-  # airports:      data/raw/airports.gpkg
-  # health:        data/raw/health.gpkg
-  # control_areas: data/raw/control_areas.gpkg
-  # conflicts:     data/raw/conflicts.gpkg
-  # financial:     data/raw/financial.gpkg
+  # education:     data/raw/education
+  # airports:      data/raw/airports
+  # health:        data/raw/health
+  # control_areas: data/raw/control_areas
+  # conflicts:     data/raw/conflicts
+  # financial:     data/raw/financial
 
 evaluation:
   # Regions held out of training entirely, then scored - the honest answer to "would this

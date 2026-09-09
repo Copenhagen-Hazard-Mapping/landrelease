@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 import numpy as np
 
 from landrelease import io
@@ -88,7 +90,7 @@ def test_every_generated_vector_layer_declares_synthetic_provenance(scene):
 
     checked = 0
     for key, path in synthetic.scene_targets(scene).items():
-        if path.suffix.lower() not in synthetic._VECTOR_SUFFIXES:
+        if path.suffix.lower() not in io.VECTOR_SUFFIXES:
             continue
         layer = io.read_vec(path)
         assert PROVENANCE_FIELD in layer.columns, f"{key} carries no {PROVENANCE_FIELD}"
@@ -196,3 +198,111 @@ def test_the_override_has_no_config_or_cli_channel():
     actions = {a.dest for a in build_parser()._subparsers._group_actions[0].choices["synth"]._actions}
     assert "overwrite_real" not in actions, "no CLI flag may carry this override"
     assert isinstance(build_parser(), argparse.ArgumentParser)
+
+
+# --------------------------------------------------------------- stem-declared workspaces
+
+
+def test_synth_invents_gpkg_and_tif_when_nothing_exists(stem_cfg):
+    """A stem with no file behind it: the generator picks the extension, and picks these."""
+    from landrelease import synthetic
+
+    synthetic.generate(stem_cfg)
+    for key in LAYERS:
+        resolved = stem_cfg.path(key)
+        assert resolved.exists(), f"{key} was not written"
+        expected = ".tif" if key in synthetic.SCENE_RASTERS else ".gpkg"
+        assert resolved.suffix == expected, f"{key} written as {resolved.suffix}"
+
+
+def test_scene_rasters_are_scene_layers():
+    from landrelease import synthetic
+
+    assert synthetic.SCENE_RASTERS <= set(synthetic.SCENE_LAYERS)
+
+
+def test_a_real_geojson_under_a_stem_is_never_written_beside(stem_cfg):
+    """The pollution test. `synth` must refuse, and must leave no `.gpkg` behind.
+
+    A guard that raises *after* writing has already contaminated the workspace: the directory
+    would hold a real `hazards.geojson` and a fabricated `hazards.gpkg` under one stem, and
+    every later resolution would be ambiguous. Asserting on the file that must not exist is
+    what distinguishes "refused" from "refused too late".
+    """
+    import geopandas as gpd
+    import pytest
+    from shapely.geometry import Point
+
+    from landrelease import synthetic
+    from landrelease.provenance import PROVENANCE_FIELD, REAL, RealDataOverwriteError
+
+    raw = stem_cfg.path("hazards").parent
+    raw.mkdir(parents=True, exist_ok=True)
+    real = gpd.GeoDataFrame({PROVENANCE_FIELD: [REAL]}, geometry=[Point(0, 0)], crs="EPSG:4326")
+    io.write_vec(real, raw / "hazards.geojson")
+
+    with pytest.raises(RealDataOverwriteError):
+        synthetic.generate(stem_cfg)
+
+    assert not (raw / "hazards.gpkg").exists(), "a synthetic layer was written beside the real one"
+    assert (raw / "hazards.geojson").exists(), "the real layer was destroyed"
+
+
+def test_a_real_geojson_arriving_after_synth_makes_the_stem_ambiguous(stem_cfg):
+    """The reverse order: the generator went first, and a real layer arrives beside its output."""
+    import geopandas as gpd
+    import pytest
+    from shapely.geometry import Point
+
+    from landrelease import synthetic
+    from landrelease.config import AmbiguousLayerPathError
+    from landrelease.provenance import PROVENANCE_FIELD, REAL, RealDataOverwriteError
+
+    synthetic.generate(stem_cfg)
+    raw = stem_cfg.path("hazards").parent
+    assert (raw / "hazards.gpkg").exists()
+
+    real = gpd.GeoDataFrame({PROVENANCE_FIELD: [REAL]}, geometry=[Point(0, 0)], crs="EPSG:4326")
+    io.write_vec(real, raw / "hazards.geojson")
+
+    fresh = dataclasses.replace(stem_cfg)  # a new process would not carry the cache
+    with pytest.raises(AmbiguousLayerPathError) as excinfo:
+        fresh.path("hazards")
+    assert "hazards.gpkg" in str(excinfo.value) and "hazards.geojson" in str(excinfo.value)
+
+    with pytest.raises((AmbiguousLayerPathError, RealDataOverwriteError)):
+        synthetic.generate(fresh)
+
+
+def test_the_overwrite_guard_still_refuses_a_real_layer_under_a_stem(stem_cfg):
+    """The guard's provenance arm must survive resolution: it now sees a `.geojson`, not a `.gpkg`."""
+    import geopandas as gpd
+    from shapely.geometry import Point
+
+    from landrelease import synthetic
+    from landrelease.provenance import PROVENANCE_FIELD, REAL
+
+    raw = stem_cfg.path("roads").parent
+    raw.mkdir(parents=True, exist_ok=True)
+    real = gpd.GeoDataFrame({PROVENANCE_FIELD: [REAL]}, geometry=[Point(0, 0)], crs="EPSG:4326")
+    written = io.write_vec(real, raw / "roads.geojson")
+
+    assert synthetic._declares_real_provenance(written) is True
+    assert synthetic.scene_target(stem_cfg, "roads") == written.resolve()
+
+
+def test_generate_then_run_all_on_one_instance_reads_what_synth_wrote(stem_cfg):
+    """The README's Python API flow, on a stem-declared workspace.
+
+    Every stem resolves to nothing when `generate_synthetic()` starts. A cache that remembered
+    those misses would leave `run_all()` reading files that do not exist.
+    """
+    from landrelease.pipeline import Pipeline
+
+    pipe = Pipeline(stem_cfg)
+    pipe.generate_synthetic()
+    result = pipe.run_all()
+
+    assert stem_cfg.path("hazards").suffix == ".gpkg"
+    assert result.predictions_path is not None and result.predictions_path.exists()
+    assert result.metrics, "training produced no metrics"

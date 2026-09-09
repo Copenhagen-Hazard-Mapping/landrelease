@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from landrelease import __version__
+from landrelease import evaluation as E
 from landrelease.config import FEATURE_SETS, load_config
 from landrelease.pipeline import Pipeline
 
@@ -97,10 +98,55 @@ def _run_check(cfg, json_out: Optional[str]) -> int:
     return 0 if report.ok else 1
 
 
-def _print_metrics(metrics: dict) -> None:
+def _fmt(value, digits: int = 3) -> str:
+    """Numbers a person reads; `undefined` for the ones that have no value rather than zero."""
+    if value is None:
+        return "undefined"
+    if isinstance(value, (list, tuple)):
+        return "[" + ", ".join(_fmt(v, digits) for v in value) + "]"
+    return f"{value:.{digits}f}"
+
+
+def _print_metrics(metrics: dict, cfg) -> None:
+    """The gate metrics, at their operating point, under the label policy that produced them.
+
+    PoD and FAR are the **pooled** figures - recomputed from the summed fold counts - not the
+    mean of the per-fold ratios. A mean of ratios weights a fold holding three positives as
+    heavily as one holding three hundred, and is not what "PoD over this dataset" means.
+    """
+    threshold = cfg.evaluation.threshold
+    band = E.flagged_band_min(threshold, cfg.evaluation.risk_thresholds)
+    log.info("operating threshold %.3f (flagged = risk band %r and above)", threshold, band)
+    log.info(
+        "positive label policy: %s - every figure below was produced under it",
+        ", ".join(cfg.sampling.positive_label_states) or "(none declared)",
+    )
     for model_name, cv in metrics.items():
-        mean = cv.get("mean", {}) if isinstance(cv, dict) else {}
-        log.info("[%s] spatial-CV mean: %s", model_name, json.dumps(mean, sort_keys=True))
+        if not isinstance(cv, dict):  # pragma: no cover - defensive
+            continue
+        pooled = cv.get("pooled", {})
+        mean = cv.get("mean", {})
+        log.info(
+            "[%s] PoD %s %s | FAR rate %s | f1_macro %s | roc_auc %s",
+            model_name,
+            _fmt(pooled.get("pod")),
+            _fmt(pooled.get("pod_ci95")),
+            _fmt(pooled.get("far_rate")),
+            _fmt(mean.get("f1_macro")),
+            _fmt(mean.get("roc_auc")),
+        )
+        # Only where it says something: a metric averaged over every fold needs no footnote,
+        # one averaged over three of five does.
+        partial = {
+            key: n for key, n in (cv.get("n_folds") or {}).items() if n < len(cv.get("folds") or [])
+        }
+        if partial:
+            log.info(
+                "[%s] averaged over fewer folds than were scored (%d): %s",
+                model_name,
+                len(cv.get("folds") or []),
+                json.dumps(partial, sort_keys=True),
+            )
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -132,14 +178,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         log.info("wrote features %s -> %s", tuple(feats.shape), cfg.path("features"))
     elif command == "train":
         result = pipe.run_training(feature_set=getattr(args, "feature_set", None))
-        _print_metrics(result.metrics)
+        _print_metrics(result.metrics, cfg)
         log.info("models -> %s", cfg.path("models"))
     elif command == "predict":
         path = pipe.run_predict(model_name=args.model)
         log.info("risk grid -> %s", path)
     elif command == "run-all":
         result = pipe.run_all()
-        _print_metrics(result.metrics)
+        _print_metrics(result.metrics, cfg)
         log.info("predictions -> %s", result.predictions_path)
     elif command == "experiment":
         report = pipe.run_experiments(holdout=getattr(args, "holdout", False))

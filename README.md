@@ -40,7 +40,10 @@ raw layers ──▶ sampling ──▶ feature generation ──▶ model train
 6. Evaluate with **spatially blocked** cross-validation and the negative-sampling matrix.
    Declared study areas are removed from the development data *and* are not scored unless
    `--holdout` is passed, so tuning cannot quietly spend the held-out region; each scored run
-   is appended to an audit log with a fingerprint of the settings used.
+   is appended to an audit log with a fingerprint of the settings used. Reported in mine-action
+   terms as well as machine-learning ones: PoD with a Wilson interval, a false-alarm rate and
+   false alarms per km² searched, and the overlap between flagged cells and hazard polygons —
+   every field defined in [`docs/metrics.md`](docs/metrics.md).
 7. Export per-cell risk probabilities and five-level risk bands as a GeoPackage for GIS review.
 
 > This project predicts **area-level risk** for expert prioritization.
@@ -104,8 +107,18 @@ Run it first, every time you change the data.
 workspaces/fsd_PLACE_north/
   configs/run.yaml      the config - it must sit in a `configs/` directory
   data/raw/             YOUR INPUT LAYERS
-  data/outputs/         YOUR RESULTS: predictions.gpkg, metrics.json, models/
+  data/outputs/         YOUR RESULTS: predictions.gpkg, metrics.json,
+                        areal_metrics.json, models/
 ```
+
+**Input layers are named by stem, so the file format is yours to choose.** The template
+declares `data/raw/hazards`, and the run reads whichever file carries that name -
+`hazards.gpkg`, `hazards.geojson`, `hazards.shp` and the other formats GDAL opens are treated
+identically, with no preferred one. Name a file outright to pin it. Two files under one stem
+is an error naming both candidates rather than a guess, because the two would train different
+models. GeoJSON is WGS84 by specification (RFC 7946) and is reprojected on read like any other
+layer; GeoPackage carries a spatial index where GeoJSON does not, which is worth knowing only
+for a very large layer such as country-scale building footprints.
 
 Nothing under `workspaces/` is version-controlled except the template, so `git pull` never
 touches your data and `git add` can never publish it. See `workspaces/README.md` for the
@@ -125,7 +138,14 @@ merge key by key; lists replace wholesale.
 |---|---|---|
 | `configs/default.yaml` | ML developer | the paper-faithful reference: all five models, the 18-feature expanded set. Do not narrow it to suit a project phase. |
 | `configs/ml_phase.yaml` | ML developer | the current method: classical models only on the paper's 7 base features. Differs from the default in exactly two keys; `tests/test_config.py` asserts they do not drift apart. |
-| `workspaces/<name>/configs/run.yaml` | mine-action analyst | one deployment: `extends` the method config, then declares `paths`, `evaluation.study_areas`, `evaluation.risk_thresholds` and `predict.grid_resolution_m`. |
+| `workspaces/<name>/configs/run.yaml` | mine-action analyst | one deployment: `extends` the method config, then declares `paths`, `evaluation.study_areas`, `evaluation.risk_thresholds`, `evaluation.threshold` and `predict.grid_resolution_m`. |
+
+`evaluation.threshold` is the probability at or above which a cell counts as *flagged*, and it
+drives PoD, both false-alarm figures and the areal metrics. It must equal one of
+`evaluation.risk_thresholds`, so that "flagged" and a named risk band always describe the same
+cells; the config refuses to load otherwise. Like the bands themselves it is a **domain
+decision** for the deployment's mine-action experts, not a model hyper-parameter — and a model
+records the threshold it was measured at, so `predict` refuses to score it at a different one.
 
 **Where to change hyper-parameters.** `models`, `sampling`, `features`, `graph`,
 `evaluation.n_splits` and `evaluation.block_size_m` are *method* settings and belong in
@@ -182,7 +202,8 @@ Outputs, all relative to the workspace:
 | `data/processed/features.parquet` | the feature matrix |
 | `data/outputs/models/*.joblib` | trained model + preprocessing + provenance (which `label_state` values counted as positive) |
 | `data/outputs/models/*.joblib.sha256` | integrity digest, verified on load — a bundle without one is refused |
-| `data/outputs/metrics.json` | spatial cross-validation metrics |
+| `data/outputs/metrics.json` | spatial cross-validation metrics — every field defined in [`docs/metrics.md`](docs/metrics.md) |
+| `data/outputs/areal_metrics.json` | false alarms per km², polygon overlap and unflagged share, measured on the risk grid — see [`docs/metrics.md`](docs/metrics.md) |
 | `data/outputs/experiments.json` | sampling matrix, feature-set comparison, diagnostics, and the development/holdout split |
 | `data/outputs/holdout_evaluations.jsonl` | append-only record of every `--holdout` run, with a fingerprint of the settings used |
 | `data/outputs/predictions.gpkg` | risk grid with `risk`, `risk_level` and `risk_label` |
@@ -277,11 +298,13 @@ landrelease/
 │   ├── graph.py                # 5-NN location graph + normalised adjacency
 │   ├── nn.py                   # NumPy feedforward and graph convolutional networks
 │   ├── models.py               # model registry + preprocessing
-│   ├── evaluation.py           # metrics, spatial CV, experiment matrix, diagnostics
+│   ├── evaluation.py           # sample-level metrics, spatial CV, experiment matrix, diagnostics
+│   ├── areal.py                # metrics that need the grid: FAR per km², polygon overlap
 │   ├── pipeline.py             # end-to-end orchestration, model artifact integrity
 │   └── cli.py                  # command-line entrypoint
 ├── parser/                     # FSD/DMA completion-report parser (.docx/.xlsx/.pdf)
 ├── scripts/                    # one-off audits and repository tooling
+├── docs/                       # metrics.md: every field of both metrics artefacts, defined
 ├── notebooks/                  # corpus overview
 ├── reports/                    # assumptions (incl. deviations from the paper) + ethics
 └── tests/                      # pytest suite (runs on generated data only)

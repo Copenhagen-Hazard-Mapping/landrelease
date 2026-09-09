@@ -15,6 +15,7 @@ import csv
 import fnmatch
 import importlib.util
 import io
+import json
 import re
 import shutil
 import subprocess
@@ -25,7 +26,7 @@ import pytest
 
 from landrelease.config import PathsCfg
 from landrelease.models import REGISTRY
-from landrelease.pipeline import ModelIntegrityError, _load_model, _model_path, _write_model
+from landrelease.pipeline import ModelIntegrityError, Pipeline, _load_model, _model_path, _write_model
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -98,7 +99,10 @@ def test_training_writes_a_digest_for_every_model(scene):
 
 def test_path_key_lookup_is_restricted_to_declared_fields():
     paths = PathsCfg()
-    assert paths.get("hazards") == Path("data/raw/hazards.gpkg")
+    # An input default is a stem: the extension is whatever the deployment actually holds.
+    assert paths.get("hazards") == Path("data/raw/hazards")
+    # An output default is not - the writer picks its driver from the extension.
+    assert paths.get("metrics") == Path("data/outputs/metrics.json")
     for attribute in ["get", "has", "keys", "__class__", "__init__"]:
         assert not paths.has(attribute)
         with pytest.raises(KeyError):
@@ -498,3 +502,72 @@ def test_no_denied_directory_would_reach_a_clone(tmp_path):
     )
 
 
+
+
+# --------------------------------------------------------------------------- metric vocabulary
+
+#: Files a vocabulary guard should read: the ones a reader or a partner ever sees.
+_TEXT_SUFFIXES = {".py", ".md", ".yaml", ".yml", ".toml", ".cff", ".txt", ".json"}
+
+
+def _shipped_text() -> list[Path]:
+    """Every tracked text file, as git would publish it."""
+    if shutil.which("git") is None:  # pragma: no cover - git absent in the environment
+        pytest.skip("git is not installed")
+    if not (REPO / ".git").is_dir():  # pragma: no cover - running from an export
+        pytest.skip("not a git repository")
+    result = subprocess.run(["git", "ls-files", "-z"], cwd=REPO, capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr
+    paths = [REPO / x for x in result.stdout.split("\0") if x]
+    assert paths, "git ls-files returned nothing - the check would pass vacuously"
+    return [p for p in paths if p.suffix.lower() in _TEXT_SUFFIXES and p.is_file()]
+
+
+def test_pod_is_never_written_as_a_property_of_a_cell():
+    """PoD is a metric over a set of targets; a cell carries a contamination probability.
+
+    "PoD per cell" is a category error that reads as authoritative, and it is the kind of
+    phrase that survives from a draft into a partner's report because nobody notices it. The
+    rule outlives everyone's memory of it only if something checks.
+    """
+    offenders = [
+        str(path.relative_to(REPO))
+        for path in _shipped_text()
+        # This file is excluded from its own check: a guard has to name the phrase it forbids.
+        if path != Path(__file__).resolve()
+        and "pod per cell" in path.read_text(encoding="utf-8", errors="ignore").lower()
+    ]
+    assert not offenders, (
+        "PoD is a metric, not a property of a cell - a cell carries a contamination "
+        "probability. Found 'PoD per cell' in:\n  " + "\n  ".join(offenders)
+    )
+
+
+def test_no_artefact_field_claims_the_land_was_reduced(scene):
+    """IMAS 07.11: reduction is the output of a technical survey. This is a desk assessment.
+
+    Checked on the keys the pipeline actually writes rather than on the source, so a field
+    added later is covered without anyone remembering to extend a list.
+    """
+    from landrelease import features as F
+    from landrelease import sampling
+
+    pipe = Pipeline(scene)
+    pipe.run_training(features=F.build_features(scene, sampling.build_samples(scene)))
+    pipe.run_predict()
+
+    def keys(payload, prefix=""):
+        if isinstance(payload, dict):
+            for key, value in payload.items():
+                yield f"{prefix}{key}"
+                yield from keys(value, f"{prefix}{key}.")
+        elif isinstance(payload, list):
+            for item in payload:
+                yield from keys(item, prefix)
+
+    for artefact in ("metrics", "areal_metrics"):
+        found = [k for k in keys(json.loads(scene.path(artefact).read_text())) if "reduc" in k.lower()]
+        assert not found, (
+            f"{artefact}.json has fields claiming reduction: {found}. A desk assessment can "
+            f"support cancellation, not reduction (IMAS 07.11)."
+        )

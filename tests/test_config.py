@@ -7,8 +7,17 @@ import textwrap
 from pathlib import Path
 
 import pytest
+import yaml
 
-from landrelease.config import FEATURE_SETS, Config, load_config
+from landrelease.config import (
+    FEATURE_SETS,
+    INPUT_KEYS,
+    AmbiguousLayerPathError,
+    Config,
+    PathsCfg,
+    load_config,
+    resolve_stem,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -90,11 +99,52 @@ def test_short_form_feature_block_still_works(tmp_path):
         {"evaluation": {"n_splits": 1}},
         {"evaluation": {"risk_thresholds": [0.4, 0.2]}},
         {"evaluation": {"risk_thresholds": [0.5, 1.5]}},
+        {"evaluation": {"threshold": 1.5}},
+        {"evaluation": {"threshold": 0.45}},
     ],
 )
 def test_invalid_config_values_are_rejected(tmp_path, block):
     with pytest.raises(ValueError):
         Config.from_dict(block, root=tmp_path)
+
+
+def test_the_operating_threshold_must_be_one_of_the_risk_band_cutoffs(tmp_path):
+    """Otherwise "flagged" and "high risk or above" name two different sets of cells.
+
+    A report that draws its map by band and its FAR by threshold would then be internally
+    inconsistent with nothing failing. The message names both values, because the fix is to
+    decide which of the two to move.
+    """
+    with pytest.raises(ValueError) as excinfo:
+        Config.from_dict({"evaluation": {"threshold": 0.45}}, root=tmp_path)
+    message = str(excinfo.value)
+    assert "0.45" in message and "0.4" in message
+
+
+def test_a_threshold_moved_together_with_its_band_cutoff_is_accepted(tmp_path):
+    """The value itself is the deployment's decision; only the coupling is enforced here.
+
+    No test pins 0.4. Confirming a different operating threshold is a config edit and nothing
+    else, which is the point of validating the rule rather than the number.
+    """
+    cfg = Config.from_dict(
+        {"evaluation": {"risk_thresholds": [0.1, 0.2, 0.35, 0.6], "threshold": 0.35}},
+        root=tmp_path,
+    )
+    assert cfg.evaluation.threshold == 0.35
+
+
+def test_the_shipped_threshold_and_the_risk_bands_select_the_same_cells():
+    """`p >= threshold` and `risk_level >= high` must be one set of cells, not two."""
+    import numpy as np
+
+    from landrelease.evaluation import RISK_LEVELS, risk_levels
+
+    cfg = _default()
+    prob = np.linspace(0.0, 1.0, 101)
+    codes = risk_levels(prob, cfg.evaluation.risk_thresholds)
+    high = RISK_LEVELS.index("high")
+    assert ((prob >= cfg.evaluation.threshold) == (codes >= high)).all()
 
 
 def test_feature_sets_constant_matches_the_validator():
@@ -330,14 +380,294 @@ def test_provenance_lists_every_documented_deviation():
 
 
 def test_provenance_attributes_every_shipped_directory():
-    """Every top-level directory must be claimed by one side of the provenance split."""
+    """Every *shipped* top-level directory must be claimed by one side of the provenance split.
+
+    Shipped means tracked by git. A directory git will never publish - `specs/` (the
+    constitution and the feature specs, local working material), `inherited/`, the data
+    trees - is not part of what a reader receives, and attributing it in PROVENANCE.md would
+    describe the ownership of files nobody outside this checkout can see. The list therefore
+    comes from `git ls-files` rather than from the filesystem: the same source git itself
+    uses to decide what leaves the machine.
+    """
+    import subprocess
+
+    try:
+        tracked = subprocess.run(
+            ["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True
+        ).stdout.decode()
+    except (OSError, subprocess.CalledProcessError):  # pragma: no cover - needs a git checkout
+        pytest.skip("not a git checkout; the shipped file list cannot be determined")
+
     provenance = (ROOT / "PROVENANCE.md").read_text()
-    skip = {"data", "__pycache__"}
-    unattributed = [
-        d.name for d in ROOT.iterdir()
-        if d.is_dir() and not d.name.startswith(".") and d.name not in skip
-        and f"`{d.name}/" not in provenance and f"`{d.name}`" not in provenance
-    ]
+    skip = {"data"}
+    shipped = {
+        path.split("/", 1)[0]
+        for path in tracked.split("\0")
+        if "/" in path
+    }
+    unattributed = sorted(
+        name for name in shipped - skip
+        if f"`{name}/" not in provenance and f"`{name}`" not in provenance
+    )
     assert not unattributed, (
         f"these directories are attributed to nobody in PROVENANCE.md: {unattributed}"
     )
+
+
+# --------------------------------------------------------------- stem resolution
+
+
+def _stem_cfg(tmp_path, **paths) -> Config:
+    """A config whose input layers are declared by stem, rooted in a temp workspace."""
+    (tmp_path / "data" / "raw").mkdir(parents=True, exist_ok=True)
+    declared = {"hazards": "data/raw/hazards", "elevation": "data/raw/elevation"}
+    declared.update(paths)
+    return Config.from_dict({"paths": declared}, root=tmp_path)
+
+
+def _touch(tmp_path, name: str) -> Path:
+    path = tmp_path / "data" / "raw" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"")
+    return path
+
+
+def test_a_stem_resolves_to_its_one_file(tmp_path):
+    cfg = _stem_cfg(tmp_path)
+    written = _touch(tmp_path, "hazards.geojson")
+    assert cfg.path("hazards") == written
+
+
+def test_a_stem_matching_nothing_is_reported_as_the_stem(tmp_path):
+    """The missing-layer report must name something a person can go and look for."""
+    cfg = _stem_cfg(tmp_path)
+    assert cfg.path("hazards") == tmp_path / "data" / "raw" / "hazards"
+
+
+def test_two_matches_raise_naming_both(tmp_path):
+    cfg = _stem_cfg(tmp_path)
+    _touch(tmp_path, "hazards.gpkg")
+    _touch(tmp_path, "hazards.geojson")
+    with pytest.raises(AmbiguousLayerPathError) as excinfo:
+        cfg.path("hazards")
+    message = str(excinfo.value)
+    assert "hazards.gpkg" in message and "hazards.geojson" in message
+
+
+def test_four_matches_name_every_candidate(tmp_path):
+    """Every candidate, not the first two: the analyst has to see the whole directory."""
+    cfg = _stem_cfg(tmp_path)
+    names = ["hazards.gpkg", "hazards.geojson", "hazards.fgb", "hazards.shp"]
+    for name in names:
+        _touch(tmp_path, name)
+    with pytest.raises(AmbiguousLayerPathError) as excinfo:
+        cfg.path("hazards")
+    for name in names:
+        assert name in str(excinfo.value), f"{name} missing from the error"
+
+
+def test_no_preference_order_exists(tmp_path, monkeypatch):
+    """Two matches is an error whatever order the directory is listed in - never a winner.
+
+    Directory order is filesystem-dependent, so it is forced here rather than hoped for: the
+    same two files are presented forwards and backwards, and both orders must produce the same
+    error. A sort that quietly favoured one extension would pass a test that only ever saw one
+    ordering.
+    """
+    _stem_cfg(tmp_path)
+    _touch(tmp_path, "hazards.gpkg")
+    _touch(tmp_path, "hazards.geojson")
+    stem = tmp_path / "data" / "raw" / "hazards"
+
+    real_glob = Path.glob
+    reverse = {"on": False}
+
+    def ordered_glob(self, pattern, *args, **kwargs):
+        found = sorted(real_glob(self, pattern, *args, **kwargs), reverse=reverse["on"])
+        return iter(found)
+
+    monkeypatch.setattr(Path, "glob", ordered_glob)
+
+    messages = []
+    for flag in (False, True):
+        reverse["on"] = flag
+        with pytest.raises(AmbiguousLayerPathError) as excinfo:
+            resolve_stem(stem)
+        messages.append(str(excinfo.value))
+    assert messages[0] == messages[1]
+
+
+def test_an_explicit_extension_stays_literal(tmp_path):
+    """A config that names a file gets that file, even with a sibling under the same stem."""
+    cfg = _stem_cfg(tmp_path, hazards="data/raw/hazards.gpkg")
+    _touch(tmp_path, "hazards.gpkg")
+    _touch(tmp_path, "hazards.geojson")
+    assert cfg.path("hazards") == tmp_path / "data" / "raw" / "hazards.gpkg"
+
+
+def test_a_shapefile_with_sidecars_is_one_match(tmp_path):
+    cfg = _stem_cfg(tmp_path)
+    _touch(tmp_path, "hazards.shp")
+    for sidecar in ("hazards.dbf", "hazards.shx", "hazards.prj", "hazards.cpg"):
+        _touch(tmp_path, sidecar)
+    assert cfg.path("hazards") == tmp_path / "data" / "raw" / "hazards.shp"
+
+
+def test_a_mixed_case_extension_resolves(tmp_path):
+    """macOS is case-insensitive and Linux is not; a `.GeoJSON` must resolve on both."""
+    cfg = _stem_cfg(tmp_path)
+    written = _touch(tmp_path, "hazards.GeoJSON")
+    assert cfg.path("hazards") == written
+
+
+def test_a_mixed_case_raster_extension_resolves(tmp_path):
+    cfg = _stem_cfg(tmp_path)
+    written = _touch(tmp_path, "elevation.TIF")
+    assert cfg.path("elevation") == written
+
+
+def test_output_keys_are_never_globbed(tmp_path):
+    """Globbing a path about to be written would pick up an earlier run's file."""
+    cfg = Config.from_dict({"paths": {"metrics": "data/outputs/metrics"}}, root=tmp_path)
+    stale = tmp_path / "data" / "outputs" / "metrics.json"
+    stale.parent.mkdir(parents=True, exist_ok=True)
+    stale.write_text("{}")
+    assert cfg.path("metrics") == tmp_path / "data" / "outputs" / "metrics"
+
+
+def test_input_keys_are_all_declared_paths():
+    assert INPUT_KEYS <= PathsCfg.keys()
+    outputs = PathsCfg.keys() - INPUT_KEYS
+    assert {"metrics", "areal_metrics", "predictions", "models", "holdout_log"} <= outputs
+
+
+# --------------------------------------------------------------- the resolution cache
+
+
+def test_only_successes_are_cached(tmp_path):
+    """A miss must be re-globbed: `synth` writes the file after the first lookup misses."""
+    cfg = _stem_cfg(tmp_path)
+    assert cfg.path("hazards") == tmp_path / "data" / "raw" / "hazards"
+    assert "hazards" not in cfg._resolved
+
+    written = _touch(tmp_path, "hazards.gpkg")
+    assert cfg.path("hazards") == written
+    assert cfg._resolved["hazards"] == written
+
+
+def test_a_hit_is_stable_within_one_config(tmp_path):
+    """A file arriving mid-run must not change which layer this run is reading."""
+    cfg = _stem_cfg(tmp_path)
+    first = _touch(tmp_path, "hazards.geojson")
+    assert cfg.path("hazards") == first
+
+    _touch(tmp_path, "hazards.gpkg")  # would make the stem ambiguous on a fresh glob
+    assert cfg.path("hazards") == first
+
+    fresh = _stem_cfg(tmp_path)
+    with pytest.raises(AmbiguousLayerPathError):
+        fresh.path("hazards")
+
+
+def test_forget_resolved_reglobs_the_named_key(tmp_path):
+    cfg = _stem_cfg(tmp_path)
+    first = _touch(tmp_path, "hazards.geojson")
+    assert cfg.path("hazards") == first
+
+    first.unlink()
+    second = _touch(tmp_path, "hazards.gpkg")
+    assert cfg.path("hazards") == first, "still cached"
+    cfg.forget_resolved("hazards")
+    assert cfg.path("hazards") == second
+
+
+def test_replacing_a_config_starts_a_fresh_cache(tmp_path):
+    """A replaced config may point somewhere else; a carried-over cache would answer for the old."""
+    import dataclasses
+
+    cfg = _stem_cfg(tmp_path)
+    _touch(tmp_path, "hazards.gpkg")
+    assert cfg._resolved == {}
+    cfg.path("hazards")
+    assert cfg._resolved != {}
+
+    replaced = dataclasses.replace(cfg, root=tmp_path)
+    assert replaced._resolved == {}
+
+
+def test_the_cache_does_not_affect_equality_or_the_fingerprint(tmp_path):
+    """`run_id` must not move because a stem happened to be resolved before it was computed."""
+    from landrelease.pipeline import _development_fingerprint
+
+    a = _stem_cfg(tmp_path)
+    b = _stem_cfg(tmp_path)
+    _touch(tmp_path, "hazards.gpkg")
+    a.path("hazards")
+
+    assert a == b
+    assert _development_fingerprint(a) == _development_fingerprint(b)
+
+
+def test_a_workspace_holding_only_geojson_needs_no_config_edit(tmp_path):
+    """The failure this phase exists to remove, in the shape it was found in.
+
+    `workspaces/PLACE_real/` held `waterways.geojson` while its config said
+    `data/raw/waterways.gpkg`, so `landrelease check` reported the one layer that deployment
+    actually had as missing. Declared by stem, the same directory resolves.
+    """
+    template = Path(__file__).resolve().parents[1] / "workspaces" / "_template" / "configs" / "run.yaml"
+    raw = yaml.safe_load(template.read_text())
+    cfg = Config.from_dict({"paths": raw["paths"]}, root=tmp_path)
+
+    layer = tmp_path / "data" / "raw" / "waterways.geojson"
+    layer.parent.mkdir(parents=True, exist_ok=True)
+    layer.write_bytes(b"")
+
+    assert cfg.path("waterways") == layer
+
+
+def test_the_shipped_template_declares_inputs_as_stems():
+    """The template is what a deployment copies; a suffix there is a config edit for them."""
+    from landrelease.config import INPUT_KEYS
+
+    template = Path(__file__).resolve().parents[1] / "workspaces" / "_template" / "configs" / "run.yaml"
+    declared = yaml.safe_load(template.read_text())["paths"]
+    for key, value in declared.items():
+        if key in INPUT_KEYS:
+            assert not Path(value).suffix, f"{key} is declared with an extension: {value}"
+
+
+def test_a_double_suffixed_sidecar_is_not_a_candidate(tmp_path):
+    """`hazards.import.json` sits beside every imported hazard layer, and its suffix is `.json`.
+
+    The allowlist alone does not exclude it - only the rule that a candidate carries exactly one
+    suffix does. Without that, the project's own `data/raw/` makes the stem `hazards` ambiguous
+    and the shipped configs refuse to load.
+    """
+    raw = tmp_path / "data" / "raw"
+    raw.mkdir(parents=True)
+    layer = raw / "hazards.gpkg"
+    layer.write_bytes(b"")
+    (raw / "hazards.import.json").write_text("{}")
+
+    cfg = Config.from_dict({"paths": {"hazards": "data/raw/hazards"}}, root=tmp_path)
+    assert cfg.path("hazards") == layer
+
+
+def test_the_checkouts_own_raw_directory_resolves_every_stem():
+    """The shipped configs are declared as stems, so they must load against real data.
+
+    Runs against whatever `data/raw/` actually holds in this checkout - the directory that
+    caught the sidecar bug - and skips when it is empty, as it is on a fresh clone.
+    """
+    from landrelease.config import INPUT_KEYS
+
+    root = Path(__file__).resolve().parents[1]
+    raw = root / "data" / "raw"
+    present = [p for p in raw.glob("*") if p.is_file()] if raw.is_dir() else []
+    if not present:
+        pytest.skip("this checkout has no data/raw layers")
+
+    cfg = load_config(root / "configs" / "default.yaml")
+    for key in sorted(INPUT_KEYS):
+        cfg.path(key)  # must not raise AmbiguousLayerPathError

@@ -11,7 +11,8 @@ workspaces/
     configs/run.yaml      <- the config. It must sit in a `configs/` directory.
     data/raw/             <- YOUR INPUT LAYERS GO HERE
     data/processed/       generated: samples.parquet, features.parquet
-    data/outputs/         YOUR RESULTS: predictions.gpkg, metrics.json, models/
+    data/outputs/         YOUR RESULTS: predictions.gpkg, metrics.json,
+                          areal_metrics.json, models/
 ```
 
 ## Starting a deployment
@@ -29,20 +30,36 @@ another deployment's workspace. State `root:` explicitly if you need a different
 
 ## Input layers
 
-Put these in `data/raw/`. Any format GDAL reads (GeoPackage, GeoJSON, Shapefile,
-FlatGeobuf...), in any declared CRS - layers are reprojected automatically.
+Put these in `data/raw/`. Any format GDAL reads - GeoPackage, GeoJSON, Shapefile, FlatGeobuf
+and the rest - in any declared CRS; layers are reprojected automatically. **No format is
+preferred and none is a special case**: `hazards.gpkg` and `hazards.geojson` are read the same
+way, checked the same way, and documented the same way.
 
-| file | required | what is read from it |
+The names below are **stems**. The config declares `data/raw/hazards`, and the run uses
+whichever file carries that name - so dropping GeoJSON into a fresh workspace needs no edit to
+`run.yaml`. Name a file outright (`hazards.gpkg`) if you want one pinned exactly. Two files
+under one stem is an error naming both, never a guess: `hazards.gpkg` beside `hazards.geojson`
+has to be resolved by you, because the two would train different models.
+
+| layer | required | what is read from it |
 |---|---|---|
-| `hazards.gpkg` | **yes** | geometry only. Set `dataProvenance` to `real` or `synthetic`. |
-| `boundary.gpkg` | **yes** | one polygon: the study area and the extent of the risk grid |
-| `roads.gpkg`, `waterways.gpkg`, `buildings.gpkg` | **yes** | geometry only |
-| `elevation.tif`, `population.tif` | **yes** | band 1; `slope` is derived from elevation |
+| `hazards` | **yes** | geometry only. Set `dataProvenance` to `real` or `synthetic`. |
+| `boundary` | **yes** | one polygon: the study area and the extent of the risk grid |
+| `roads`, `waterways`, `buildings` | **yes** | geometry only |
+| `elevation`, `population` | **yes** | rasters, band 1; `slope` is derived from elevation |
 | `education`, `airports`, `health`, `control_areas` | no | must carry the column named by `type_field` |
-| `conflicts.gpkg` | no | must carry `best` (death toll) |
-| `financial.gpkg` | no | geometry only |
+| `conflicts` | no | must carry `best` (death toll) |
+| `financial` | no | geometry only |
 
 An absent optional layer is skipped; its feature column is dropped with a warning.
+
+Two notes on GeoJSON, neither of them a reason to avoid it:
+
+- **It is WGS84 by specification** (RFC 7946), so a GeoJSON layer arrives in EPSG:4326. Nothing
+  to do about it - every layer is reprojected to the working metric CRS on read.
+- **It carries no spatial index, where GeoPackage does.** Irrelevant for most layers; noticeable
+  on a very large one, such as country-scale building footprints. A file-size consideration,
+  not a support one.
 
 The metric CRS is taken from the hazard layer when `project.crs_metric` is `auto`, so that
 layer sets the frame for everything else.

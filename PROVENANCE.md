@@ -13,6 +13,7 @@ licensing, for review, and for knowing which code has tests behind it.
 | `src/landrelease/` | the ML pipeline and the provenance guards — the tested core |
 | `tests/` | the test suite |
 | `configs/`, `notebooks/`, `reports/` | configuration, analysis, findings |
+| `docs/` | the shipped reference for reading the metrics artefacts (`metrics.md`) |
 | `parser/` | the FSD/DMA report parser (`parse_completion_reports.py`, `chm_geo.py`) and the IMSMA v22 form schema (`imsma_v22.json`) |
 | `scripts/` | one-off audits and repository tooling (`audit_buffer0_damage.py`, `check_spdx_headers.py`) |
 | `workspaces/` | the per-deployment workspace scaffolding and its template |
@@ -88,8 +89,8 @@ Two consequences for how the work is described:
 Where this implementation departs from the paper — the coordinate reference system, distance
 to lines, hard-negative placement, graph edge weights, graph convolution at inference time,
 the neural network implementation, held-out study areas, what a positive label means, missing
-values, geometry repair and cross-validation — each deviation and its reasoning is recorded in
-`reports/assumptions.md`. That file is the authority; this list is a pointer to it.
+values, geometry repair, cross-validation and detection metrics: PoD, FAR, polygon overlap —
+each deviation and its reasoning is recorded in `reports/assumptions.md`. That file is the authority; this list is a pointer to it.
 
 ## Third-party
 
@@ -99,4 +100,4 @@ Nothing third-party is vendored into this repository.
 
 ---
 
-Maintained by GeoLambda GmbH. Last reviewed: 2026-09-02.
+Maintained by GeoLambda GmbH. Last reviewed: 2026-09-08.

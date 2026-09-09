@@ -93,3 +93,63 @@ def test_driver_is_chosen_from_the_suffix(tmp_path):
         written = io.write_vec(gdf, tmp_path / name)
         assert written.exists()
         assert len(io.read_vec(written)) == 1
+
+
+# --------------------------------------------------------------------------- the allowlist
+
+
+def test_the_extension_allowlist_has_exactly_one_definition():
+    """`synthetic` used to keep its own copy of this set, and that copy guarded real data.
+
+    Two independently declared frozensets are the thing that drifts: add `.fgb` to one and the
+    overwrite guard silently stops recognising a layer the reader happily opens.
+    """
+    from landrelease import synthetic
+
+    assert not hasattr(synthetic, "_VECTOR_SUFFIXES")
+    assert io.VECTOR_SUFFIXES == frozenset(
+        {".gpkg", ".geojson", ".json", ".shp", ".fgb", ".gml", ".kml", ".sqlite"}
+    )
+    assert io.RASTER_SUFFIXES == frozenset({".tif", ".tiff"})
+    assert not (io.VECTOR_SUFFIXES & io.RASTER_SUFFIXES), "a suffix cannot be both"
+
+
+def test_every_writable_extension_is_an_allowed_extension():
+    """A driver for a suffix the allowlist rejects would be unreachable; the reverse is fine.
+
+    Not every readable format needs a writer, so the subset runs one way only.
+    """
+    assert set(io._DRIVERS) <= io.VECTOR_SUFFIXES
+
+
+def test_sidecar_extensions_are_not_layers():
+    """A shapefile is `.shp`; `.dbf` and friends travel with it but are not layers themselves."""
+    for sidecar in (".dbf", ".shx", ".prj", ".cpg", ".qix", ".sbn", ".sbx"):
+        assert sidecar not in io.VECTOR_SUFFIXES
+        assert sidecar not in io.RASTER_SUFFIXES
+
+
+def test_the_driver_lookup_is_case_insensitive(tmp_path):
+    """macOS is case-insensitive and Linux is not; a `.GeoJSON` must work on both."""
+    from pathlib import Path
+
+    assert io._driver_for(Path("layer.GeoJSON")) == "GeoJSON"
+    assert io._driver_for(Path("layer.GPKG")) == "GPKG"
+
+    gdf = gpd.GeoDataFrame({"id": [1]}, geometry=[Point(0, 0)], crs="EPSG:32642")
+    written = io.write_vec(gdf, tmp_path / "layer.GeoJSON")
+    assert len(io.read_vec(written)) == 1
+
+
+def test_the_overwrite_guard_reads_a_mixed_case_suffix(tmp_path):
+    """The guard's suffix test now comes from the shared list; it must lower-case like the rest.
+
+    Exercised through the guard rather than through the constant, because a set membership test
+    on a lower-cased string only proves that `str.lower` works.
+    """
+    from landrelease import synthetic
+    from landrelease.provenance import PROVENANCE_FIELD, REAL
+
+    gdf = gpd.GeoDataFrame({PROVENANCE_FIELD: [REAL]}, geometry=[Point(0, 0)], crs="EPSG:4326")
+    path = io.write_vec(gdf, tmp_path / "hazards.GeoJSON")
+    assert synthetic._declares_real_provenance(path) is True

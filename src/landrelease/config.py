@@ -127,24 +127,30 @@ class ProjectCfg:
 
 @dataclass(frozen=True)
 class PathsCfg:
-    boundary: Path = Path("data/raw/boundary.gpkg")
-    hazards: Path = Path("data/raw/hazards.gpkg")
-    roads: Path = Path("data/raw/roads.gpkg")
-    waterways: Path = Path("data/raw/waterways.gpkg")
-    buildings: Path = Path("data/raw/buildings.gpkg")
-    financial: Path = Path("data/raw/financial.gpkg")
-    education: Path = Path("data/raw/education.gpkg")
-    airports: Path = Path("data/raw/airports.gpkg")
-    health: Path = Path("data/raw/health.gpkg")
-    control_areas: Path = Path("data/raw/control_areas.gpkg")
-    conflicts: Path = Path("data/raw/conflicts.gpkg")
-    elevation: Path = Path("data/raw/elevation.tif")
-    population: Path = Path("data/raw/population.tif")
+    #: Inputs are declared as extension-less **stems**: the run reads whichever allowed
+    #: extension is present, so a deployment holding GeoJSON needs no config edit. Outputs
+    #: below keep their extensions - they name a file this pipeline is about to write, and
+    #: the writer picks its driver from that extension.
+    boundary: Path = Path("data/raw/boundary")
+    hazards: Path = Path("data/raw/hazards")
+    roads: Path = Path("data/raw/roads")
+    waterways: Path = Path("data/raw/waterways")
+    buildings: Path = Path("data/raw/buildings")
+    financial: Path = Path("data/raw/financial")
+    education: Path = Path("data/raw/education")
+    airports: Path = Path("data/raw/airports")
+    health: Path = Path("data/raw/health")
+    control_areas: Path = Path("data/raw/control_areas")
+    conflicts: Path = Path("data/raw/conflicts")
+    elevation: Path = Path("data/raw/elevation")
+    population: Path = Path("data/raw/population")
     samples: Path = Path("data/processed/samples.parquet")
     features: Path = Path("data/processed/features.parquet")
     models: Path = Path("data/outputs/models")
     predictions: Path = Path("data/outputs/predictions.gpkg")
     metrics: Path = Path("data/outputs/metrics.json")
+    #: Areal metrics, written by `predict`: they need the grid, so they cannot come from `train`.
+    areal_metrics: Path = Path("data/outputs/areal_metrics.json")
     experiments: Path = Path("data/outputs/experiments.json")
     report: Path = Path("data/outputs/report.json")
     #: Append-only record of every held-out study-area evaluation. A holdout is spent by
@@ -170,6 +176,78 @@ class PathsCfg:
 
     def has(self, name: str) -> bool:
         return name in self.keys()
+
+
+#: Path keys naming an **input** the pipeline reads. Only these are stem-resolved.
+#:
+#: An explicit list, not a rule inferred from the path string. Every other key names something
+#: the pipeline is about to *write* - ``predictions``, ``metrics``, ``models`` - and globbing a
+#: path before writing it is meaningless at best; against a directory left over from an earlier
+#: run it would pick up a stale file and call it this run's output.
+INPUT_KEYS = frozenset(
+    {
+        "boundary",
+        "hazards",
+        "roads",
+        "waterways",
+        "buildings",
+        "financial",
+        "education",
+        "airports",
+        "health",
+        "control_areas",
+        "conflicts",
+        "elevation",
+        "population",
+    }
+)
+
+
+class AmbiguousLayerPathError(ValueError):
+    """Raised when a layer stem matches more than one file and no choice can be made for you."""
+
+
+def resolve_stem(path: Path) -> Path | None:
+    """The one file ``path`` names, when ``path`` carries no extension.
+
+    Returns the matching file, or ``None`` when nothing matches - the caller keeps the stem so
+    that the "missing layer" report names something a person can go and look for.
+
+    Raises :class:`AmbiguousLayerPathError` on two or more matches, **naming every candidate**.
+    There is deliberately no preference order: not GeoJSON over GeoPackage, not the reverse, not
+    alphabetical, not newest. A rule that is right most of the time is the worst option here,
+    because the run would train on one file while the analyst believes it used the other. Which
+    file is meant is a question only the deployment can answer.
+
+    A candidate must carry **exactly one** suffix: ``hazards.gpkg`` matches the stem
+    ``hazards``, and ``hazards.import.json`` does not. The allowlist alone is not enough here,
+    because that sidecar's suffix *is* ``.json`` - the importer writes it beside every hazard
+    layer it produces, so without this rule the shipped configs would refuse to load on the
+    project's own data. Shapefile companions need no such rule: ``.dbf``, ``.shx``, ``.prj``
+    and ``.cpg`` are not layer extensions at all.
+    """
+    # Imported here, not at module scope: `import landrelease` pulls in this module, and
+    # `landrelease.io` pulls in geopandas and rasterio. Keeping that cost out of the package's
+    # entry point matters more than the tidiness of a top-level import (39 ms today, measured).
+    from landrelease import io
+
+    allowed = io.VECTOR_SUFFIXES | io.RASTER_SUFFIXES
+    candidates = sorted(
+        candidate
+        for candidate in path.parent.glob(f"{path.name}.*")
+        if candidate.stem == path.name and candidate.suffix.lower() in allowed and candidate.is_file()
+    )
+    if not candidates:
+        return None
+    if len(candidates) == 1:
+        return candidates[0]
+    names = ", ".join(candidate.name for candidate in candidates)
+    raise AmbiguousLayerPathError(
+        f"{path.name!r} matches {len(candidates)} files in {path.parent}: {names}. "
+        f"Name the one you mean in the config (for example {candidates[0].name!r}), or move the "
+        f"others out of that directory. No file is chosen for you: the two would train different "
+        f"models under the same run."
+    )
 
 
 @dataclass(frozen=True)
@@ -340,6 +418,23 @@ class StudyAreaCfg:
 
 
 @dataclass(frozen=True)
+class PermutationImportanceCfg:
+    """Whether, and how hard, to measure what each feature is actually carrying.
+
+    Permutation importance costs ``n_repeats`` re-scorings per feature per fold, which is
+    cheap for the tree models and superlinear for the graph models: they rebuild a
+    neighbourhood over every scored point.
+    """
+
+    enabled: bool = True
+    n_repeats: int = 5
+
+    def __post_init__(self) -> None:
+        if self.n_repeats < 1:
+            raise ValueError("evaluation.permutation_importance.n_repeats must be >= 1")
+
+
+@dataclass(frozen=True)
 class EvaluationCfg:
     n_splits: int = 5
     block_size_m: float = 1000.0
@@ -348,6 +443,15 @@ class EvaluationCfg:
     study_areas: List[StudyAreaCfg] = field(default_factory=list)
     #: Cut-offs between the five risk classes (paper section 6.5).
     risk_thresholds: List[float] = field(default_factory=lambda: [0.1, 0.2, 0.4, 0.6])
+    #: Operating threshold: the probability at or above which a cell counts as *flagged*.
+    #: Every decision drawn from a probability uses it - the confusion matrix behind PoD and
+    #: FAR, and the areal metrics. It must be one of ``risk_thresholds``, so that "p >=
+    #: threshold" and a risk band always name the same set of cells; see ``__post_init__``.
+    #: The value itself is a deployment's mine-action experts' decision, not an engineering
+    #: one (mission principle 1). 0.4 is GeoLambda's working default, pending CHM.
+    threshold: float = 0.4
+    #: Permutation importance during training; see :class:`PermutationImportanceCfg`.
+    permutation_importance: PermutationImportanceCfg = field(default_factory=PermutationImportanceCfg)
 
     def __post_init__(self) -> None:
         if self.n_splits < 2:
@@ -357,6 +461,21 @@ class EvaluationCfg:
             raise ValueError("evaluation.risk_thresholds must be sorted ascending")
         if thresholds and (thresholds[0] < 0 or thresholds[-1] > 1):
             raise ValueError("evaluation.risk_thresholds must lie in [0, 1]")
+        if not 0.0 <= self.threshold <= 1.0:
+            raise ValueError(f"evaluation.threshold must lie in [0, 1], got {self.threshold}")
+        # The operating threshold has to be a band edge. Otherwise "flagged" and "high risk or
+        # above" quietly describe two different sets of cells, and a report that uses both -
+        # a map read by band, a FAR computed by threshold - is internally inconsistent without
+        # anything failing. Confirming a different threshold is then a deliberate act: move the
+        # band cutoff with it. Configs that declare no bands at all have no edge to sit on and
+        # are left alone.
+        if thresholds and self.threshold not in thresholds:
+            raise ValueError(
+                f"evaluation.threshold ({self.threshold}) must be one of "
+                f"evaluation.risk_thresholds ({thresholds}). The operating threshold is where a "
+                f"cell becomes flagged, so it has to be a band edge: moving it means moving a "
+                f"band cutoff too."
+            )
 
 
 @dataclass(frozen=True)
@@ -399,10 +518,54 @@ class Config:
     predict: PredictCfg
     synthetic: SyntheticCfg
     raw: Dict[str, Any] = field(default_factory=dict, repr=False)
+    #: Stems already resolved to a file, per input key. Successes only - see :meth:`path`.
+    #:
+    #: ``init=False`` so that :func:`dataclasses.replace` starts a fresh cache rather than
+    #: carrying one keyed to the old paths onto a config with new ones; ``compare=False`` so two
+    #: configs are equal whether or not either has resolved anything yet. Mutating the dict on a
+    #: frozen instance is allowed - the attribute is never rebound.
+    _resolved: dict[str, Path] = field(default_factory=dict, init=False, compare=False, repr=False)
 
     def path(self, name: str) -> Path:
-        """Return an absolute path for a configured layer/artifact key."""
-        return self.resolve(self.paths.get(name))
+        """Absolute path for a configured key, resolving an extension-less input stem.
+
+        A stem is resolved once and the answer is kept, so a run cannot read
+        ``hazards.geojson`` while sampling and ``hazards.gpkg`` while predicting because a file
+        landed in the directory in between.
+
+        **Only successes are cached.** A stem matching nothing is re-globbed on every call,
+        which is what makes ``generate_synthetic()`` followed by ``run_all()`` on one instance
+        work: the first resolution happens before the generator has written anything.
+        """
+        cached = self._resolved.get(name)
+        if cached is not None:
+            return cached
+        path = self.resolve(self.paths.get(name))
+        if name not in INPUT_KEYS or path.suffix:
+            return path  # outputs are never globbed; an explicit extension stays literal
+        match = resolve_stem(path)
+        if match is None:
+            return path
+        self._resolved[name] = match
+        return match
+
+    def resolved_paths(self) -> dict[str, Path]:
+        """A copy of the stems resolved so far, per input key.
+
+        A key appears here only if a file was found for it during this run, which is what lets a
+        caller record *what was read* rather than what happens to be on disk at the moment the
+        record is written.
+        """
+        return dict(self._resolved)
+
+    def forget_resolved(self, *names: str) -> None:
+        """Drop cached resolutions, so the named keys are globbed again on the next lookup.
+
+        Called by the synthetic generator for the layers it has just written: those stems
+        resolved to nothing a moment ago, and the files exist now.
+        """
+        for name in names or tuple(self._resolved):
+            self._resolved.pop(name, None)
 
     def resolve(self, path: str | Path) -> Path:
         """Resolve ``path`` against the project root unless it is already absolute."""
@@ -418,6 +581,7 @@ class Config:
         model_params = {k: (v or {}) for k, v in models_block.items()}
         evaluation = dict(data.get("evaluation") or {})
         study_areas = [StudyAreaCfg(**sa) for sa in (evaluation.pop("study_areas", None) or [])]
+        importance = PermutationImportanceCfg(**(evaluation.pop("permutation_importance", None) or {}))
         return cls(
             root=Path(root),
             project=ProjectCfg(**(data.get("project") or {})),
@@ -426,7 +590,7 @@ class Config:
             features=_features_from_dict(data.get("features") or {}),
             models=ModelsCfg(enabled=list(enabled), params=model_params),
             graph=GraphCfg(**(data.get("graph") or {})),
-            evaluation=EvaluationCfg(study_areas=study_areas, **evaluation),
+            evaluation=EvaluationCfg(study_areas=study_areas, permutation_importance=importance, **evaluation),
             predict=PredictCfg(**(data.get("predict") or {})),
             synthetic=SyntheticCfg(**(data.get("synthetic") or {})),
             raw=data,
