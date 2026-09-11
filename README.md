@@ -101,7 +101,8 @@ landrelease run-all --config workspaces/fsd_PLACE_north/configs/run.yaml
 CRS, carries the attribute columns it promised, geometries usable, hazards actually inside
 the boundary - and reports the scale the run implies (samples, spatial blocks, grid cells).
 It exits non-zero when something would stop or invalidate a run, so it can gate a script.
-Run it first, every time you change the data.
+Run it first, every time you change the data. `--json report.json` writes the same findings in
+machine-readable form; [`docs/check-report.md`](docs/check-report.md) defines every field.
 
 ```
 workspaces/fsd_PLACE_north/
@@ -203,6 +204,7 @@ Outputs, all relative to the workspace:
 | `data/outputs/models/*.joblib` | trained model + preprocessing + provenance (which `label_state` values counted as positive) |
 | `data/outputs/models/*.joblib.sha256` | integrity digest, verified on load — a bundle without one is refused |
 | `data/outputs/metrics.json` | spatial cross-validation metrics — every field defined in [`docs/metrics.md`](docs/metrics.md) |
+| `report.json` (from `check --json`) | the pre-flight findings as JSON — every field defined in [`docs/check-report.md`](docs/check-report.md) |
 | `data/outputs/areal_metrics.json` | false alarms per km², polygon overlap and unflagged share, measured on the risk grid — see [`docs/metrics.md`](docs/metrics.md) |
 | `data/outputs/experiments.json` | sampling matrix, feature-set comparison, diagnostics, and the development/holdout split |
 | `data/outputs/holdout_evaluations.jsonl` | append-only record of every `--holdout` run, with a fingerprint of the settings used |
@@ -304,7 +306,7 @@ landrelease/
 │   └── cli.py                  # command-line entrypoint
 ├── parser/                     # FSD/DMA completion-report parser (.docx/.xlsx/.pdf)
 ├── scripts/                    # one-off audits and repository tooling
-├── docs/                       # metrics.md: every field of both metrics artefacts, defined
+├── docs/                       # field-by-field references: metrics.md, check-report.md
 ├── notebooks/                  # corpus overview
 ├── reports/                    # assumptions (incl. deviations from the paper) + ethics
 └── tests/                      # pytest suite (runs on generated data only)

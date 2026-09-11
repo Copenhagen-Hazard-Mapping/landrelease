@@ -29,11 +29,14 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import geopandas as gpd
 import numpy as np
+import pandas as pd
 import rasterio
+from scipy.spatial import cKDTree
 
 from landrelease import crs as crs_mod
 from landrelease import evaluation as E
@@ -54,25 +57,54 @@ _ORDER = {ERROR: 0, WARN: 1, INFO: 2}
 _PROBE = 512
 
 
+#: Version of the JSON report shape. Bumped when a consumer would have to change to read it;
+#: adding a key does not bump it, because a reader that ignores unknown keys still works. The
+#: dashboard reads this report, and a version is what lets it refuse a shape it does not know.
+#: Documented for consumers in `docs/check-report.md`.
+SCHEMA_VERSION = "landrelease/check-report/1"
+
+
 @dataclass(frozen=True)
 class Finding:
+    """One observation about the configured data, and optionally what to do about it.
+
+    ``fix`` is a separate field rather than a sentence appended to ``message`` because this
+    report is an interface contract: the dashboard has to render the action differently from
+    the observation, and a consumer that has to pull the action back out of prose with a
+    regular expression will eventually pull out the wrong half. It is ``None`` when there is no
+    single action worth naming - better absent than filled with a hedge.
+    """
+
     level: str
     scope: str
     message: str
+    fix: str | None = None
 
     def __str__(self) -> str:  # pragma: no cover - formatting only
-        return f"{self.level.upper():5}  {self.scope:14}  {self.message}"
+        line = f"{self.level.upper():5}  {self.scope:14}  {self.message}"
+        return f"{line}\n{'':21}  fix: {self.fix}" if self.fix else line
 
 
 @dataclass
 class CheckReport:
     findings: List[Finding] = field(default_factory=list)
 
-    def add(self, level: str, scope: str, message: str) -> None:
-        self.findings.append(Finding(level, scope, message))
+    def add(self, level: str, scope: str, message: str, fix: str | None = None) -> None:
+        self.findings.append(Finding(level, scope, message, fix))
 
     def of(self, level: str) -> List[Finding]:
         return [f for f in self.findings if f.level == level]
+
+    def _scopes_worst_first(self) -> list[str]:
+        """Scopes in report order: worst finding first, then alphabetically within a severity.
+
+        Insertion order is deliberately not used. It follows the order the checks happen to run
+        in, which is an implementation detail the reader should not have to learn.
+        """
+        worst: dict[str, int] = {}
+        for f in self.findings:
+            worst[f.scope] = min(worst.get(f.scope, _ORDER[INFO]), _ORDER[f.level])
+        return sorted(worst, key=lambda scope: (worst[scope], scope))
 
     @property
     def ok(self) -> bool:
@@ -80,15 +112,38 @@ class CheckReport:
         return not self.of(ERROR)
 
     def to_dict(self) -> Dict[str, Any]:
+        """The report as JSON. **Additive only**: no existing key is renamed or removed.
+
+        ``fix`` is omitted from a finding that has none, rather than emitted as ``null``, so a
+        consumer can test for the key instead of testing for a value.
+        """
+        findings = []
+        for f in self.findings:
+            entry: dict[str, Any] = {"level": f.level, "scope": f.scope, "message": f.message}
+            if f.fix:
+                entry["fix"] = f.fix
+            findings.append(entry)
         return {
+            "schema_version": SCHEMA_VERSION,
             "ok": self.ok,
             "counts": {level: len(self.of(level)) for level in (ERROR, WARN, INFO)},
-            "findings": [{"level": f.level, "scope": f.scope, "message": f.message} for f in self.findings],
+            "findings": findings,
         }
 
     def render(self) -> str:
-        ordered = sorted(self.findings, key=lambda f: (_ORDER[f.level], f.scope))
-        lines = [str(f) for f in ordered]
+        """The report for a person: one block per layer, worst finding first inside each block.
+
+        Grouped by scope rather than sorted by severity alone, because a reader fixing their
+        `hazards` layer wants everything about `hazards` together. Sorting by severity across
+        the whole report scattered one layer's findings down the screen. Scopes are ordered by
+        their own worst finding, so whatever is broken is at the top.
+        """
+        lines: list[str] = []
+        for scope in self._scopes_worst_first():
+            for finding in sorted(
+                (f for f in self.findings if f.scope == scope), key=lambda f: _ORDER[f.level]
+            ):
+                lines.append(str(finding))
         counts = self.to_dict()["counts"]
         lines.append("")
         lines.append(
@@ -124,6 +179,236 @@ def _declared_layers(cfg: Config) -> Dict[str, Dict[str, Any]]:
     return declared
 
 
+# --------------------------------------------------------------------------- near misses
+
+
+@dataclass(frozen=True)
+class NearMiss:
+    """A file sitting under a layer's stem that is not the file the config named."""
+
+    path: Path
+    #: True when the extension is one this pipeline can open at all.
+    readable: bool
+
+
+def near_misses(path: Path) -> list[NearMiss]:
+    """Files beside ``path`` that share its stem, classified by whether we could open them.
+
+    The point is the analyst who put ``waterways.geojson`` in the folder and is being told that
+    ``waterways`` is missing. Naming what *is* there turns an unexplained error into an obvious
+    one, without them leaving the terminal.
+
+    Classification only: this decides nothing about wording or severity, so the two callers can
+    say different things about the same file. The readable set is
+    :data:`landrelease.io.VECTOR_SUFFIXES` and :data:`landrelease.io.RASTER_SUFFIXES` - the same
+    allowlist path resolution uses, never a second copy of it.
+    """
+    stem = path.name.split(".")[0]
+    directory = path.parent
+    if not directory.is_dir():
+        return []
+    readable = io.VECTOR_SUFFIXES | io.RASTER_SUFFIXES
+    return [
+        NearMiss(candidate, candidate.suffix.lower() in readable)
+        for candidate in sorted(directory.glob(f"{stem}.*"))
+        # `io.matches_stem` is the rule stem resolution uses, shared rather than repeated:
+        # `hazards.import.json` carries a `.json` suffix but is the importer's manifest, not a
+        # layer, and offering to rename or convert it would damage the workspace.
+        if candidate.is_file() and candidate != path and io.matches_stem(candidate, stem)
+    ]
+
+
+def _accepted_extensions(raster: bool) -> str:
+    """The extensions that would satisfy a stem, as a phrase for a person to read."""
+    suffixes = io.RASTER_SUFFIXES if raster else io.VECTOR_SUFFIXES
+    return ", ".join(sorted(suffixes))
+
+
+def _missing_layer_findings(
+    report: CheckReport, key: str, path: Path, *, level: str, roles: str, raster: bool
+) -> None:
+    """Report a layer that is not there, saying what would satisfy it and what is nearby.
+
+    Three parts, because a bare path answers none of the reader's questions. Since layers are
+    declared as extension-less stems, ``data/raw/boundary`` on its own reads like a file with a
+    lost extension; the accepted extensions turn it back into a rule, and the near misses turn a
+    typo or a wrong folder into something visible.
+    """
+    kind = "raster" if raster else "layer"
+    detail = f"  ({roles})" if roles else ""
+    if path.suffix:
+        report.add(
+            level, key,
+            f"{kind} not found: {path}{detail}",
+            fix=f"put the file at {path}, or declare the stem {path.with_suffix('')} to accept "
+                f"any of: {_accepted_extensions(raster)}",
+        )
+    else:
+        report.add(
+            level, key,
+            f"no {kind} found for {path} - a stem, so any of these extensions would do: "
+            f"{_accepted_extensions(raster)}{detail}",
+            fix=f"put the file in {path.parent} named {path.name} with one of those extensions",
+        )
+
+    for miss in near_misses(path):
+        if miss.readable:
+            report.add(
+                WARN, key,
+                f"{miss.path.name} is in that folder and this pipeline can read it, but the "
+                f"config names {path.name}",
+                fix=f"rename it to {path.name}, or declare the stem {path.with_suffix('')} "
+                    f"and let it resolve",
+            )
+        else:
+            target = miss.path.with_suffix(".gpkg")
+            report.add(
+                WARN, key,
+                f"{miss.path.name} is in that folder but {miss.path.suffix} is not a format this "
+                f"pipeline reads",
+                fix=f"convert it: ogr2ogr -f GPKG {target} {miss.path}",
+            )
+
+
+# --------------------------------------------------------------------------- hazard spacing
+
+#: Two hazard centroids are the same place when they agree to this many metres.
+#:
+#: Exact float equality would miss a re-digitised copy sitting a few decimetres away, and a
+#: larger tolerance would merge genuine neighbours in a dense urban corpus. One metre is far
+#: below any spacing that matters for a block size and far above the noise in a re-import.
+CENTROID_ROUNDING_M = 1.0
+
+
+@dataclass(frozen=True)
+class CentroidSpread:
+    """How far apart the hazard polygons are, and how many of them are in the same place."""
+
+    n_polygons: int
+    n_unique: int
+    #: Polygons that share a rounded centroid with at least one other polygon.
+    n_duplicated: int
+    median_m: float | None
+    p90_m: float | None
+    max_m: float | None
+
+
+def centroid_spread(geometries: gpd.GeoSeries) -> CentroidSpread:
+    """Nearest-neighbour distances between hazard polygons, over **unique** centroids.
+
+    Distances are computed on the whole layer - there is no sampling. Measured before that was
+    decided: centroids plus the tree cost about 3 ms for 5 000 polygons and under a second for
+    500 000, less than reading the layer. If that ever stops being true, measure again before
+    adding a cap.
+
+    **Duplicates are collapsed first, and that is not a tidying step.** The PLACE export carries
+    repeated records until deduplication on record id lands; two records of the same ground sit
+    at distance zero, and enough of them drag the 90th percentile to the floor - which would
+    recommend a block size far smaller than the data supports, with nothing on screen to say
+    why. The count of duplicated polygons is returned so the caller can report it.
+    """
+    n = len(geometries)
+    if n == 0:
+        return CentroidSpread(0, 0, 0, None, None, None)
+
+    centroids = geometries.centroid
+    coords = np.column_stack([centroids.x.to_numpy(), centroids.y.to_numpy()])
+    rounded = np.round(coords / CENTROID_ROUNDING_M) * CENTROID_ROUNDING_M
+    unique, counts = np.unique(rounded, axis=0, return_counts=True)
+    n_duplicated = int(counts[counts > 1].sum())
+
+    if len(unique) < 2:
+        return CentroidSpread(n, len(unique), n_duplicated, None, None, None)
+
+    tree = cKDTree(unique)
+    # k=2: the first neighbour of a point is itself, at distance zero.
+    distances = tree.query(unique, k=2)[0][:, 1]
+    return CentroidSpread(
+        n_polygons=n,
+        n_unique=len(unique),
+        n_duplicated=n_duplicated,
+        median_m=float(np.median(distances)),
+        p90_m=float(np.percentile(distances, 90)),
+        max_m=float(distances.max()),
+    )
+
+
+#: Recommendations are rounded to this, and never fall below it.
+#:
+#: The number goes into a config and gets defended to a partner: a reader can stand behind
+#: "2000 m" and cannot stand behind "1 843.7 m", and the precision would imply a confidence the
+#: proxy below does not support. The floor exists because under half a kilometre a block stops
+#: being a spatial control and starts being noise.
+BLOCK_SIZE_STEP_M = 500.0
+
+#: Stated wherever the recommendation appears. The number is defensible; it is not a measurement
+#: of what it is standing in for, and a reader who quotes it as one will be wrong.
+BLOCK_SIZE_CAVEAT = (
+    "nearest-neighbour distance is a proxy for label clustering, not a measurement of spatial "
+    "autocorrelation - the appropriate basis is the autocorrelation range of the features "
+    "themselves (Roberts et al. 2017)"
+)
+
+
+@dataclass(frozen=True)
+class BlockSizeAdvice:
+    """A recommended ``block_size_m`` and the sentence that justifies it.
+
+    Returned together on purpose: a caller cannot print the number without the reasoning, and
+    a number without its reasoning is the thing this phase exists to stop producing.
+    """
+
+    value_m: float
+    rule: str
+
+
+def recommend_block_size(p90_m: float) -> BlockSizeAdvice:
+    """The block size the hazard spacing implies: p90 rounded up, floored at 500 m.
+
+    Spatially blocked cross-validation exists so that correlated neighbours cannot straddle a
+    fold. A block smaller than the scale at which hazards cluster puts a polygon in one fold and
+    its near neighbour in another, the model is scored on ground it effectively saw, and the
+    number that comes out is too good. At the 90th percentile a block holds a hazard together
+    with its nearest neighbour for nine records in ten; the median would leave half the corpus
+    split, and the maximum would be set by a single outlier in empty ground.
+
+    No upper bound is imposed. A large recommendation may leave fewer blocks than
+    ``evaluation.n_splits``, which is a real tension for the reader to resolve - shrinking the
+    recommendation to hide it would be answering a different question than the one asked.
+    """
+    step = BLOCK_SIZE_STEP_M
+    value = max(step, float(np.ceil(p90_m / step) * step))
+    rule = (
+        f"the 90th percentile nearest-neighbour distance is {p90_m:,.0f} m, rounded up to the "
+        f"next {step:,.0f} m"
+    )
+    if value == step and p90_m < step:
+        rule += f" and floored at {step:,.0f} m"
+    return BlockSizeAdvice(value, rule)
+
+
+def _empty_label_states(hazards: gpd.GeoDataFrame, column: str) -> tuple[int, int]:
+    """Records whose ``label_state`` cell exists but holds nothing, split by *how* it is empty.
+
+    Returns ``(n_null, n_blank_string)``. The split is not pedantry: the pipeline treats the
+    two oppositely. A null becomes ``undeclared`` and **is** admitted as positive evidence; an
+    empty string is a state of its own, matches nothing in the policy, and **is not**. Counting
+    them together would put a true sentence and a false one under the same number.
+    """
+    if column not in hazards.columns:
+        return 0, 0
+    values = hazards[column]
+    null = values.isna()
+    blank = ~null & values.astype(str).str.strip().eq("")
+    return int(null.sum()), int(blank.sum())
+
+
+def _state_is_admitted(declared: pd.Series, admitted: pd.Series, state: str) -> bool:
+    """Whether records in ``state`` are admitted as positive evidence under the current policy."""
+    rows = declared == state
+    return bool(rows.any() and admitted[rows].all())
+
+
 # --------------------------------------------------------------------------- probes
 
 
@@ -131,10 +416,12 @@ def _check_vector(report: CheckReport, cfg: Config, key: str, spec: Dict[str, An
     path = cfg.path(key)
     roles = ", ".join(spec["roles"])
     if not path.exists():
-        if spec["required"]:
-            report.add(ERROR, key, f"required layer missing: {path}  ({roles})")
-        else:
-            report.add(WARN, key, f"optional layer absent; its feature column will be dropped: {path}")
+        _missing_layer_findings(
+            report, key, path,
+            level=ERROR if spec["required"] else WARN,
+            roles=roles if spec["required"] else f"optional; {roles} will be dropped",
+            raster=False,
+        )
         return None
     try:
         gdf = io.read_vec(path, repair=False)
@@ -172,8 +459,12 @@ def _check_vector(report: CheckReport, cfg: Config, key: str, spec: Dict[str, An
 def _check_raster(report: CheckReport, cfg: Config, key: str, required: bool) -> None:
     path = cfg.path(key)
     if not path.exists():
-        level = ERROR if required else WARN
-        report.add(level, key, f"{'required' if required else 'optional'} raster missing: {path}")
+        _missing_layer_findings(
+            report, key, path,
+            level=ERROR if required else WARN,
+            roles="" if required else "optional",
+            raster=True,
+        )
         return
     try:
         with rasterio.open(path) as src:
@@ -272,31 +563,71 @@ def check_config(cfg: Config) -> CheckReport:
     admitted = S.positive_source_mask(usable, cfg.sampling.positive_label_states)
     sources = usable[admitted]
     states = declared.value_counts().to_dict()
-    if set(states) == {S.STATE_UNDECLARED}:
+    #: Where a reader goes to see or change what counts as positive evidence. Every finding
+    #: below points here rather than recommending a value: the policy is CHM's decision with
+    #: FSD/DMA, and `check` reports what the configured one does, not what it should be.
+    policy_pointer = (
+        f"the policy lives in sampling.positive_label_states (currently "
+        f"{list(cfg.sampling.positive_label_states)}); see reports/assumptions.md for what each "
+        f"state means"
+    )
+
+    if S.LABEL_STATE_COL not in usable.columns:
+        # The whole layer says nothing. Distinct from a column that exists and is blank on some
+        # records - see below - because the two are treated differently when positives are drawn.
         report.add(
             WARN, "labels",
-            f"the hazard layer declares no {S.LABEL_STATE_COL!r} column, so every polygon is "
-            "taken as positive evidence. If some records describe ground that was surveyed and "
-            "found clear, add the column - a positive drawn inside one teaches the opposite of "
-            "what it establishes.",
+            f"the hazard layer has no {S.LABEL_STATE_COL!r} column, so nothing is known about "
+            f"what each record established. All {len(usable)} polygon(s) are admitted as "
+            f"positive evidence today.",
+            fix=policy_pointer,
         )
     else:
-        report.add(INFO, "labels", f"{S.LABEL_STATE_COL} on the hazard layer: {states}")
+        report.add(
+            INFO, "labels",
+            f"{S.LABEL_STATE_COL} on {len(usable)} hazard polygon(s): "
+            + ", ".join(
+                f"{state or '(blank)'} {count} "
+                f"({'admitted' if _state_is_admitted(declared, admitted, state) else 'excluded'})"
+                for state, count in sorted(states.items())
+            )
+            + " - admitted or excluded as positive evidence under the configured policy",
+        )
         report.add(
             INFO, "labels",
             f"positive_label_states={list(cfg.sampling.positive_label_states)} admits "
-            f"{len(sources)}/{len(usable)} polygon(s) as positive evidence",
+            f"{len(sources)}/{len(usable)} polygon(s) as positive evidence today",
         )
-        excluded = declared[~admitted].value_counts().to_dict()
-        if excluded:
-            report.add(INFO, "labels", f"excluded from positives: {excluded}")
+
+        n_null, n_blank = _empty_label_states(usable, S.LABEL_STATE_COL)
+        if n_null or n_blank:
+            parts = []
+            if n_null:
+                parts.append(
+                    f"{n_null} record(s) leave {S.LABEL_STATE_COL!r} null, which reads as "
+                    f"{S.STATE_UNDECLARED!r} and is admitted as positive evidence today"
+                )
+            if n_blank:
+                parts.append(
+                    f"{n_blank} record(s) carry an empty string, which matches no state in the "
+                    f"policy and is excluded today"
+                )
+            report.add(
+                WARN, "labels",
+                "; ".join(parts)
+                + f". Neither is the same as the whole layer having no {S.LABEL_STATE_COL!r} "
+                f"column, in which case every record is admitted.",
+                fix=policy_pointer,
+            )
+
         evidenced = int((declared[admitted] == "positive").sum())
         if len(sources) and evidenced / len(sources) < 0.5:
             report.add(
                 WARN, "labels",
-                f"only {evidenced}/{len(sources)} admitted polygon(s) have evidenced "
-                "contamination; the rest are 'unknown'. The models will substantially be "
-                "learning where survey happened - state that alongside any metric.",
+                f"{evidenced} of the {len(sources)} admitted polygon(s) record evidenced "
+                f"contamination; the rest attest that an area was worked, not what was found. "
+                f"A model trained on them is substantially learning where survey happened.",
+                fix="state this alongside any metric produced from this data (mission principle 2)",
             )
     if len(sources) == 0:
         report.add(
@@ -314,6 +645,30 @@ def check_config(cfg: Config) -> CheckReport:
     if positives < 50:
         report.add(WARN, "sampling", f"~{positives} positives is very few; treat every metric as indicative")
 
+    spread = centroid_spread(sources.geometry)
+    if spread.n_duplicated:
+        report.add(
+            WARN, "hazards",
+            f"{spread.n_duplicated} of {spread.n_polygons} hazard polygon(s) share a centroid "
+            f"with another (identical to within {CENTROID_ROUNDING_M:g} m) - possible duplicate "
+            f"records. Spacing below is measured on the {spread.n_unique} distinct location(s).",
+            fix="deduplication on record id is A4's; until then, read the spacing as being over "
+                "distinct locations rather than over records",
+        )
+    if spread.median_m is not None:
+        report.add(
+            INFO, "evaluation",
+            f"hazard spacing over {spread.n_unique} distinct location(s): nearest neighbour "
+            f"{spread.median_m:,.0f} m median, {spread.p90_m:,.0f} m at the 90th percentile, "
+            f"{spread.max_m:,.0f} m at most",
+        )
+    else:
+        report.add(
+            INFO, "evaluation",
+            f"hazard spacing cannot be measured: {spread.n_unique} distinct location(s) - "
+            f"a nearest neighbour needs two",
+        )
+
     centroids = sources.geometry.centroid
     blocks = len(np.unique(E.spatial_block_labels(centroids.x, centroids.y, cfg.evaluation.block_size_m)))
     report.add(
@@ -321,6 +676,25 @@ def check_config(cfg: Config) -> CheckReport:
         f"hazard polygons fall in {blocks} block(s) of {cfg.evaluation.block_size_m:g} m; "
         f"sampled points will span at least that many",
     )
+
+    if spread.p90_m is not None:
+        advice = recommend_block_size(spread.p90_m)
+        would_yield = len(
+            np.unique(E.spatial_block_labels(centroids.x, centroids.y, advice.value_m))
+        )
+        report.add(
+            INFO, "evaluation",
+            f"recommended evaluation.block_size_m {advice.value_m:,.0f} m - {advice.rule}; "
+            f"your config says {cfg.evaluation.block_size_m:g} m. At {advice.value_m:,.0f} m "
+            f"these hazards fall in {would_yield} block(s), against evaluation.n_splits "
+            f"{cfg.evaluation.n_splits}. Read it as a starting point: {BLOCK_SIZE_CAVEAT}.",
+            fix=(
+                f"set evaluation.block_size_m: {advice.value_m:g}, or keep "
+                f"{cfg.evaluation.block_size_m:g} deliberately and record why"
+                if advice.value_m != cfg.evaluation.block_size_m
+                else None
+            ),
+        )
     if blocks < cfg.evaluation.n_splits:
         report.add(
             WARN, "evaluation",

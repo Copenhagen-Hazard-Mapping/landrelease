@@ -235,7 +235,7 @@ def resolve_stem(path: Path) -> Path | None:
     candidates = sorted(
         candidate
         for candidate in path.parent.glob(f"{path.name}.*")
-        if candidate.stem == path.name and candidate.suffix.lower() in allowed and candidate.is_file()
+        if io.matches_stem(candidate, path.name) and candidate.suffix.lower() in allowed and candidate.is_file()
     )
     if not candidates:
         return None

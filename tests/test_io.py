@@ -153,3 +153,30 @@ def test_the_overwrite_guard_reads_a_mixed_case_suffix(tmp_path):
     gdf = gpd.GeoDataFrame({PROVENANCE_FIELD: [REAL]}, geometry=[Point(0, 0)], crs="EPSG:4326")
     path = io.write_vec(gdf, tmp_path / "hazards.GeoJSON")
     assert synthetic._declares_real_provenance(path) is True
+
+
+def test_a_stem_match_is_exactly_one_extension():
+    """One predicate, two callers: path resolution and the near-miss report.
+
+    `hazards.import.json` is the importer's manifest. Its suffix is `.json` and `.json` is an
+    allowed extension, so the allowlist alone lets it through - which once made every hazard
+    stem ambiguous on this project's own data. The rule that excludes it lives here so the two
+    callers cannot drift apart again.
+    """
+    from pathlib import Path
+
+    assert io.matches_stem(Path("data/raw/hazards.gpkg"), "hazards") is True
+    assert io.matches_stem(Path("data/raw/hazards.geojson"), "hazards") is True
+    assert io.matches_stem(Path("data/raw/hazards.import.json"), "hazards") is False
+    assert io.matches_stem(Path("data/raw/hazards_backup.gpkg"), "hazards") is False
+
+
+def test_both_callers_use_the_shared_stem_predicate():
+    """Asserted on the source, because a copy would pass every behavioural test until it drifted."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "src" / "landrelease"
+    for module in ("config.py", "check.py"):
+        text = (root / module).read_text()
+        assert "matches_stem" in text, f"{module} does not use the shared predicate"
+        assert "candidate.stem ==" not in text, f"{module} keeps its own copy of the rule"

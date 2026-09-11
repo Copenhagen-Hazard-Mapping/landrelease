@@ -136,14 +136,18 @@ def test_check_reports_the_label_breakdown(scene):
 
     report = check_config(scene)
     labels = [f.message for f in report.findings if f.scope == "labels"]
-    assert any("label_state on the hazard layer" in m for m in labels)
-    assert any("excluded from positives" in m and "zero" in m for m in labels)
+    # The breakdown now carries the per-state verdict inline rather than in a second finding,
+    # so this asserts more than it did: the count *and* what the policy makes of that state.
+    assert any("label_state on" in m and "hazard polygon(s)" in m for m in labels)
+    assert any("zero 2 (excluded)" in m for m in labels)
+    assert any("positive 4 (admitted)" in m for m in labels)
     assert not report.of(ERROR)
 
-    # and a layer that declares nothing is told what it is missing
+    # and a layer that declares nothing is told what happens to it today
     io.write_vec(hazards.drop(columns=[sampling.LABEL_STATE_COL]), scene.path("hazards"))
     warned = [f.message for f in check_config(scene).of(WARN) if f.scope == "labels"]
-    assert any("declares no" in m for m in warned)
+    assert any("no 'label_state' column" in m for m in warned)
+    assert any("admitted as positive evidence today" in m for m in warned)
 
 
 @pytest.mark.parametrize("_", [0])

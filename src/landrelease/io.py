@@ -38,6 +38,22 @@ VECTOR_SUFFIXES = frozenset({".gpkg", ".geojson", ".json", ".shp", ".fgb", ".gml
 RASTER_SUFFIXES = frozenset({".tif", ".tiff"})
 
 
+def matches_stem(candidate: Path, stem: str) -> bool:
+    """True when ``candidate`` is ``stem`` plus **exactly one** extension.
+
+    ``hazards.gpkg`` matches the stem ``hazards``; ``hazards.import.json`` does not, even
+    though its suffix is ``.json`` and ``.json`` is an allowed extension. The importer writes
+    that manifest beside every hazard layer it produces, so the distinction is not academic:
+    without it the shipped configs refuse to load on this project's own data, and a reader is
+    advised to rename or convert a file that is not a layer at all.
+
+    One definition, two callers - ``landrelease.config.resolve_stem`` deciding what a path
+    means, and ``landrelease.check.near_misses`` deciding what to tell a person about a folder.
+    The rule was wrong in one of them once already; two copies would drift again.
+    """
+    return candidate.stem == stem
+
+
 # --------------------------------------------------------------------------- vectors
 
 
