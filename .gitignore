@@ -14,7 +14,6 @@ venv/
 .env
 .coverage
 htmlcov/
-.claude/
 
 # Inherited CHM material — not published pending written
 # confirmation of authorship and licensing rights (see PROVENANCE.md)
