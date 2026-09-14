@@ -223,6 +223,14 @@ _IDENTIFYING = re.compile(  # publication-guard-pattern
     r"|~/(?:Downloads|Documents|Desktop|Library)"     # publication-guard-pattern
 )
 
+#: Directories **this scanner alone** does not read. `specs/` is git-ignored, so nothing in it
+#: can be committed, and this guard tests exactly that - its name says `is_committed`. Kept out
+#: of `_SCAN_SKIP`, which all three content scanners share: the hazard-evidence scanner below
+#: still reads `specs/`, because an MGRS pasted into a working note is worth catching wherever it
+#: sits, published or not. The precedent for scoping one scanner and not the others is
+#: `_PLACE_SCAN_ROOTS`, which reads only the shipped roots.
+_HOME_PATH_SCAN_SKIP = ("specs",)
+
 #: Hazard evidence, in the forms it actually leaks in. Each pattern below caught something
 #: real: an MGRS lifted from a completion report and used as a docstring "format example", a
 #: survey traverse quoted verbatim in a report, and record ids scattered through analysis
@@ -309,6 +317,8 @@ def test_no_absolute_home_path_is_committed():
     """Guards every file that would reach a clone, not just the one that was wrong once."""
     offenders = []
     for path in _scannable_files():
+        if any(path.is_relative_to(REPO / skip) for skip in _HOME_PATH_SCAN_SKIP):
+            continue
         for number, line in enumerate(path.read_text(errors="ignore").splitlines(), 1):
             if _GUARD_EXEMPT in line:
                 continue
@@ -499,6 +509,23 @@ def test_no_denied_directory_would_reach_a_clone(tmp_path):
     ]
     assert not offenders, (
         "a file under a denied directory would reach a clone:\n  " + "\n  ".join(offenders)
+    )
+
+
+def test_the_checkout_holds_no_agent_state_directory():
+    """The one `.claude` directory belongs to the project root above the checkout, never inside it.
+
+    A session whose working directory moves into the checkout creates `.claude/` there, so they
+    appear wherever someone happened to `cd` - including read-only and data directories. The
+    walk has no skip list on purpose: `inherited/`, `workspaces/`, `.venv/` and `.git/` are where
+    a stray one is least likely to be noticed. `.gitignore` also denies it; this asserts the tree.
+    """
+    assert (REPO / "pyproject.toml").is_file(), f"{REPO} is not the checkout - the walk would read nothing"
+    offenders = sorted(str(path.relative_to(REPO)) for path in REPO.rglob(".claude") if path.is_dir())
+    assert not offenders, (
+        "agent state directories found inside the checkout. Remove them by hand, and run commands "
+        "that need the checkout as a subshell, (cd landrelease && ...), so the session's working "
+        "directory stays at the project root:\n  " + "\n  ".join(offenders)
     )
 
 

@@ -55,7 +55,13 @@ crosscheck = ["mgrs"]
 landrelease = "landrelease.cli:main"
 
 [tool.ruff]
-line-length = 160
+line-length = 120
+
+[tool.ruff.lint]
+extend-select = ["E", "W", "C901"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
 
 [tool.setuptools]
 package-dir = {"" = "src"}
