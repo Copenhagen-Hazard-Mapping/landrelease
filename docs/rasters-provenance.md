@@ -1,0 +1,219 @@
+# Reading the raster provenance sidecar
+
+`scripts/fetch_rasters.py` writes `rasters.provenance.json` beside the rasters it fetched. The
+rasters are ordinary GeoTIFFs that any GIS will open; this file is the record of **where they
+came from and what was done to them**, and it is the artefact an acquisition claim is checked
+against.
+
+Two rasters are not supplied with a deployment and must be obtained: the **elevation** model,
+from which slope is derived, and the **population** surface. Both come from open sources with no
+credentials. This file says which release, which tiles, on which day, and with which digest, so
+that a run can be reproduced or a discrepancy traced without asking the person who ran it.
+
+It is written **whether the run succeeded or failed**. A run that aborts still leaves its
+measurements here.
+
+## The envelope
+
+| field | meaning |
+|---|---|
+| `schema` | The shape of this file — currently `landrelease/rasters-provenance/1`. See *Versioning*, below. |
+| `status` | `"ok"` or `"failed"`. **Read this first.** A file can be complete, well-formed and describe a run that did not finish. |
+| `failure` | `null` on success; on failure, the message, naming what went wrong. |
+| `created_utc` | When this file was written, UTC, ISO 8601. |
+| `landrelease_version` | The package version the script ran under. |
+| `boundary` | The area everything was cut to. Below. |
+| `rasters` | One entry per raster written, keyed by its configured name. Below. |
+
+On a failed run, `rasters` holds an entry for **every raster that was actually written** and
+**no entry at all** for one the run never reached. There is never an entry with empty fields: a
+name present here means a file exists.
+
+## `boundary`
+
+| field | meaning |
+|---|---|
+| `path` | The boundary layer as resolved from the workspace config. |
+| `sha256` | Digest of that file. A different boundary is a different acquisition. |
+| `margin_m` | Metres the boundary was buffered by before anything was fetched, so that a cell on the edge still has raster underneath it after reprojection. Defaults to one grid cell. |
+| `bbox_wgs84` | `[minx, miny, maxx, maxy]` of the buffered boundary in EPSG:4326, which is what the tiles were enumerated from. |
+| `target_crs` | The metric CRS every written raster is in, from `project.crs_metric`. |
+
+## `rasters.<name>`
+
+| field | meaning |
+|---|---|
+| `written` | Path of the file this entry describes. |
+| `sha256` | Digest of the file **as written** — after mosaic, reproject and clip — not of the download. That is the file the pipeline reads. |
+| `size_bytes` | Size of the written file. |
+| `source` | The organisation or programme, e.g. `Copernicus DEM`, `WorldPop`. |
+| `product` | The specific product and configuration, e.g. `GLO-30`, or `Global_2015_2030 R2024B, 100 m, constrained`. |
+| `unit` | The unit of the written values. **Mandatory.** A value without a unit is not a measurement. |
+| `nodata` | The nodata value written into the file. **Mandatory** — the pipeline maps it to NaN on read, so a reader has to know which value that was. |
+| `version` | The release or edition string, and for a tiled product the day its tile list was fetched. |
+| `urls` | Every URL actually fetched, in fetch order. |
+| `tiles` | The validated tile names for a tiled product; **`null`** for a product that is not tiled. Never `[]`, which would read as "tiled, and none were needed". |
+| `fallback` | `null` when the product named above was the one preferred. Otherwise an object saying which product was tried first and which tiles it was missing. Below. |
+| `downloaded_utc` | When the fetch ran, UTC. |
+| `conservation` | Population only. Below. |
+| `notes` | Caveats a reader must see before using the raster. Below. |
+
+### `unit` and `nodata`
+
+The two rasters use **different nodata values, deliberately**. The rule is that the sentinel
+lies outside its own raster's valid range, not that one number serves both:
+
+| raster | unit | nodata | why |
+|---|---|---|---|
+| elevation | `m` | `-9999.0` | Elevation is legitimately negative in places, so a small negative sentinel would erase real ground. |
+| population | `persons/km2` | `-1.0` | A density cannot be negative. It must not be `0` either: a density of `0` means "nobody lives here", which is a measurement, and mapping it to NaN would delete it. |
+
+Both are written as float32.
+
+### `fallback`
+
+The elevation model has a preferred product and a coarser one behind it. When the preferred
+product is missing even one tile of the extent, **the whole mosaic** is taken from the fallback
+rather than splicing two resolutions into one raster. `product` then names the coarser product,
+and this object says why:
+
+| field | meaning |
+|---|---|
+| `preferred` | The product that was tried first and could not cover the extent. |
+| `missing` | The tile names it was missing. These are the actionable part: they say where the preferred product has a hole. |
+
+`null` means no fallback happened. **`product` alone cannot tell you this.** A reader who sees
+the coarser product and no `fallback` object would have no way to know whether it was chosen
+deliberately or fallen back to, nor which tile forced the change, without the run's log.
+
+### `notes`
+
+An array of strings, each a caveat that changes how the raster should be read. Two are always
+present:
+
+- **Elevation is a DSM, not a DTM.** The Copernicus DEM records surface heights, including tree
+  canopy and buildings. Slope derived from it therefore partly measures what is standing on the
+  ground rather than the ground. This note is present whichever Copernicus product supplied the
+  tiles.
+- **Population was converted.** The source values are counts per source cell; the written file
+  is a density. The note records both the conversion and where the unit comes from.
+
+## The population variant is a domain decision
+
+WorldPop publishes the 100 m surface in two variants, and **which one a deployment uses changes
+what the model sees**. The script takes the variant as a required argument with no default, so
+this file can never record a choice nobody made.
+
+| variant | what it does with a cell that has no mapped buildings |
+|---|---|
+| `constrained` | Sets it to **zero**. Population is allocated only to settlement that appears in the building footprints the release was built from. |
+| `unconstrained` | Allocates population across it anyway, spread by the covariates the model uses. |
+
+**The paper this pipeline follows used neither.** Its population feature came from GPWv4, which
+allocates population across **all** land cells within an administrative unit, in proportion to
+area rather than to any settlement layer. So GPWv4 is closer in behaviour to the unconstrained
+variant than to the constrained one, and a constrained surface is a departure from the paper's
+input, not a higher-resolution version of it.
+
+Both directions are defensible and neither is an acquisition default:
+
+- A **constrained** surface agrees with a buildings-derived feature about where people are. Two
+  features that disagree about the same fact is a real problem when both are in the model.
+- An **unconstrained** surface does not zero out places where people live but no building was
+  mapped. In a country with incomplete building coverage that zero is an artefact of the map,
+  not of the ground, and hazard assessment is not indifferent to it.
+
+The variant in force is recorded in `product` and named in full, never implied by omission.
+
+### The release is checked, and is not the newest
+
+The script validates `--release` against the series index **before any tile is requested**, so a
+retired release or a typo is an error at the start of the run rather than a 404 on the
+population file after the elevation tiles have already been fetched.
+
+Verified live on 2026-09-11, the series publishes **R2024A, R2024B and R2025A**. This project
+targets **R2024B**, which is *not* the newest. That is deliberate and not an oversight: R2024B
+is the release the acquisition was specified and measured against, and moving to R2025A changes
+the population input to every model trained afterwards. The run logs a warning naming the newer
+release each time, so the choice stays visible rather than becoming invisible through habit.
+Whether to move is the deployment's decision.
+
+Note also that the release publishes **projections beside observations** under identical
+filenames. Years past the last observed one are forecasts, and a forecast inside a baseline is
+a forecast dressed as a measurement. The year is a required argument for the same reason the
+variant is.
+
+## `conservation` — population only
+
+Population arrives as **counts per cell** on a geographic grid whose cells are neither square
+nor constant in area with latitude. Reprojecting counts with a point-like resampler does not
+conserve the total: source cells get sampled twice or not at all. The script therefore reprojects
+with an area-weighted sum, and records what that sum did to the total.
+
+| field | meaning |
+|---|---|
+| `checked` | Which pair the enforced check was applied to. Currently `"window"`. |
+| `bound` | The threshold that check used, as a fraction. Currently `0.001`. |
+| `window` | The enforced pair. Below. |
+| `boundary` | The descriptive pair. Below. |
+
+Each pair holds:
+
+| field | meaning |
+|---|---|
+| `source_total` | Total count over the region, in the source raster. |
+| `reprojected_total` | Total count over the same region, after reprojection. |
+| `relative_error` | `(reprojected_total - source_total) / source_total`. **Signed** — the sign says whether the reprojection gained or lost people, which a magnitude would hide. |
+| `region` | Which cells entered the two totals, in words. |
+
+All four totals are **counts**, taken before the division by cell area. The written raster is a
+density; these figures describe the step before that conversion, because that is the step they
+are testing.
+
+### The two pairs mean different things
+
+**`window` is the enforced pair.** Its region is the margin-clipped source window in full,
+against the target grid that covers it in full. The script verifies that coverage **before**
+comparing anything. Nothing is masked and nothing is clipped, so every source cell has somewhere
+to land, and the only thing the comparison can detect is the reprojection itself. **A run fails
+when `abs(relative_error)` exceeds `bound`.**
+
+**`boundary` is descriptive and never fails a run.** Its region is the cells whose centre falls
+inside the boundary polygon, masked in each raster's own CRS: EPSG:4326 for the source, the
+target CRS for the reprojected counts. It answers "how many people are inside the area of
+interest". A boundary cuts through cells, and the two grids cut them differently, so a
+difference here is **geometry, not loss**. Failing a run on it would fail runs for being correct.
+
+### Where the bound comes from
+
+`bound` is **empirical, not a guarantee**. It was set from a measurement on 2026-09-11: a
+1 500 × 1 500 window of the delivered population file, reprojected to a metric CRS at four target
+resolutions — 30 m, 84.6 m, 250 m and 500 m — where the area-weighted sum conserved the total at
+every one. GDAL documents that resampling as weighting by an **approximate** area fraction, not
+an exact one, so `0.001` is headroom over a measured result rather than a documented property.
+
+The acquisition specification states a looser tolerance than this. That is deliberate: the looser
+figure is what the phase promises, `bound` is what this configuration actually achieves, and a
+check set at the promise would pass a reprojection that had quietly stopped conserving.
+
+When the check fails, the message names three causes **in the order they are worth checking**:
+
+1. The target grid does not cover the source window.
+2. Nodata was not zeroed before the sum. The source nodata is a large negative number, and
+   summing it unconverted produces a total wrong by many orders of magnitude, not by a few
+   percent.
+3. The resampling method is not the area-weighted sum.
+
+## What this file does not claim
+
+- **Not that the rasters are suitable for a given area of interest.** It records that they were
+  fetched from the named products at the named versions.
+- **Not that the source data is correct.** Upstream accuracy is the upstream product's claim.
+- **Not that the run succeeded.** That is `status`, and it is the first field for a reason.
+
+## Versioning
+
+`schema` names the shape of this file. A field added in a backward-compatible way does not
+change it; removing a field, renaming one, or changing what an existing field means does, and
+the version is incremented. A reader that does not recognise the version should say so rather
+than guess.

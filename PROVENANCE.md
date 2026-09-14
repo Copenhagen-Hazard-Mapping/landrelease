@@ -13,9 +13,9 @@ licensing, for review, and for knowing which code has tests behind it.
 | `src/landrelease/` | the ML pipeline and the provenance guards — the tested core |
 | `tests/` | the test suite |
 | `configs/`, `notebooks/`, `reports/` | configuration, analysis, findings |
-| `docs/` | shipped references for reading the artefacts: `metrics.md` (both metrics files) and `check-report.md` (the `check --json` report) |
+| `docs/` | shipped references for reading the artefacts: `metrics.md` (both metrics files), `check-report.md` (the `check --json` report) and `rasters-provenance.md` (the raster acquisition sidecar) |
 | `parser/` | the FSD/DMA report parser (`parse_completion_reports.py`, `chm_geo.py`) and the IMSMA v22 form schema (`imsma_v22.json`) |
-| `scripts/` | one-off audits and repository tooling (`audit_buffer0_damage.py`, `check_spdx_headers.py`) |
+| `scripts/` | one-off audits and repository tooling (`audit_buffer0_damage.py`, `check_spdx_headers.py`, `fetch_rasters.py`) |
 | `workspaces/` | the per-deployment workspace scaffolding and its template |
 | `README.md`, `PROVENANCE.md`, `CITATION.cff`, `pyproject.toml`, `uv.lock`, `.gitignore`, `.pre-commit-config.yaml` | project metadata |
 

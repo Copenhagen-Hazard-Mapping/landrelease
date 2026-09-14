@@ -125,6 +125,24 @@ Nothing under `workspaces/` is version-controlled except the template, so `git p
 touches your data and `git add` can never publish it. See `workspaces/README.md` for the
 input-layer requirements.
 
+**Two layers are not yours to supply.** The elevation model and the population surface are
+large, open and identical for everyone working in the same place, so a deployment obtains them
+rather than receiving them:
+
+```bash
+python scripts/fetch_rasters.py --config workspaces/fsd_PLACE_north/configs/run.yaml \
+    --country PLACE --variant <constrained|unconstrained> --year 2020 --dry-run
+```
+
+The dry run enumerates the tiles, validates them against the published tile list and prints
+what it would fetch, without downloading. Drop `--dry-run` to fetch for real. `--variant` and
+`--year` are required and have no default: which population variant to use is a domain decision
+rather than an acquisition one, and the release publishes projections beside observations.
+
+The script writes `rasters.provenance.json` beside the rasters, recording the products, the
+exact URLs, the tiles, the digests and what reprojection did to the population total.
+[`docs/rasters-provenance.md`](docs/rasters-provenance.md) defines every field.
+
 A config's location fixes the root: `<workspace>/configs/run.yaml` roots the run at
 `<workspace>/`. A config anywhere else is **refused** rather than silently resolving one
 level up - which here would be a different deployment's workspace. Set `root:` explicitly if
@@ -209,6 +227,7 @@ Outputs, all relative to the workspace:
 | `data/outputs/experiments.json` | sampling matrix, feature-set comparison, diagnostics, and the development/holdout split |
 | `data/outputs/holdout_evaluations.jsonl` | append-only record of every `--holdout` run, with a fingerprint of the settings used |
 | `data/outputs/predictions.gpkg` | risk grid with `risk`, `risk_level` and `risk_label` |
+| `data/raw/rasters.provenance.json` | what `scripts/fetch_rasters.py` fetched and did to it — every field defined in [`docs/rasters-provenance.md`](docs/rasters-provenance.md) |
 
 ## Feature sets
 
@@ -306,7 +325,8 @@ landrelease/
 │   └── cli.py                  # command-line entrypoint
 ├── parser/                     # FSD/DMA completion-report parser (.docx/.xlsx/.pdf)
 ├── scripts/                    # one-off audits and repository tooling
-├── docs/                       # field-by-field references: metrics.md, check-report.md
+├── docs/                       # field-by-field references: metrics.md, check-report.md,
+│                               #   rasters-provenance.md
 ├── notebooks/                  # corpus overview
 ├── reports/                    # assumptions (incl. deviations from the paper) + ethics
 └── tests/                      # pytest suite (runs on generated data only)
