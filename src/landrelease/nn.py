@@ -25,16 +25,16 @@ these estimators in a preprocessing pipeline that does exactly that.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from itertools import pairwise
-from typing import List, Optional, Sequence, Tuple
 
 import numpy as np
 import scipy.sparse as sp
 
 from landrelease.graph import build_adjacency
 
-ArrayList = List[np.ndarray]
+ArrayList = list[np.ndarray]
 
 
 # --------------------------------------------------------------------------- primitives
@@ -50,7 +50,7 @@ def sigmoid(z: np.ndarray) -> np.ndarray:
     return out
 
 
-def bce_with_logits(z: np.ndarray, y: np.ndarray, weights: Optional[np.ndarray] = None) -> Tuple[float, np.ndarray]:
+def bce_with_logits(z: np.ndarray, y: np.ndarray, weights: np.ndarray | None = None) -> tuple[float, np.ndarray]:
     """Mean binary cross-entropy from logits, plus its gradient w.r.t. ``z``.
 
     Uses the ``max(z, 0) - z*y + log1p(exp(-|z|))`` form, which never exponentiates a large
@@ -87,10 +87,10 @@ class AdamW:
         self,
         params: ArrayList,
         lr: float = 1e-3,
-        betas: Tuple[float, float] = (0.9, 0.999),
+        betas: tuple[float, float] = (0.9, 0.999),
         eps: float = 1e-8,
         weight_decay: float = 1e-2,
-        decay_mask: Optional[Sequence[bool]] = None,
+        decay_mask: Sequence[bool] | None = None,
     ):
         self.params = params
         self.lr = lr
@@ -130,8 +130,8 @@ def mlp_forward(
     X: np.ndarray,
     dropout: float,
     training: bool,
-    rng: Optional[np.random.Generator] = None,
-) -> Tuple[np.ndarray, list]:
+    rng: np.random.Generator | None = None,
+) -> tuple[np.ndarray, list]:
     """ReLU stack with inverted dropout. Returns the activation and a backward cache."""
     cache = []
     A = X
@@ -148,7 +148,7 @@ def mlp_forward(
     return A, cache
 
 
-def mlp_backward(layers: Sequence[Dense], cache: list, dA: np.ndarray) -> Tuple[np.ndarray, ArrayList]:
+def mlp_backward(layers: Sequence[Dense], cache: list, dA: np.ndarray) -> tuple[np.ndarray, ArrayList]:
     """Backward pass matching :func:`mlp_forward`; returns ``(dX, [dW0, db0, dW1, db1, ...])``."""
     grads: ArrayList = []
     for layer, (A_prev, Z, mask) in zip(reversed(layers), reversed(cache)):
@@ -162,14 +162,14 @@ def mlp_backward(layers: Sequence[Dense], cache: list, dA: np.ndarray) -> Tuple[
     return dA, grads
 
 
-def build_mlp(rng: np.random.Generator, sizes: Sequence[int]) -> List[Dense]:
+def build_mlp(rng: np.random.Generator, sizes: Sequence[int]) -> list[Dense]:
     """Dense layers connecting consecutive entries of ``sizes``."""
     return [Dense(glorot(rng, a, b), np.zeros(b)) for a, b in pairwise(sizes)]
 
 
-def mlp_params(layers: Sequence[Dense]) -> Tuple[ArrayList, List[bool]]:
+def mlp_params(layers: Sequence[Dense]) -> tuple[ArrayList, list[bool]]:
     params: ArrayList = []
-    decay: List[bool] = []
+    decay: list[bool] = []
     for layer in layers:
         params.extend([layer.W, layer.b])
         decay.extend([True, False])
@@ -184,21 +184,21 @@ class _BaseNet:
 
     classes_ = np.array([0, 1])
 
-    def __init__(self, patience: int, validation_fraction: float, random_state: int, class_weight: Optional[str]):
+    def __init__(self, patience: int, validation_fraction: float, random_state: int, class_weight: str | None):
         self.patience = patience
         self.validation_fraction = validation_fraction
         self.random_state = random_state
         self.class_weight = class_weight
-        self.history_: List[dict] = []
+        self.history_: list[dict] = []
 
-    def _split(self, y: np.ndarray, rng: np.random.Generator) -> Tuple[np.ndarray, np.ndarray]:
+    def _split(self, y: np.ndarray, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
         """Stratified train/validation split of the row indices."""
         n = len(y)
         if self.validation_fraction <= 0 or n < 10:
             idx = np.arange(n)
             return idx, idx
-        train_idx: List[np.ndarray] = []
-        val_idx: List[np.ndarray] = []
+        train_idx: list[np.ndarray] = []
+        val_idx: list[np.ndarray] = []
         for cls in np.unique(y):
             members = np.flatnonzero(y == cls)
             rng.shuffle(members)
@@ -212,7 +212,7 @@ class _BaseNet:
             return np.arange(n), np.arange(n)
         return train, val
 
-    def _sample_weights(self, y: np.ndarray) -> Optional[np.ndarray]:
+    def _sample_weights(self, y: np.ndarray) -> np.ndarray | None:
         """``balanced`` weights, mirroring scikit-learn's ``n / (n_classes * n_c)`` formula."""
         if self.class_weight != "balanced":
             return None
@@ -241,7 +241,7 @@ class FNNClassifier(_BaseNet):
         batch_size: int = 64,
         patience: int = 50,
         validation_fraction: float = 0.15,
-        class_weight: Optional[str] = "balanced",
+        class_weight: str | None = "balanced",
         random_state: int = 0,
     ):
         super().__init__(patience, validation_fraction, random_state, class_weight)
@@ -259,11 +259,11 @@ class FNNClassifier(_BaseNet):
         self.w_out_ = glorot(rng, sizes[-1], 1)
         self.b_out_ = np.zeros(1)
 
-    def _params(self) -> Tuple[ArrayList, List[bool]]:
+    def _params(self) -> tuple[ArrayList, list[bool]]:
         params, decay = mlp_params(self.layers_)
         return params + [self.w_out_, self.b_out_], decay + [True, False]
 
-    def _forward(self, X: np.ndarray, training: bool, rng: Optional[np.random.Generator]) -> Tuple[np.ndarray, tuple]:
+    def _forward(self, X: np.ndarray, training: bool, rng: np.random.Generator | None) -> tuple[np.ndarray, tuple]:
         H, cache = mlp_forward(self.layers_, X, self.dropout, training, rng)
         logits = (H @ self.w_out_ + self.b_out_).reshape(-1)
         return logits, (H, cache)
@@ -277,14 +277,16 @@ class FNNClassifier(_BaseNet):
         _, grads = mlp_backward(self.layers_, mlp_cache, dH)
         return grads + [dw_out, db_out]
 
-    def loss_and_grads(self, X: np.ndarray, y: np.ndarray, weights: Optional[np.ndarray] = None) -> Tuple[float, ArrayList]:
+    def loss_and_grads(
+        self, X: np.ndarray, y: np.ndarray, weights: np.ndarray | None = None
+    ) -> tuple[float, ArrayList]:
         """Deterministic (dropout-free) loss and gradients - used by the gradient check."""
         logits, cache = self._forward(X, training=False, rng=None)
         loss, dlogits = bce_with_logits(logits, y, weights)
         return loss, self._backward(cache, dlogits)
 
     # -- sklearn surface --------------------------------------------------
-    def fit(self, X, y, coords=None) -> "FNNClassifier":
+    def fit(self, X, y, coords=None) -> FNNClassifier:
         X = np.asarray(X, dtype="float64")
         y = np.asarray(y).astype("float64").reshape(-1)
         rng = np.random.default_rng(self.random_state)
@@ -363,7 +365,7 @@ class GCNClassifier(_BaseNet):
         epochs: int = 400,
         patience: int = 50,
         validation_fraction: float = 0.15,
-        class_weight: Optional[str] = "balanced",
+        class_weight: str | None = "balanced",
         k: int = 5,
         weight: str = "inverse",
         weight_scale_m: float = 500.0,
@@ -400,7 +402,7 @@ class GCNClassifier(_BaseNet):
         self.w_out_ = glorot(rng, post_sizes[-1], 1)
         self.b_out_ = np.zeros(1)
 
-    def _params(self) -> Tuple[ArrayList, List[bool]]:
+    def _params(self) -> tuple[ArrayList, list[bool]]:
         params, decay = mlp_params(self.pre_)
         for layer in self.conv_:
             params.extend([layer.W, layer.b])
@@ -410,7 +412,7 @@ class GCNClassifier(_BaseNet):
         decay.extend(post_decay)
         return params + [self.w_out_, self.b_out_], decay + [True, False]
 
-    def _forward(self, X, A_hat, training, rng) -> Tuple[np.ndarray, tuple]:
+    def _forward(self, X, A_hat, training, rng) -> tuple[np.ndarray, tuple]:
         H, pre_cache = mlp_forward(self.pre_, X, self.dropout, training, rng)
         conv_cache = []
         for layer in self.conv_:
@@ -456,7 +458,7 @@ class GCNClassifier(_BaseNet):
         _, pre_grads = mlp_backward(self.pre_, pre_cache, dH)
         return pre_grads + conv_grads + post_grads + [dw_out, db_out]
 
-    def loss_and_grads(self, X, y, A_hat, weights=None) -> Tuple[float, ArrayList]:
+    def loss_and_grads(self, X, y, A_hat, weights=None) -> tuple[float, ArrayList]:
         """Deterministic loss and gradients over every node - used by the gradient check."""
         logits, cache = self._forward(X, A_hat, training=False, rng=None)
         loss, dlogits = bce_with_logits(logits, y, weights)
@@ -466,7 +468,7 @@ class GCNClassifier(_BaseNet):
     def _adjacency(self, coords: np.ndarray) -> sp.csr_matrix:
         return build_adjacency(coords, k=self.k, weight=self.weight, weight_scale_m=self.weight_scale_m)
 
-    def fit(self, X, y, coords=None) -> "GCNClassifier":
+    def fit(self, X, y, coords=None) -> GCNClassifier:
         X = np.asarray(X, dtype="float64")
         y = np.asarray(y).astype("float64").reshape(-1)
         if coords is None:
@@ -486,8 +488,10 @@ class GCNClassifier(_BaseNet):
 
         # Full-batch training with masked losses: message passing needs the whole graph, so
         # the split is expressed as per-node loss weights rather than as separate batches.
-        train_mask = np.zeros(len(y)); train_mask[train_idx] = 1.0
-        val_mask = np.zeros(len(y)); val_mask[val_idx] = 1.0
+        train_mask = np.zeros(len(y))
+        train_mask[train_idx] = 1.0
+        val_mask = np.zeros(len(y))
+        val_mask[val_idx] = 1.0
         train_w = train_mask if sample_w is None else train_mask * sample_w
 
         best_score, best_state, waited = -np.inf, self._snapshot(), 0

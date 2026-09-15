@@ -84,13 +84,24 @@ def _small_config_dict() -> dict:
         "graph": {"k": 5, "weight": "inverse", "weight_scale_m": 500},
         "models": {
             "enabled": ["random_forest"],
-            "random_forest": {"n_estimators": 60, "max_depth": None, "min_samples_leaf": 2, "n_jobs": 1, "class_weight": "balanced"},
+            "random_forest": {
+                "n_estimators": 60,
+                "max_depth": None,
+                "min_samples_leaf": 2,
+                "n_jobs": 1,
+                "class_weight": "balanced",
+            },
             "logistic_regression": {"max_iter": 500, "class_weight": "balanced"},
             "fnn": {"hidden": [16, 8], "epochs": 40, "patience": 10, "batch_size": 32},
             "gnn": {"hidden_pre": [16], "gcn_hidden": 16, "hidden_post": [8], "epochs": 40, "patience": 10},
             "gnn_weighted": {"hidden_pre": [16], "gcn_hidden": 16, "hidden_post": [8], "epochs": 40, "patience": 10},
         },
-        "evaluation": {"n_splits": 3, "block_size_m": 2000, "strategy_matrix": True, "risk_thresholds": [0.1, 0.2, 0.4, 0.6]},
+        "evaluation": {
+            "n_splits": 3,
+            "block_size_m": 2000,
+            "strategy_matrix": True,
+            "risk_thresholds": [0.1, 0.2, 0.4, 0.6],
+        },
         "predict": {"grid_resolution_m": 2000, "chunk_size": 200},
         "synthetic": {
             "crs": SCENE_CRS,
@@ -145,7 +156,6 @@ def stem_cfg(tmp_path) -> Config:
     # Inputs only. Stripping an output's extension would have `predictions` written as a
     # GeoPackage named `predictions`, which GDAL warns about and no reader would find.
     data["paths"] = {
-        key: str(Path(value).with_suffix("")) if key in INPUT_KEYS else value
-        for key, value in data["paths"].items()
+        key: str(Path(value).with_suffix("")) if key in INPUT_KEYS else value for key, value in data["paths"].items()
     }
     return Config.from_dict(data, root=tmp_path)

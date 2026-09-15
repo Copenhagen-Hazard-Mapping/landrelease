@@ -208,9 +208,7 @@ def test_interior_fallback_returns_distinct_interior_points():
     shapes = {
         "sliver": Polygon([(0, 0), (20000, 0), (20000, 0.01), (0, 0.01)]),
         "square": Polygon([(0, 0), (10, 0), (10, 10), (0, 10)]),
-        "with_hole": Polygon(
-            [(0, 0), (30, 0), (30, 30), (0, 30)], [[(10, 10), (20, 10), (20, 20), (10, 20)]]
-        ),
+        "with_hole": Polygon([(0, 0), (30, 0), (30, 30), (0, 30)], [[(10, 10), (20, 10), (20, 20), (10, 20)]]),
         "concave": Polygon([(0, 0), (10, 0), (10, 4), (4, 4), (4, 10), (0, 10)]),
     }
     for name, shape in shapes.items():
@@ -244,8 +242,6 @@ def test_empty_and_null_hazard_polygons_are_skipped():
     import geopandas as gpd
     from shapely.geometry import Polygon
 
-    layer = gpd.GeoDataFrame(
-        geometry=[Polygon(), Polygon([(0, 0), (10, 0), (10, 10), (0, 10)])], crs="EPSG:32642"
-    )
+    layer = gpd.GeoDataFrame(geometry=[Polygon(), Polygon([(0, 0), (10, 0), (10, 10), (0, 10)])], crs="EPSG:32642")
     out = sampling.sample_positives(layer, 2, np.random.default_rng(0))
     assert len(out) == 2  # only the real polygon contributed

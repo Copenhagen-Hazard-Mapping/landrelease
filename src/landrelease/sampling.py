@@ -31,7 +31,7 @@ All geometry is assumed to already be in the metric CRS resolved from the config
 from __future__ import annotations
 
 import logging
-from typing import List, Optional, Sequence, Tuple
+from collections.abc import Sequence
 
 import geopandas as gpd
 import numpy as np
@@ -73,7 +73,7 @@ def hard_source(buffer_m: float) -> str:
 # --------------------------------------------------------------------------- primitives
 
 
-def _uniform_points_in(geom: BaseGeometry, n: int, rng: np.random.Generator, max_rounds: int = 200) -> List[Point]:
+def _uniform_points_in(geom: BaseGeometry, n: int, rng: np.random.Generator, max_rounds: int = 200) -> list[Point]:
     """Rejection-sample up to ``n`` points uniformly inside ``geom``.
 
     Candidates are tested in vectorised batches against a prepared geometry, which matters
@@ -87,8 +87,8 @@ def _uniform_points_in(geom: BaseGeometry, n: int, rng: np.random.Generator, max
         return []
     minx, miny, maxx, maxy = geom.bounds
     shapely.prepare(geom)  # caches a spatial index on the geometry for the contains tests
-    xs_acc: List[np.ndarray] = []
-    ys_acc: List[np.ndarray] = []
+    xs_acc: list[np.ndarray] = []
+    ys_acc: list[np.ndarray] = []
     found = 0
     # Aim each batch at the shortfall, scaled by the (unknown) acceptance rate; start at 4x.
     batch = max(4 * n, 64)
@@ -110,11 +110,11 @@ def _uniform_points_in(geom: BaseGeometry, n: int, rng: np.random.Generator, max
     return [Point(x, y) for x, y in zip(xs_all, ys_all)]
 
 
-def _chainage_points(line: BaseGeometry, spacing: float) -> Tuple[np.ndarray, np.ndarray]:
+def _chainage_points(line: BaseGeometry, spacing: float) -> tuple[np.ndarray, np.ndarray]:
     """Points every ``spacing`` metres along ``line`` (the QChainage step of the paper)."""
     parts = shapely.get_parts(shapely.line_merge(line)) if not line.is_empty else np.empty(0, dtype=object)
-    xs: List[np.ndarray] = []
-    ys: List[np.ndarray] = []
+    xs: list[np.ndarray] = []
+    ys: list[np.ndarray] = []
     for part in np.atleast_1d(parts):
         length = float(shapely.length(part))
         if length <= 0:
@@ -129,7 +129,7 @@ def _chainage_points(line: BaseGeometry, spacing: float) -> Tuple[np.ndarray, np
     return np.concatenate(xs), np.concatenate(ys)
 
 
-def _keep_valid(xs: np.ndarray, ys: np.ndarray, study: BaseGeometry, forbidden: Optional[BaseGeometry]) -> np.ndarray:
+def _keep_valid(xs: np.ndarray, ys: np.ndarray, study: BaseGeometry, forbidden: BaseGeometry | None) -> np.ndarray:
     """Boolean mask of candidates inside the study area and outside ``forbidden``."""
     if len(xs) == 0:
         return np.zeros(0, dtype=bool)
@@ -144,7 +144,7 @@ def _keep_valid(xs: np.ndarray, ys: np.ndarray, study: BaseGeometry, forbidden: 
 # --------------------------------------------------------------------------- samplers
 
 
-def _interior_fallback(geom: BaseGeometry, n: int) -> List[Point]:
+def _interior_fallback(geom: BaseGeometry, n: int) -> list[Point]:
     """Up to ``n`` *distinct* interior points for a polygon that defeats rejection sampling.
 
     A sliver thin relative to its bounding box can exhaust the rejection sampler. Its
@@ -156,7 +156,7 @@ def _interior_fallback(geom: BaseGeometry, n: int) -> List[Point]:
     if n <= 0:
         return []
     seed = geom.representative_point()
-    out: List[Point] = [seed]
+    out: list[Point] = [seed]
     if n > 1:
         vertices = shapely.get_coordinates(geom)
         for fraction in (0.5, 0.25, 0.75, 0.125, 0.875):
@@ -180,7 +180,7 @@ def hazard_label_states(hazards: gpd.GeoDataFrame) -> pd.Series:
     return hazards[LABEL_STATE_COL].fillna(STATE_UNDECLARED).astype(str)
 
 
-def positive_source_mask(hazards: gpd.GeoDataFrame, states: Optional[Sequence[str]]) -> pd.Series:
+def positive_source_mask(hazards: gpd.GeoDataFrame, states: Sequence[str] | None) -> pd.Series:
     """Which hazard records may supply positive samples.
 
     ``undeclared`` always qualifies: a layer that says nothing about its records cannot be
@@ -198,7 +198,7 @@ def sample_positives(
     hazards: gpd.GeoDataFrame,
     per_polygon: int,
     rng: np.random.Generator,
-    states: Optional[Sequence[str]] = None,
+    states: Sequence[str] | None = None,
 ) -> gpd.GeoDataFrame:
     """Sample ``per_polygon`` points inside every eligible hazard polygon.
 
@@ -215,7 +215,9 @@ def sample_positives(
         dropped = declared[~eligible].value_counts().to_dict()
         log.warning(
             "%d of %d hazard polygon(s) supply no positives; excluded label_state counts: %s",
-            int((~eligible).sum()), len(hazards), dropped,
+            int((~eligible).sum()),
+            len(hazards),
+            dropped,
         )
     if len(hazards) and not bool(eligible.any()):
         raise ValueError(
@@ -224,8 +226,8 @@ def sample_positives(
             "Either widen that setting or check the label_state values on the hazard layer."
         )
 
-    points: List[Point] = []
-    states_out: List[str] = []
+    points: list[Point] = []
+    states_out: list[str] = []
     empty = 0
     short = 0
     for geom, state in zip(hazards.geometry[eligible], declared[eligible]):
@@ -243,13 +245,14 @@ def sample_positives(
         log.warning("%d hazard polygon(s) had no area and were skipped", empty)
     if short:
         log.warning("%d hazard polygon(s) yielded fewer than %d points", short, per_polygon)
-    return _to_gdf(points, label=1, source=POSITIVE, kind=POSITIVE, buffer_m=np.nan,
-                   crs=hazards.crs, label_states=states_out)
+    return _to_gdf(
+        points, label=1, source=POSITIVE, kind=POSITIVE, buffer_m=np.nan, crs=hazards.crs, label_states=states_out
+    )
 
 
 def sample_random_negatives(
     boundary: gpd.GeoDataFrame,
-    exclusion: Optional[BaseGeometry],
+    exclusion: BaseGeometry | None,
     n: int,
     rng: np.random.Generator,
 ) -> gpd.GeoDataFrame:
@@ -266,9 +269,9 @@ def hard_negative_candidates(
     hazard_union: BaseGeometry,
     study: BaseGeometry,
     buffer_m: float,
-    exclusion: Optional[BaseGeometry],
+    exclusion: BaseGeometry | None,
     spacing_m: float = 50.0,
-) -> Tuple[np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray]:
     """Admissible hard-negative locations on the ``buffer_m`` offset line.
 
     Points are placed every ``spacing_m`` metres along the boundary of the buffered hazard
@@ -287,7 +290,7 @@ def sample_hard_negatives_at(
     study: BaseGeometry,
     buffer_m: float,
     inner_m: float,
-    exclusion: Optional[BaseGeometry],
+    exclusion: BaseGeometry | None,
     n: int,
     rng: np.random.Generator,
     mode: str = "ring_line",
@@ -300,7 +303,7 @@ def sample_hard_negatives_at(
     metres from the nearest hazard; ``annulus`` fills the band between ``inner_m`` and
     ``buffer_m`` instead.
     """
-    points: List[Point] = []
+    points: list[Point] = []
     if n > 0:
         if mode == "ring_line":
             xs, ys = hard_negative_candidates(hazard_union, study, buffer_m, exclusion, spacing_m)
@@ -313,7 +316,7 @@ def sample_hard_negatives_at(
     return _to_gdf(points, label=0, source=hard_source(buffer_m), kind=HARD, buffer_m=buffer_m, crs=crs)
 
 
-def _draw_without_replacement(xs: np.ndarray, ys: np.ndarray, n: int, rng: np.random.Generator) -> List[Point]:
+def _draw_without_replacement(xs: np.ndarray, ys: np.ndarray, n: int, rng: np.random.Generator) -> list[Point]:
     """Pick ``min(n, len(xs))`` distinct candidates - a repeat would duplicate a feature row."""
     if len(xs) == 0 or n <= 0:
         return []
@@ -321,7 +324,7 @@ def _draw_without_replacement(xs: np.ndarray, ys: np.ndarray, n: int, rng: np.ra
     return [Point(x, y) for x, y in zip(xs[idx], ys[idx])]
 
 
-def allocate_by_capacity(total: int, capacities: Sequence[int]) -> List[int]:
+def allocate_by_capacity(total: int, capacities: Sequence[int]) -> list[int]:
     """Split ``total`` as evenly as possible across buckets, never exceeding their capacity.
 
     Whatever a saturated bucket cannot take is re-split over the buckets that still have room,
@@ -350,7 +353,7 @@ def sample_hard_negatives(
     hazards: gpd.GeoDataFrame,
     boundary: gpd.GeoDataFrame,
     buffers_m: Sequence[float],
-    exclusion: Optional[BaseGeometry],
+    exclusion: BaseGeometry | None,
     n: int,
     rng: np.random.Generator,
     mode: str = "ring_line",
@@ -372,7 +375,7 @@ def sample_hard_negatives(
         return _to_gdf([], 0, HARD, HARD, np.nan, crs=hazards.crs)
 
     inner_edges = [0.0] + radii[:-1]
-    frames: List[gpd.GeoDataFrame] = []
+    frames: list[gpd.GeoDataFrame] = []
 
     if mode == "ring_line":
         pools = [hard_negative_candidates(hazard_union, study, r, exclusion, spacing_m) for r in radii]
@@ -384,8 +387,16 @@ def sample_hard_negatives(
         for radius, inner, quota in zip(radii, inner_edges, _split_counts(n, len(radii))):
             frames.append(
                 sample_hard_negatives_at(
-                    hazard_union, study, radius, inner, exclusion, quota, rng,
-                    mode=mode, spacing_m=spacing_m, crs=hazards.crs,
+                    hazard_union,
+                    study,
+                    radius,
+                    inner,
+                    exclusion,
+                    quota,
+                    rng,
+                    mode=mode,
+                    spacing_m=spacing_m,
+                    crs=hazards.crs,
                 )
             )
 
@@ -393,7 +404,9 @@ def sample_hard_negatives(
     if obtained < n:
         log.warning(
             "hard sampling produced %d/%d points across buffers %s; the dataset is not perfectly balanced",
-            obtained, n, radii,
+            obtained,
+            n,
+            radii,
         )
     non_empty = [f for f in frames if len(f)]
     if not non_empty:
@@ -402,7 +415,7 @@ def sample_hard_negatives(
     return gpd.GeoDataFrame(out, geometry="geometry", crs=hazards.crs).iloc[:n].reset_index(drop=True)
 
 
-def _split_counts(total: int, parts: int) -> List[int]:
+def _split_counts(total: int, parts: int) -> list[int]:
     """Split ``total`` items into ``parts`` counts as evenly as possible."""
     if parts <= 0:
         return []
@@ -422,7 +435,7 @@ def _to_gdf(
     kind: str,
     buffer_m: float,
     crs,
-    label_states: Optional[Sequence[str]] = None,
+    label_states: Sequence[str] | None = None,
 ) -> gpd.GeoDataFrame:
     n = len(points)
     states = list(label_states) if label_states is not None else [STATE_UNDECLARED] * n

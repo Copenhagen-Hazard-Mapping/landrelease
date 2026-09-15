@@ -25,10 +25,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 
-HEADER = (
-    "# Copyright 2026 Copenhagen Hazard Mapping and GeoLambda GmbH\n"
-    "# SPDX-License-Identifier: Apache-2.0\n"
-)
+HEADER = "# Copyright 2026 Copenhagen Hazard Mapping and GeoLambda GmbH\n# SPDX-License-Identifier: Apache-2.0\n"
 
 MARKER = "SPDX-License-Identifier"
 
@@ -84,9 +81,7 @@ def collect(paths: list[str]) -> list[Path]:
         candidates = [f for root in DEFAULT_ROOTS for f in (REPO / root).rglob("*.py")]
     # Resolved, because pre-commit hands the hook paths relative to the repository root and
     # every later step - the exclusion check and the reporting - is expressed against REPO.
-    return sorted(
-        {f.resolve() for f in candidates if f.suffix == ".py" and f.is_file() and is_ours(f)}
-    )
+    return sorted({f.resolve() for f in candidates if f.suffix == ".py" and f.is_file() and is_ours(f)})
 
 
 def main() -> int:
@@ -108,8 +103,7 @@ def main() -> int:
 
     if missing:
         print(
-            "missing the SPDX licence header - run "
-            "`python scripts/check_spdx_headers.py --fix`:",
+            "missing the SPDX licence header - run `python scripts/check_spdx_headers.py --fix`:",
             file=sys.stderr,
         )
         for path in missing:

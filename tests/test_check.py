@@ -393,9 +393,7 @@ def _squares(centres, half=5.0):
     import geopandas as gpd
     from shapely.geometry import box
 
-    return gpd.GeoSeries(
-        [box(x - half, y - half, x + half, y + half) for x, y in centres], crs="EPSG:32642"
-    )
+    return gpd.GeoSeries([box(x - half, y - half, x + half, y + half) for x, y in centres], crs="EPSG:32642")
 
 
 def test_the_median_spacing_of_a_lattice_is_its_pitch():
@@ -505,12 +503,12 @@ def test_a_clean_layer_reports_no_duplicates(scene):
 @pytest.mark.parametrize(
     ("p90_m", "expected"),
     [
-        (16_493.0, 16_500.0),   # rounds up to the next 500
+        (16_493.0, 16_500.0),  # rounds up to the next 500
         (1_840.0, 2_000.0),
-        (2_000.0, 2_000.0),     # already on a step, stays put
+        (2_000.0, 2_000.0),  # already on a step, stays put
         (501.0, 1_000.0),
         (500.0, 500.0),
-        (100.0, 500.0),         # the floor
+        (100.0, 500.0),  # the floor
         (0.0, 500.0),
     ],
 )
@@ -567,9 +565,7 @@ def test_the_recommendation_never_gates(scene):
     """A config far from the recommendation is advised, not blocked (D1)."""
     import dataclasses
 
-    far = dataclasses.replace(
-        scene, evaluation=dataclasses.replace(scene.evaluation, block_size_m=10.0)
-    )
+    far = dataclasses.replace(scene, evaluation=dataclasses.replace(scene.evaluation, block_size_m=10.0))
     report = check_config(far)
     assert report.ok
     assert not report.of(ERROR)
@@ -593,9 +589,7 @@ def test_a_config_already_on_the_recommendation_is_offered_no_fix(scene):
     before = next(f for f in check_config(scene).findings if "recommended" in f.message)
     assert before.fix is not None, "the fixture should start away from the recommendation"
 
-    aligned = dataclasses.replace(
-        scene, evaluation=dataclasses.replace(scene.evaluation, block_size_m=recommended)
-    )
+    aligned = dataclasses.replace(scene, evaluation=dataclasses.replace(scene.evaluation, block_size_m=recommended))
     after = next(f for f in check_config(aligned).findings if "recommended" in f.message)
     assert after.fix is None
 
@@ -655,9 +649,7 @@ def test_a_null_and_an_empty_string_are_counted_and_named_separately(scene):
     A null reads as `undeclared` and is admitted; an empty string matches no state in the
     policy and is excluded. The finding has to say which is which.
     """
-    report = _with_label_states(
-        scene, ["positive", "positive", "unknown", "zero", "zero", "", None, "positive"]
-    )
+    report = _with_label_states(scene, ["positive", "positive", "unknown", "zero", "zero", "", None, "positive"])
     empties = [f for f in report.findings if "null" in f.message and "empty string" in f.message]
     assert len(empties) == 1
     message = empties[0].message

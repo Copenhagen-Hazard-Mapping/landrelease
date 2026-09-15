@@ -36,9 +36,15 @@ def _square(x, y, size=0.001):
 def _completions(rows, crs="EPSG:4326"):
     """A frame shaped like the parser's GeoJSON output."""
     defaults = {
-        "hazardId": None, "date": None, "district": None, "areaComputed": 500.0,
-        "itemsFoundTotal": 0, "findings": None, "validationStatus": "pass",
-        "geomSource": "pdf", "sourceStem": "stem",
+        "hazardId": None,
+        "date": None,
+        "district": None,
+        "areaComputed": 500.0,
+        "itemsFoundTotal": 0,
+        "findings": None,
+        "validationStatus": "pass",
+        "geomSource": "pdf",
+        "sourceStem": "stem",
     }
     records, geoms = [], []
     for row in rows:
@@ -55,8 +61,8 @@ def _completions(rows, crs="EPSG:4326"):
 def test_label_state_never_calls_an_unparsed_zero_a_negative():
     """The parser writes 0 when nothing was parsed; that is not evidence of a clear area."""
     assert label_state(3, [{"type": "IED"}]) == "positive"
-    assert label_state(0, [{"type": "IED"}]) == "zero"       # parsed, and empty
-    assert label_state(0, None) == "unknown"                  # nothing parsed
+    assert label_state(0, [{"type": "IED"}]) == "zero"  # parsed, and empty
+    assert label_state(0, None) == "unknown"  # nothing parsed
     assert label_state(None, None) == "unknown"
 
 
@@ -111,9 +117,7 @@ def test_explicit_override_lets_synthetic_through_for_a_deliberate_test(tmp_path
     fabricated = _completions([{"geometry": _square(43.2, 34.7), "hazardId": "SYN-HA-1"}])
     path = tmp_path / "syn.geojson"
     fabricated.to_file(path, driver="GeoJSON")
-    haz, _ = import_completions(
-        path, tmp_path / "h.gpkg", provenance="synthetic", allow_synthetic=True
-    )
+    haz, _ = import_completions(path, tmp_path / "h.gpkg", provenance="synthetic", allow_synthetic=True)
     assert len(haz) == 1
     assert (haz[prov.PROVENANCE_FIELD] == "synthetic").all()
 
@@ -122,11 +126,13 @@ def test_explicit_override_lets_synthetic_through_for_a_deliberate_test(tmp_path
 
 
 def test_every_dropped_record_is_counted():
-    frame = _completions([
-        {"geometry": _square(43.2, 34.7), "validationStatus": "pass"},
-        {"geometry": _square(43.3, 34.7), "validationStatus": "fail"},   # dropped: status
-        {"geometry": None, "validationStatus": "pass"},                   # dropped: no geometry
-    ])
+    frame = _completions(
+        [
+            {"geometry": _square(43.2, 34.7), "validationStatus": "pass"},
+            {"geometry": _square(43.3, 34.7), "validationStatus": "fail"},  # dropped: status
+            {"geometry": None, "validationStatus": "pass"},  # dropped: no geometry
+        ]
+    )
     haz, report = build_hazards(frame)
     assert len(haz) == 1
     stages = {s["stage"]: s for s in report.stages}
@@ -149,12 +155,14 @@ def test_invalid_geometry_is_repaired_and_the_repair_is_reported():
 
 def test_duplicate_reports_of_one_area_collapse_to_one_polygon():
     """Three documents describing one cleared field must not become three hazards."""
-    frame = _completions([
-        {"geometry": _square(43.2, 34.7), "sourceStem": "completion"},
-        {"geometry": _square(43.2, 34.7), "sourceStem": "coordinates"},
-        {"geometry": _square(43.2, 34.7), "sourceStem": "narrative"},
-        {"geometry": _square(43.9, 34.9), "sourceStem": "other_area"},
-    ])
+    frame = _completions(
+        [
+            {"geometry": _square(43.2, 34.7), "sourceStem": "completion"},
+            {"geometry": _square(43.2, 34.7), "sourceStem": "coordinates"},
+            {"geometry": _square(43.2, 34.7), "sourceStem": "narrative"},
+            {"geometry": _square(43.9, 34.9), "sourceStem": "other_area"},
+        ]
+    )
     haz, report = build_hazards(frame)
     assert len(haz) == 2
     assert report.dropped["duplicate_reports_of_same_area"] == 2
@@ -165,11 +173,12 @@ def test_duplicate_reports_of_one_area_collapse_to_one_polygon():
 
 def test_dedup_keeps_the_positive_record_over_an_unknown_one():
     """Deduplication must never discard the only evidence at a location."""
-    frame = _completions([
-        {"geometry": _square(43.2, 34.7), "itemsFoundTotal": 0, "findings": None},
-        {"geometry": _square(43.2, 34.7), "itemsFoundTotal": 4,
-         "findings": [{"type": "IED", "quantity": 4}]},
-    ])
+    frame = _completions(
+        [
+            {"geometry": _square(43.2, 34.7), "itemsFoundTotal": 0, "findings": None},
+            {"geometry": _square(43.2, 34.7), "itemsFoundTotal": 4, "findings": [{"type": "IED", "quantity": 4}]},
+        ]
+    )
     haz, _ = build_hazards(frame)
     assert len(haz) == 1
     assert haz.iloc[0]["label_state"] == "positive"

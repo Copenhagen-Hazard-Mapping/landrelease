@@ -154,7 +154,14 @@ def test_gcn_beats_a_graph_blind_model_when_the_signal_is_spatial():
 
     fnn = FNNClassifier(hidden=(32, 16), dropout=0.0, lr=5e-3, epochs=200, patience=30, random_state=0).fit(X, y)
     gcn = GCNClassifier(
-        hidden_pre=(32,), gcn_hidden=32, hidden_post=(16,), dropout=0.0, lr=5e-3, epochs=200, patience=30, random_state=0
+        hidden_pre=(32,),
+        gcn_hidden=32,
+        hidden_post=(16,),
+        dropout=0.0,
+        lr=5e-3,
+        epochs=200,
+        patience=30,
+        random_state=0,
     ).fit(X, y, coords=coords)
 
     fnn_auc = roc_auc_score(y, fnn.predict_proba(X)[:, 1])
@@ -204,8 +211,13 @@ def test_gcn_forward_matches_an_explicit_hand_computation():
 
     for residual in (True, False):
         model = GCNClassifier(
-            hidden_pre=(5,), gcn_hidden=4, gcn_layers=2, hidden_post=(3,),
-            dropout=0.0, residual=residual, class_weight=None,
+            hidden_pre=(5,),
+            gcn_hidden=4,
+            gcn_layers=2,
+            hidden_post=(3,),
+            dropout=0.0,
+            residual=residual,
+            class_weight=None,
         )
         model._init(np.random.default_rng(1), X.shape[1])
         logits, _ = model._forward(X, A, training=False, rng=None)

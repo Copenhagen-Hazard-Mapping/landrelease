@@ -48,16 +48,14 @@ def parse_mgrs(text: str) -> tuple[int, str, int, int]:
     if not m:
         raise MgrsError(f"not an MGRS string: {text!r}")
 
-    zone, band, col_l, row_l, digits = (
-        int(m.group(1)), m.group(2), m.group(3), m.group(4), m.group(5)
-    )
+    zone, band, col_l, row_l, digits = (int(m.group(1)), m.group(2), m.group(3), m.group(4), m.group(5))
     if not 1 <= zone <= 60:
         raise MgrsError(f"UTM zone out of range: {zone}")
     if len(digits) % 2 or not digits:
         raise MgrsError(f"odd number of location digits in {text!r}")
 
     half = len(digits) // 2
-    prec = 10 ** (5 - half)                       # 5 digits = 1 m, 4 = 10 m, ...
+    prec = 10 ** (5 - half)  # 5 digits = 1 m, 4 = 10 m, ...
     e_frac, n_frac = int(digits[:half]) * prec, int(digits[half:]) * prec
 
     cols = _COL_SETS[(zone - 1) % 3 + 1]
@@ -87,8 +85,7 @@ def parse_mgrs(text: str) -> tuple[int, str, int, int]:
     raise MgrsError(f"no northing cycle matches band {band} for {text!r}")
 
 
-def utm_to_wgs84(zone: int, easting: float, northing: float,
-                 northern: bool = True) -> tuple[float, float]:
+def utm_to_wgs84(zone: int, easting: float, northing: float, northern: bool = True) -> tuple[float, float]:
     """Inverse transverse Mercator (Snyder), WGS-84 ellipsoid. -> (lat, lon)."""
     a, f = 6378137.0, 1 / 298.257223563
     e2 = f * (2 - f)
@@ -101,11 +98,13 @@ def utm_to_wgs84(zone: int, easting: float, northing: float,
     M = y / k0
     mu = M / (a * (1 - e2 / 4 - 3 * e2**2 / 64 - 5 * e2**3 / 256))
     e1 = (1 - math.sqrt(1 - e2)) / (1 + math.sqrt(1 - e2))
-    phi1 = (mu
-            + (3 * e1 / 2 - 27 * e1**3 / 32) * math.sin(2 * mu)
-            + (21 * e1**2 / 16 - 55 * e1**4 / 32) * math.sin(4 * mu)
-            + (151 * e1**3 / 96) * math.sin(6 * mu)
-            + (1097 * e1**4 / 512) * math.sin(8 * mu))
+    phi1 = (
+        mu
+        + (3 * e1 / 2 - 27 * e1**3 / 32) * math.sin(2 * mu)
+        + (21 * e1**2 / 16 - 55 * e1**4 / 32) * math.sin(4 * mu)
+        + (151 * e1**3 / 96) * math.sin(6 * mu)
+        + (1097 * e1**4 / 512) * math.sin(8 * mu)
+    )
 
     C1 = ep2 * math.cos(phi1) ** 2
     T1 = math.tan(phi1) ** 2
@@ -118,10 +117,9 @@ def utm_to_wgs84(zone: int, easting: float, northing: float,
         - (5 + 3 * T1 + 10 * C1 - 4 * C1**2 - 9 * ep2) * D**4 / 24
         + (61 + 90 * T1 + 298 * C1 + 45 * T1**2 - 252 * ep2 - 3 * C1**2) * D**6 / 720
     )
-    lon = (D
-           - (1 + 2 * T1 + C1) * D**3 / 6
-           + (5 - 2 * C1 + 28 * T1 - 3 * C1**2 + 8 * ep2 + 24 * T1**2) * D**5 / 120
-           ) / math.cos(phi1)
+    lon = (
+        D - (1 + 2 * T1 + C1) * D**3 / 6 + (5 - 2 * C1 + 28 * T1 - 3 * C1**2 + 8 * ep2 + 24 * T1**2) * D**5 / 120
+    ) / math.cos(phi1)
 
     return math.degrees(lat), (zone * 6 - 183) + math.degrees(lon)
 
@@ -150,6 +148,7 @@ def cross_check_mgrs(text: str) -> float | None:
 
 
 # ── geometry ───────────────────────────────────────────────────────────────
+
 
 def shoelace_area(utm_points: list[tuple[float, float]]) -> float:
     """Exact planar area in m² from UTM coordinates. Ring need not be closed."""
@@ -185,7 +184,7 @@ def area_tolerance(computed_area: float, utm_points: list) -> float:
 
 
 # PLACE bounding box, generous by ~0.5° on each side.
-PLACE_BBOX = (38.5, 28.5, 49.0, 37.5)   # lon_min, lat_min, lon_max, lat_max
+PLACE_BBOX = (38.5, 28.5, 49.0, 37.5)  # lon_min, lat_min, lon_max, lat_max
 
 
 def in_PLACE(lon: float, lat: float) -> bool:
@@ -195,8 +194,7 @@ def in_PLACE(lon: float, lat: float) -> bool:
 
 # ── Arabic bidi ────────────────────────────────────────────────────────────
 
-_MIRROR = {"(": ")", ")": "(", "[": "]", "]": "[", "{": "}", "}": "{",
-           "<": ">", ">": "<"}
+_MIRROR = {"(": ")", ")": "(", "[": "]", "]": "[", "{": "}", "}": "{", "<": ">", ">": "<"}
 _ARABIC = re.compile(r"[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]")
 
 
@@ -243,8 +241,13 @@ def normalize_arabic(text: str | None) -> str | None:
     if text is None:
         return None
     t = text
-    for src, dst in (("\u0623", "\u0627"), ("\u0625", "\u0627"), ("\u0622", "\u0627"),
-                     ("\u0649", "\u064a"), ("\u0629", "\u0647")):
+    for src, dst in (
+        ("\u0623", "\u0627"),
+        ("\u0625", "\u0627"),
+        ("\u0622", "\u0627"),
+        ("\u0649", "\u064a"),
+        ("\u0629", "\u0647"),
+    ):
         t = t.replace(src, dst)
-    t = re.sub(r"[\u064B-\u0652\u0640]", "", t)          # harakat + tatweel
+    t = re.sub(r"[\u064B-\u0652\u0640]", "", t)  # harakat + tatweel
     return re.sub(r"[\s\xa0]+", " ", t).strip() or None

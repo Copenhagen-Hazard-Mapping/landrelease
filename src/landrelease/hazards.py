@@ -23,9 +23,10 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any
 
 import geopandas as gpd
 import numpy as np
@@ -70,9 +71,9 @@ class ImportReport:
 
     source: str = ""
     provenance: str = ""
-    stages: List[Dict[str, Any]] = field(default_factory=list)
-    dropped: Dict[str, int] = field(default_factory=dict)
-    label_states: Dict[str, int] = field(default_factory=dict)
+    stages: list[dict[str, Any]] = field(default_factory=list)
+    dropped: dict[str, int] = field(default_factory=dict)
+    label_states: dict[str, int] = field(default_factory=dict)
     invalid_geometries_repaired: int = 0
     unrepairable_geometries: int = 0
     crs_in: str = ""
@@ -103,7 +104,7 @@ def label_state(items_found: Any, findings: Any) -> str:
     return "zero" if has_findings else "unknown"
 
 
-def scale_class(area_m2: Any) -> Optional[str]:
+def scale_class(area_m2: Any) -> str | None:
     """``building`` below 1000 m^2, ``area`` at or above it, ``None`` when unknown."""
     value = pd.to_numeric(pd.Series([area_m2]), errors="coerce").iloc[0]
     if pd.isna(value):
@@ -172,7 +173,9 @@ def build_hazards(
     report.unrepairable_geometries = still_bad
     if still_bad:
         frame = frame[frame.geometry.is_valid]
-    report.stage("geometry_valid", len(frame), f"repaired {report.invalid_geometries_repaired}, unrepairable {still_bad}")
+    report.stage(
+        "geometry_valid", len(frame), f"repaired {report.invalid_geometries_repaired}, unrepairable {still_bad}"
+    )
 
     # 4. positive area — a zero-area polygon cannot host a sample point.
     # Measured in a projected CRS: `.area` on lon/lat returns square degrees, which is
@@ -263,7 +266,7 @@ def _dedup(out: gpd.GeoDataFrame, report: ImportReport) -> gpd.GeoDataFrame:
     return kept.sort_index()
 
 
-def write_hazards(hazards: gpd.GeoDataFrame, path: str | Path, report: Optional[ImportReport] = None) -> Path:
+def write_hazards(hazards: gpd.GeoDataFrame, path: str | Path, report: ImportReport | None = None) -> Path:
     """Write the layer, and the import report beside it."""
     path = Path(path)
     io.write_vec(hazards, path)

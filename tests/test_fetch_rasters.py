@@ -477,8 +477,15 @@ def _write_tile(path, tile, *, crs="EPSG:4326", bands=1, bounds=None, value=1.0)
     minx, miny, maxx, maxy = bounds if bounds is not None else _tile_square(tile)
     array = np.full((8, 8), value, dtype="float32")
     with rasterio.open(
-        path, "w", driver="GTiff", height=8, width=8, count=bands, dtype="float32",
-        crs=crs, transform=from_bounds(minx, miny, maxx, maxy, 8, 8),
+        path,
+        "w",
+        driver="GTiff",
+        height=8,
+        width=8,
+        count=bands,
+        dtype="float32",
+        crs=crs,
+        transform=from_bounds(minx, miny, maxx, maxy, 8, 8),
     ) as dst:
         for band in range(1, bands + 1):
             dst.write(array, band)
@@ -621,8 +628,16 @@ def _write_population(path, bounds=(44.0, 34.0, 47.0, 37.0), nodata=-99999.0, cr
     minx, miny, maxx, maxy = bounds
     array = np.full((16, 16), 2.0, dtype="float32")
     with rasterio.open(
-        path, "w", driver="GTiff", height=16, width=16, count=bands, dtype="float32",
-        crs=crs, transform=from_bounds(minx, miny, maxx, maxy, 16, 16), nodata=nodata,
+        path,
+        "w",
+        driver="GTiff",
+        height=16,
+        width=16,
+        count=bands,
+        dtype="float32",
+        crs=crs,
+        transform=from_bounds(minx, miny, maxx, maxy, 16, 16),
+        nodata=nodata,
     ) as dst:
         for band in range(1, bands + 1):
             dst.write(array, band)
@@ -788,9 +803,7 @@ def test_clipping_cuts_to_the_boundary(fr, tmp_path):
 def test_the_output_filename_comes_from_the_config_stem(fr, cfg):
     import dataclasses
 
-    renamed = dataclasses.replace(
-        cfg, paths=dataclasses.replace(cfg.paths, elevation=Path("data/raw/srtm"))
-    )
+    renamed = dataclasses.replace(cfg, paths=dataclasses.replace(cfg.paths, elevation=Path("data/raw/srtm")))
     assert fr.output_path(renamed, "elevation").name == "srtm.tif"
 
 
@@ -876,9 +889,7 @@ def test_the_cli_refuses_an_unknown_variant(fr):
 
 
 def test_the_cli_accepts_the_documented_invocation(fr):
-    args = fr._parse_args(
-        ["--config", "run.yaml", "--country", "PLACE", "--variant", "constrained", "--year", "2020"]
-    )
+    args = fr._parse_args(["--config", "run.yaml", "--country", "PLACE", "--variant", "constrained", "--year", "2020"])
     assert args.variant == "constrained"
     assert args.year == 2020
     assert args.release == fr.WORLDPOP_RELEASE
@@ -930,6 +941,7 @@ def test_the_envelope_carries_the_boundary_digest_and_the_margin(fr, scene):
 
 def test_a_failed_run_still_writes_its_evidence(fr, scene, tmp_path, monkeypatch):
     """Evidence that vanishes on the abort is evidence the operator cannot send on."""
+
     def exploding(*args, **kwargs):
         raise RuntimeError("could not fetch tileList.txt: refused")
 
@@ -938,11 +950,16 @@ def test_a_failed_run_still_writes_its_evidence(fr, scene, tmp_path, monkeypatch
 
     code = fr.main(
         [
-            "--config", str(_config_path(scene)),
-            "--country", "PLACE",
-            "--variant", "constrained",
-            "--year", "2020",
-            "--out-dir", str(tmp_path),
+            "--config",
+            str(_config_path(scene)),
+            "--country",
+            "PLACE",
+            "--variant",
+            "constrained",
+            "--year",
+            "2020",
+            "--out-dir",
+            str(tmp_path),
         ]
     )
 
@@ -965,10 +982,14 @@ def test_a_dry_run_whose_tile_list_fails_exits_1_with_the_error_logged(fr, scene
 
     code = fr.main(
         [
-            "--config", str(_config_path(scene)),
-            "--country", "PLACE",
-            "--variant", "constrained",
-            "--year", "2020",
+            "--config",
+            str(_config_path(scene)),
+            "--country",
+            "PLACE",
+            "--variant",
+            "constrained",
+            "--year",
+            "2020",
             "--dry-run",
         ]
     )
@@ -1017,18 +1038,31 @@ def test_the_shipped_schema_defines_every_field_the_script_writes(fr, scene, tmp
     document = fr._envelope(fr.buffered_extent(scene), scene.path("boundary"))
     document["rasters"]["elevation"] = {
         **fr._written_fields(scene.path("boundary")),
-        "source": "Copernicus DEM", "product": "GLO-30", "unit": "m",
-        "nodata": fr.ELEVATION_NODATA, "version": "x", "urls": [], "tiles": [],
+        "source": "Copernicus DEM",
+        "product": "GLO-30",
+        "unit": "m",
+        "nodata": fr.ELEVATION_NODATA,
+        "version": "x",
+        "urls": [],
+        "tiles": [],
         "fallback": {"preferred": "GLO-30", "missing": []},
-        "downloaded_utc": "x", "notes": [fr.DSM_NOTE],
+        "downloaded_utc": "x",
+        "notes": [fr.DSM_NOTE],
     }
     document["rasters"]["population"] = {
         **fr._written_fields(scene.path("boundary")),
-        "source": "WorldPop", "product": "x", "unit": "persons/km2",
-        "nodata": fr.POPULATION_NODATA, "version": "x", "urls": [], "tiles": None,
-        "fallback": None, "downloaded_utc": "x",
+        "source": "WorldPop",
+        "product": "x",
+        "unit": "persons/km2",
+        "nodata": fr.POPULATION_NODATA,
+        "version": "x",
+        "urls": [],
+        "tiles": None,
+        "fallback": None,
+        "downloaded_utc": "x",
         "conservation": {
-            "checked": "window", "bound": fr.CONSERVATION_BOUND,
+            "checked": "window",
+            "bound": fr.CONSERVATION_BOUND,
             "window": {"source_total": 1.0, "reprojected_total": 1.0, "relative_error": 0.0, "region": "x"},
             "boundary": {"source_total": 1.0, "reprojected_total": 1.0, "relative_error": 0.0, "region": "x"},
         },
@@ -1114,6 +1148,7 @@ def test_an_empty_listing_is_refused_rather_than_guessed(fr):
 
 def test_release_validation_needs_no_network(fr, monkeypatch):
     """Patched `urlopen` proves the check runs entirely through the stubbed seam."""
+
     def must_not_be_called(*args, **kwargs):  # pragma: no cover - asserts it is not reached
         raise AssertionError("release validation opened a socket")
 
@@ -1132,9 +1167,7 @@ def test_the_boundary_override_replaces_the_configured_layer(fr, scene, tmp_path
     configured = fr.buffered_extent(scene)
     whole = io.read_vec(scene.path("boundary"))
     minx, miny, maxx, maxy = whole.total_bounds
-    quarter = gpd.GeoDataFrame(
-        geometry=[box(minx, miny, (minx + maxx) / 2, (miny + maxy) / 2)], crs=whole.crs
-    )
+    quarter = gpd.GeoDataFrame(geometry=[box(minx, miny, (minx + maxx) / 2, (miny + maxy) / 2)], crs=whole.crs)
     other = tmp_path / "province.geojson"
     io.write_vec(quarter, other)
 
@@ -1151,7 +1184,17 @@ def test_a_missing_boundary_override_is_refused_by_name(fr, scene, tmp_path):
 
 def test_the_cli_accepts_a_boundary_override(fr):
     args = fr._parse_args(
-        ["--config", "run.yaml", "--country", "PLACE", "--variant", "constrained",
-         "--year", "2020", "--boundary", "/elsewhere/adm1.geojson"]
+        [
+            "--config",
+            "run.yaml",
+            "--country",
+            "PLACE",
+            "--variant",
+            "constrained",
+            "--year",
+            "2020",
+            "--boundary",
+            "/elsewhere/adm1.geojson",
+        ]
     )
     assert args.boundary == Path("/elsewhere/adm1.geojson")

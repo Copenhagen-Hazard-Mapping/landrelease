@@ -67,7 +67,10 @@ FIXTURE_SHAPES = {
     "DATASET.geojson": ("polygon", ["Land_ID", "AllTOLetterNo", "AllTO"]),
     "DATASET.geojson": ("polygon", ["PolygonNam", "Pidrelatio", "PIMSMA_ID", "Ptask_id"]),
     "DATASET.geojson": ("point", ["dreportid", "dPolygonNa", "dLandID", "dtask_id"]),
-    "DATASET.geojson": ("polygon", ["PolygonNam", "Polyidrela", "PolyDMALan", "PolyLandID", "Polytask_i"]),
+    "DATASET.geojson": (
+        "polygon",
+        ["PolygonNam", "Polyidrela", "PolyDMALan", "PolyLandID", "Polytask_i"],
+    ),
     "DATASET.geojson": ("point", []),
     "DATASET": ("point", []),
     "DATASET.geojson": ("polygon", []),
@@ -183,7 +186,8 @@ def test_merge_main_refuses_a_directory_of_fabricated_data(staged_clean, tmp_pat
     module = _load("preprocessing/Data-organisation/merge_DATASET.py", "merge_cp")
     out = tmp_path / "DATASET.geojson"
     monkeypatch.setattr(
-        sys, "argv",
+        sys,
+        "argv",
         ["merge_DATASET.py", "--input-dir", str(staged_clean), "--out", str(out)],
     )
     with pytest.raises(SyntheticDataError):
@@ -196,7 +200,7 @@ def test_merge_has_exactly_one_read_and_it_is_the_guarded_one():
     source = (INHERITED / "preprocessing/Data-organisation/merge_DATASET.py").read_text()
     assert "--allow-synthetic" in source
     assert source.count("gpd.read_file(") == 1, "a second, unguarded read crept back in"
-    guarded_body = source[source.index("def read_guarded("):source.index("# \u2500\u2500 FSD iedType")]
+    guarded_body = source[source.index("def read_guarded(") : source.index("# \u2500\u2500 FSD iedType")]
     assert "gpd.read_file(" in guarded_body, "the only read is not the guarded one"
 
 
@@ -261,6 +265,10 @@ def test_no_script_carries_its_own_copy_of_the_guard(relative):
     """One implementation. A second copy is the one that drifts and has no tests."""
     source = (INHERITED / relative).read_text()
     assert "from landrelease.provenance import" in source, f"{relative} does not import the guard"
-    for duplicated in ("SYNTHETIC_ID_PATTERN = re.compile", "SYNTHETIC_PATH_PATTERN = re.compile",
-                       "FORBIDDEN_CONFIG_KEYS = (", "class SyntheticDataError"):
+    for duplicated in (
+        "SYNTHETIC_ID_PATTERN = re.compile",
+        "SYNTHETIC_PATH_PATTERN = re.compile",
+        "FORBIDDEN_CONFIG_KEYS = (",
+        "class SyntheticDataError",
+    ):
         assert duplicated not in source, f"{relative} still defines {duplicated!r} locally"

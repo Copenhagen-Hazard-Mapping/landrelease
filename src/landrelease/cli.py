@@ -22,7 +22,6 @@ import json
 import logging
 import sys
 from pathlib import Path
-from typing import List, Optional
 
 from landrelease import __version__
 from landrelease import evaluation as E
@@ -56,13 +55,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--holdout",
         action="store_true",
         help="also score the declared study areas. Every run of this spends part of what makes "
-             "them held out, so it is opt-in and each use is appended to paths.holdout_log.",
+        "them held out, so it is opt-in and each use is appended to paths.holdout_log.",
     )
 
     p_check = sub.add_parser("check", help="validate the configured input layers without running a stage")
     add_common(p_check)
-    p_check.add_argument("--json", dest="json_out", default=None, metavar="PATH",
-                         help="also write the findings as JSON")
+    p_check.add_argument(
+        "--json", dest="json_out", default=None, metavar="PATH", help="also write the findings as JSON"
+    )
 
     p_train = sub.add_parser("train", help="train models with spatial cross-validation")
     add_common(p_train)
@@ -80,7 +80,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _run_check(cfg, json_out: Optional[str]) -> int:
+def _run_check(cfg, json_out: str | None) -> int:
     """Print the pre-flight report; non-zero exit when something would stop a run.
 
     Written to stdout rather than the log so it can be piped, and returned as an exit code so
@@ -137,9 +137,7 @@ def _print_metrics(metrics: dict, cfg) -> None:
         )
         # Only where it says something: a metric averaged over every fold needs no footnote,
         # one averaged over three of five does.
-        partial = {
-            key: n for key, n in (cv.get("n_folds") or {}).items() if n < len(cv.get("folds") or [])
-        }
+        partial = {key: n for key, n in (cv.get("n_folds") or {}).items() if n < len(cv.get("folds") or [])}
         if partial:
             log.info(
                 "[%s] averaged over fewer folds than were scored (%d): %s",
@@ -149,7 +147,7 @@ def _print_metrics(metrics: dict, cfg) -> None:
             )
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     logging.basicConfig(
         level=logging.DEBUG if getattr(args, "verbose", False) else logging.INFO,

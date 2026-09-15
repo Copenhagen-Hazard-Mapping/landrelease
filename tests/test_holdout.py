@@ -134,8 +134,11 @@ def test_everything_inside_a_study_area_is_refused_rather_than_silently_empty(sc
         scene,
         evaluation=dataclasses.replace(
             scene.evaluation,
-            study_areas=[StudyAreaCfg(name="all", bounds=[minx - 1e6, miny - 1e6, maxx + 1e6, maxy + 1e6],
-                                      description="the whole scene")],
+            study_areas=[
+                StudyAreaCfg(
+                    name="all", bounds=[minx - 1e6, miny - 1e6, maxx + 1e6, maxy + 1e6], description="the whole scene"
+                )
+            ],
         ),
     )
     pipe = Pipeline(cfg)

@@ -36,8 +36,9 @@ cost of a false negative is a fabricated minefield map.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
+from typing import Any
 
 #: Property every hazard dataset must carry, in its mapping YAML and in its output.
 PROVENANCE_FIELD = "dataProvenance"
@@ -158,24 +159,24 @@ def declares_real(values: Iterable[Any]) -> bool:
     return False
 
 
-def requires_provenance(entity_type: Optional[str]) -> bool:
+def requires_provenance(entity_type: str | None) -> bool:
     """True when this NGSI-LD entity type must declare provenance."""
     return bool(entity_type and HAZARD_TYPE_PATTERN.search(str(entity_type)))
 
 
 def synthetic_reasons(
     *,
-    provenance: Optional[str] = None,
-    path: Optional[str | Path] = None,
-    ids: Optional[Iterable[Any]] = None,
+    provenance: str | None = None,
+    path: str | Path | None = None,
+    ids: Iterable[Any] | None = None,
     source: str = "dataset",
-) -> List[str]:
+) -> list[str]:
     """Every reason to believe this dataset is fabricated, as human-readable strings.
 
     Does not raise, so a reporting caller (``validate.py``) can print all of them and decide
     the exit code itself. :func:`guard` is this plus a raise.
     """
-    reasons: List[str] = []
+    reasons: list[str] = []
     if provenance is not None:
         normalised = str(provenance).strip().lower()
         if normalised not in VALID_PROVENANCE:
@@ -193,7 +194,7 @@ def synthetic_reasons(
     return reasons
 
 
-def frame_id_values(frame, id_column: Optional[str] = None, source: str = "dataset") -> List[Any]:
+def frame_id_values(frame, id_column: str | None = None, source: str = "dataset") -> list[Any]:
     """Values to scan for the synthetic marker.
 
     With no ``id_column`` this returns every non-geometry cell. That breadth is deliberate:
@@ -207,7 +208,7 @@ def frame_id_values(frame, id_column: Optional[str] = None, source: str = "datas
             raise ProvenanceError(f"{source}: id column {id_column!r} not found in {list(frame.columns)}")
         return frame[id_column].tolist()
     geometry_column = getattr(getattr(frame, "geometry", None), "name", None)
-    values: List[Any] = []
+    values: list[Any] = []
     for column in frame.columns:
         if column == geometry_column:
             continue
@@ -217,12 +218,12 @@ def frame_id_values(frame, id_column: Optional[str] = None, source: str = "datas
 
 def guard(
     *,
-    provenance: Optional[str] = None,
-    path: Optional[str | Path] = None,
-    ids: Optional[Iterable[Any]] = None,
+    provenance: str | None = None,
+    path: str | Path | None = None,
+    ids: Iterable[Any] | None = None,
     source: str = "dataset",
     allow_synthetic: bool = False,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Raise :class:`SyntheticDataError` if anything about this dataset looks fabricated.
 
     All three signals are evaluated before raising, so the error names every reason at once
@@ -233,7 +234,7 @@ def guard(
     :func:`require_provenance` refuses a config that tries to supply it.
     """
     reasons = synthetic_reasons(provenance=provenance, path=path, ids=ids, source=source)
-    findings: Dict[str, Any] = {
+    findings: dict[str, Any] = {
         "source": source,
         "allow_synthetic": bool(allow_synthetic),
         "reasons": reasons,
@@ -258,12 +259,12 @@ def guard(
 def guard_frame(
     frame,
     *,
-    provenance: Optional[str] = None,
-    path: Optional[str | Path] = None,
-    id_column: Optional[str] = None,
+    provenance: str | None = None,
+    path: str | Path | None = None,
+    id_column: str | None = None,
     source: str = "dataset",
     allow_synthetic: bool = False,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """:func:`guard` for a (Geo)DataFrame; see :func:`frame_id_values` for what is scanned."""
     return guard(
         provenance=provenance,

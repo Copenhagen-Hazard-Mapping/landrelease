@@ -173,8 +173,10 @@ def test_pooled_gate_metrics_come_from_summed_counts_not_averaged_ratios():
     """
     small = confusion_counts([1] * 4, [1] * 4)  # 4/4
     large = confusion_counts([1] * 96, [1] * 24 + [0] * 72)  # 24/96
-    folds = [{**metrics_from_counts(small), "confusion_matrix": small},
-             {**metrics_from_counts(large), "confusion_matrix": large}]
+    folds = [
+        {**metrics_from_counts(small), "confusion_matrix": small},
+        {**metrics_from_counts(large), "confusion_matrix": large},
+    ]
     pooled = metrics_from_counts({k: small[k] + large[k] for k in small})
 
     mean_of_ratios = float(np.mean([f["pod"] for f in folds]))
@@ -189,7 +191,9 @@ def test_cross_validation_pools_the_folds_it_scored():
     X = rng.normal(size=(n, 3))
     y = (X[:, 0] + 0.3 * rng.normal(size=n) > 0).astype(int)
     groups = spatial_block_labels(rng.uniform(0, 10000, n), rng.uniform(0, 10000, n), 1000)
-    res = spatial_cross_validate(lambda: RandomForestClassifier(n_estimators=40, random_state=0), X, y, groups, n_splits=4)
+    res = spatial_cross_validate(
+        lambda: RandomForestClassifier(n_estimators=40, random_state=0), X, y, groups, n_splits=4
+    )
 
     totals = res["confusion_matrix_total"]
     for key in ("tp", "fp", "tn", "fn"):
@@ -230,14 +234,16 @@ def test_aggregate_skips_the_values_that_do_not_average():
     X = rng.normal(size=(n, 2))
     y = (X[:, 0] > 0).astype(int)
     groups = spatial_block_labels(rng.uniform(0, 6000, n), rng.uniform(0, 6000, n), 1000)
-    res = spatial_cross_validate(lambda: RandomForestClassifier(n_estimators=20, random_state=0), X, y, groups, n_splits=3)
+    res = spatial_cross_validate(
+        lambda: RandomForestClassifier(n_estimators=20, random_state=0), X, y, groups, n_splits=3
+    )
     assert "confusion_matrix" not in res["mean"] and "confusion_matrix" not in res["std"]
     assert "pod_ci95" not in res["mean"]
     assert all(isinstance(v, float) for v in res["mean"].values())
 
 
 def test_a_ranking_is_an_ordered_list_not_a_mapping():
-    """"Third most important feature" must be a fact of the file, not of the serialiser."""
+    """ "Third most important feature" must be a fact of the file, not of the serialiser."""
     ranking = as_ranking({"far": 0.01, "near": 0.9, "middle": 0.4})
     assert [entry["feature"] for entry in ranking] == ["near", "middle", "far"]
     assert all(set(entry) == {"feature", "value"} for entry in ranking)
@@ -269,7 +275,13 @@ def test_permutation_importance_from_the_folds_carries_its_provenance():
 
     res = spatial_cross_validate(
         lambda: RandomForestClassifier(n_estimators=40, random_state=0),
-        X, y, groups, n_splits=4, importance=True, importance_repeats=3, seed=11,
+        X,
+        y,
+        groups,
+        n_splits=4,
+        importance=True,
+        importance_repeats=3,
+        seed=11,
     )
     block = res["importance"]
     assert block["ranking"][0]["feature"] == "informative"
@@ -290,7 +302,13 @@ def test_a_threshold_sensitive_scorer_records_the_threshold_it_used():
     groups = spatial_block_labels(rng.uniform(0, 8000, n), rng.uniform(0, 8000, n), 1000)
     res = spatial_cross_validate(
         lambda: RandomForestClassifier(n_estimators=20, random_state=0),
-        X, y, groups, n_splits=3, threshold=0.4, importance=True, importance_metric="f1_macro",
+        X,
+        y,
+        groups,
+        n_splits=3,
+        threshold=0.4,
+        importance=True,
+        importance_metric="f1_macro",
     )
     assert res["importance"]["threshold_free"] is False
     assert res["importance"]["threshold"] == pytest.approx(0.4)
@@ -302,7 +320,9 @@ def test_importance_is_absent_unless_it_was_asked_for():
     X = pd.DataFrame({"a": rng.normal(size=n)})
     y = (X["a"] > 0).astype(int).to_numpy()
     groups = spatial_block_labels(rng.uniform(0, 6000, n), rng.uniform(0, 6000, n), 1000)
-    res = spatial_cross_validate(lambda: RandomForestClassifier(n_estimators=20, random_state=0), X, y, groups, n_splits=3)
+    res = spatial_cross_validate(
+        lambda: RandomForestClassifier(n_estimators=20, random_state=0), X, y, groups, n_splits=3
+    )
     assert "importance" not in res
 
 
@@ -330,7 +350,9 @@ def test_spatial_cross_validate_runs_with_a_bare_sklearn_estimator():
     X = rng.normal(size=(n, 3))
     y = (X[:, 0] + 0.3 * rng.normal(size=n) > 0).astype(int)
     groups = spatial_block_labels(rng.uniform(0, 10000, n), rng.uniform(0, 10000, n), 1000)
-    res = spatial_cross_validate(lambda: RandomForestClassifier(n_estimators=40, random_state=0), X, y, groups, n_splits=4)
+    res = spatial_cross_validate(
+        lambda: RandomForestClassifier(n_estimators=40, random_state=0), X, y, groups, n_splits=4
+    )
     assert res["folds"]
     assert res["mean"]["roc_auc"] > 0.7
     assert set(res) == {
@@ -360,7 +382,9 @@ def test_spatial_cross_validate_caps_folds_at_the_number_of_blocks():
     X = rng.normal(size=(40, 2))
     y = np.arange(40) % 2
     groups = np.repeat([0, 1, 2], [14, 13, 13])
-    res = spatial_cross_validate(lambda: RandomForestClassifier(n_estimators=5, random_state=0), X, y, groups, n_splits=10)
+    res = spatial_cross_validate(
+        lambda: RandomForestClassifier(n_estimators=5, random_state=0), X, y, groups, n_splits=10
+    )
     assert res["n_splits"] == 3
 
 

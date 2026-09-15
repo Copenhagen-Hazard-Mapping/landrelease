@@ -107,9 +107,7 @@ def test_the_extension_allowlist_has_exactly_one_definition():
     from landrelease import synthetic
 
     assert not hasattr(synthetic, "_VECTOR_SUFFIXES")
-    assert io.VECTOR_SUFFIXES == frozenset(
-        {".gpkg", ".geojson", ".json", ".shp", ".fgb", ".gml", ".kml", ".sqlite"}
-    )
+    assert io.VECTOR_SUFFIXES == frozenset({".gpkg", ".geojson", ".json", ".shp", ".fgb", ".gml", ".kml", ".sqlite"})
     assert io.RASTER_SUFFIXES == frozenset({".tif", ".tiff"})
     assert not (io.VECTOR_SUFFIXES & io.RASTER_SUFFIXES), "a suffix cannot be both"
 

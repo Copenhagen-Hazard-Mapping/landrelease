@@ -40,10 +40,10 @@ def test_label_states_constant_matches_what_the_importer_produces():
     from landrelease.hazards import label_state
 
     produced = {
-        label_state(3, [{"item": "AP"}]),   # items found
-        label_state(0, [{"item": "AP"}]),   # findings parsed, none present
-        label_state(0, None),               # no findings table parsed at all
-        label_state(None, None),            # no count at all
+        label_state(3, [{"item": "AP"}]),  # items found
+        label_state(0, [{"item": "AP"}]),  # findings parsed, none present
+        label_state(0, None),  # no findings table parsed at all
+        label_state(None, None),  # no count at all
     }
     assert produced <= set(LABEL_STATES)
     assert produced == {"positive", "zero", "unknown"}
@@ -51,8 +51,7 @@ def test_label_states_constant_matches_what_the_importer_produces():
 
 def test_a_surveyed_clear_polygon_supplies_no_positives():
     hazards = _hazards(["positive", "positive", "unknown", "zero"])
-    got = sampling.sample_positives(hazards, 2, np.random.default_rng(0),
-                                    states=SamplingCfg().positive_label_states)
+    got = sampling.sample_positives(hazards, 2, np.random.default_rng(0), states=SamplingCfg().positive_label_states)
     assert "zero" not in _states_of(got)
     assert _states_of(got) == {"positive": 4, "unknown": 2}
 
@@ -70,8 +69,7 @@ def test_an_evidenced_only_policy_drops_the_weak_supervision():
 def test_a_layer_with_no_label_state_column_is_unaffected():
     """A deployment bringing plain polygons must behave exactly as before."""
     hazards = _hazards(["positive"] * 5).drop(columns=[sampling.LABEL_STATE_COL])
-    got = sampling.sample_positives(hazards, 2, np.random.default_rng(0),
-                                    states=SamplingCfg().positive_label_states)
+    got = sampling.sample_positives(hazards, 2, np.random.default_rng(0), states=SamplingCfg().positive_label_states)
     assert len(got) == 10
     assert set(got[sampling.LABEL_STATE_COL]) == {sampling.STATE_UNDECLARED}
 

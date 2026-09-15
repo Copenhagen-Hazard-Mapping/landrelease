@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import math
 import warnings
-from typing import Optional, Tuple
 
 import geopandas as gpd
 from pyproj import CRS
@@ -64,7 +63,7 @@ def utm_crs_for(gdf: gpd.GeoDataFrame) -> str:
     return utm_epsg_for_lonlat((minx + maxx) / 2.0, (miny + maxy) / 2.0)
 
 
-def describe(crs: str) -> Tuple[bool, Optional[str]]:
+def describe(crs: str) -> tuple[bool, str | None]:
     """Return ``(is_metric_projected, unit_name)`` for a CRS identifier."""
     parsed = CRS.from_user_input(crs)
     if parsed.is_geographic:
@@ -104,7 +103,7 @@ def _normalise(crs: str) -> str:
     return f"EPSG:{code}" if code else str(crs).upper()
 
 
-def resolve(configured: str, reference: Optional[gpd.GeoDataFrame] = None, *, strict: bool = False) -> str:
+def resolve(configured: str, reference: gpd.GeoDataFrame | None = None, *, strict: bool = False) -> str:
     """Resolve the configured metric CRS, expanding ``auto`` against ``reference``.
 
     ``reference`` is normally the hazard or boundary layer as read from disk (in its native

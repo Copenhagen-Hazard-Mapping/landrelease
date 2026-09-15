@@ -221,9 +221,11 @@ def test_study_area_bounds_cover_a_box_straddling_the_central_meridian(scene):
     import geopandas as gpd
     import shapely
 
-    dense = gpd.GeoSeries(
-        [shapely.segmentize(shapely.box(68.5, 35.0, 69.5, 35.5), 0.002)], crs="EPSG:4326"
-    ).to_crs(pipe.crs).total_bounds
+    dense = (
+        gpd.GeoSeries([shapely.segmentize(shapely.box(68.5, 35.0, 69.5, 35.5), 0.002)], crs="EPSG:4326")
+        .to_crs(pipe.crs)
+        .total_bounds
+    )
     assert bounds[1] == pytest.approx(dense[1], abs=1.0)
     corner_only = gpd.GeoSeries([shapely.box(68.5, 35.0, 69.5, 35.5)], crs="EPSG:4326").to_crs(pipe.crs).total_bounds
     assert bounds[1] < corner_only[1] - 50, "densification made no difference; the guard is dead"
@@ -493,7 +495,7 @@ def test_two_runs_on_different_hazard_files_share_a_run_id_and_differ_in_resolve
 
     a = Pipeline(stem_cfg)._input_provenance()[0]
 
-    first.rename(raw / "hazards.gpkg.parked")   # leave one match: the GeoJSON
+    first.rename(raw / "hazards.gpkg.parked")  # leave one match: the GeoJSON
     fresh = dataclasses.replace(stem_cfg)
     b = Pipeline(fresh)._input_provenance()[0]
 

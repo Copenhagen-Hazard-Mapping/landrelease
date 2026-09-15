@@ -30,7 +30,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 import geopandas as gpd
 import numpy as np
@@ -87,12 +87,12 @@ class Finding:
 
 @dataclass
 class CheckReport:
-    findings: List[Finding] = field(default_factory=list)
+    findings: list[Finding] = field(default_factory=list)
 
     def add(self, level: str, scope: str, message: str, fix: str | None = None) -> None:
         self.findings.append(Finding(level, scope, message, fix))
 
-    def of(self, level: str) -> List[Finding]:
+    def of(self, level: str) -> list[Finding]:
         return [f for f in self.findings if f.level == level]
 
     def _scopes_worst_first(self) -> list[str]:
@@ -111,7 +111,7 @@ class CheckReport:
         """True when nothing will stop the run. Warnings do not make a config unusable."""
         return not self.of(ERROR)
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """The report as JSON. **Additive only**: no existing key is renamed or removed.
 
         ``fix`` is omitted from a finding that has none, rather than emitted as ``null``, so a
@@ -140,9 +140,7 @@ class CheckReport:
         """
         lines: list[str] = []
         for scope in self._scopes_worst_first():
-            for finding in sorted(
-                (f for f in self.findings if f.scope == scope), key=lambda f: _ORDER[f.level]
-            ):
+            for finding in sorted((f for f in self.findings if f.scope == scope), key=lambda f: _ORDER[f.level]):
                 lines.append(str(finding))
         counts = self.to_dict()["counts"]
         lines.append("")
@@ -156,14 +154,14 @@ class CheckReport:
 # --------------------------------------------------------------------------- inventory
 
 
-def _declared_layers(cfg: Config) -> Dict[str, Dict[str, Any]]:
+def _declared_layers(cfg: Config) -> dict[str, dict[str, Any]]:
     """Every vector path key the run will open, with what is expected of it.
 
     ``hazards`` carries no feature of its own - it supplies the labels - so it is not in
     ``features.layers`` and has to be added explicitly. ``boundary`` is required even when no
     layer references it, because the prediction grid is cut from it.
     """
-    declared: Dict[str, Dict[str, Any]] = {
+    declared: dict[str, dict[str, Any]] = {
         "hazards": {"required": True, "type_field": None, "value_fields": {}, "roles": ["labels"]},
         "boundary": {"required": True, "type_field": None, "value_fields": {}, "roles": ["prediction grid"]},
     }
@@ -224,9 +222,7 @@ def _accepted_extensions(raster: bool) -> str:
     return ", ".join(sorted(suffixes))
 
 
-def _missing_layer_findings(
-    report: CheckReport, key: str, path: Path, *, level: str, roles: str, raster: bool
-) -> None:
+def _missing_layer_findings(report: CheckReport, key: str, path: Path, *, level: str, roles: str, raster: bool) -> None:
     """Report a layer that is not there, saying what would satisfy it and what is nearby.
 
     Three parts, because a bare path answers none of the reader's questions. Since layers are
@@ -238,14 +234,16 @@ def _missing_layer_findings(
     detail = f"  ({roles})" if roles else ""
     if path.suffix:
         report.add(
-            level, key,
+            level,
+            key,
             f"{kind} not found: {path}{detail}",
             fix=f"put the file at {path}, or declare the stem {path.with_suffix('')} to accept "
-                f"any of: {_accepted_extensions(raster)}",
+            f"any of: {_accepted_extensions(raster)}",
         )
     else:
         report.add(
-            level, key,
+            level,
+            key,
             f"no {kind} found for {path} - a stem, so any of these extensions would do: "
             f"{_accepted_extensions(raster)}{detail}",
             fix=f"put the file in {path.parent} named {path.name} with one of those extensions",
@@ -254,18 +252,17 @@ def _missing_layer_findings(
     for miss in near_misses(path):
         if miss.readable:
             report.add(
-                WARN, key,
-                f"{miss.path.name} is in that folder and this pipeline can read it, but the "
-                f"config names {path.name}",
-                fix=f"rename it to {path.name}, or declare the stem {path.with_suffix('')} "
-                    f"and let it resolve",
+                WARN,
+                key,
+                f"{miss.path.name} is in that folder and this pipeline can read it, but the config names {path.name}",
+                fix=f"rename it to {path.name}, or declare the stem {path.with_suffix('')} and let it resolve",
             )
         else:
             target = miss.path.with_suffix(".gpkg")
             report.add(
-                WARN, key,
-                f"{miss.path.name} is in that folder but {miss.path.suffix} is not a format this "
-                f"pipeline reads",
+                WARN,
+                key,
+                f"{miss.path.name} is in that folder but {miss.path.suffix} is not a format this pipeline reads",
                 fix=f"convert it: ogr2ogr -f GPKG {target} {miss.path}",
             )
 
@@ -378,10 +375,7 @@ def recommend_block_size(p90_m: float) -> BlockSizeAdvice:
     """
     step = BLOCK_SIZE_STEP_M
     value = max(step, float(np.ceil(p90_m / step) * step))
-    rule = (
-        f"the 90th percentile nearest-neighbour distance is {p90_m:,.0f} m, rounded up to the "
-        f"next {step:,.0f} m"
-    )
+    rule = f"the 90th percentile nearest-neighbour distance is {p90_m:,.0f} m, rounded up to the next {step:,.0f} m"
     if value == step and p90_m < step:
         rule += f" and floored at {step:,.0f} m"
     return BlockSizeAdvice(value, rule)
@@ -412,12 +406,14 @@ def _state_is_admitted(declared: pd.Series, admitted: pd.Series, state: str) -> 
 # --------------------------------------------------------------------------- probes
 
 
-def _check_vector(report: CheckReport, cfg: Config, key: str, spec: Dict[str, Any]) -> Optional[gpd.GeoDataFrame]:
+def _check_vector(report: CheckReport, cfg: Config, key: str, spec: dict[str, Any]) -> gpd.GeoDataFrame | None:
     path = cfg.path(key)
     roles = ", ".join(spec["roles"])
     if not path.exists():
         _missing_layer_findings(
-            report, key, path,
+            report,
+            key,
+            path,
             level=ERROR if spec["required"] else WARN,
             roles=roles if spec["required"] else f"optional; {roles} will be dropped",
             raster=False,
@@ -460,7 +456,9 @@ def _check_raster(report: CheckReport, cfg: Config, key: str, required: bool) ->
     path = cfg.path(key)
     if not path.exists():
         _missing_layer_findings(
-            report, key, path,
+            report,
+            key,
+            path,
             level=ERROR if required else WARN,
             roles="" if required else "optional",
             raster=True,
@@ -471,7 +469,8 @@ def _check_raster(report: CheckReport, cfg: Config, key: str, required: bool) ->
             if src.crs is None:
                 report.add(WARN, key, "raster has no CRS; sampling assumes it matches the working CRS")
             report.add(
-                INFO, key,
+                INFO,
+                key,
                 f"{src.width}x{src.height} raster, {src.count} band(s), CRS "
                 f"{src.crs.to_string() if src.crs else 'none'}, nodata {src.nodata}",
             )
@@ -523,7 +522,8 @@ def check_config(cfg: Config) -> CheckReport:
 
     if prov.PROVENANCE_FIELD not in hazards.columns:
         report.add(
-            WARN, "hazards",
+            WARN,
+            "hazards",
             f"no {prov.PROVENANCE_FIELD!r} column; add one set to 'real' or 'synthetic' so the "
             "generator refuses to overwrite this layer",
         )
@@ -538,7 +538,8 @@ def check_config(cfg: Config) -> CheckReport:
         hit = int(usable.geometry.intersects(area).sum())
         if hit == 0:
             report.add(
-                ERROR, "boundary",
+                ERROR,
+                "boundary",
                 "no hazard polygon intersects the boundary. Nothing crashes, but positives would "
                 "be drawn inside the hazards and negatives inside the boundary, so the model "
                 "would separate two regions rather than two conditions. Check the CRS and extent "
@@ -546,8 +547,12 @@ def check_config(cfg: Config) -> CheckReport:
             )
         elif hit < len(usable):
             report.add(WARN, "boundary", f"only {hit}/{len(usable)} hazard(s) intersect the boundary")
-        cells = area.area / (cfg.predict.grid_resolution_m ** 2)
-        report.add(INFO, "boundary", f"prediction grid will be roughly {int(cells):,} cells at {cfg.predict.grid_resolution_m:g} m")
+        cells = area.area / (cfg.predict.grid_resolution_m**2)
+        report.add(
+            INFO,
+            "boundary",
+            f"prediction grid will be roughly {int(cells):,} cells at {cfg.predict.grid_resolution_m:g} m",
+        )
         if cells > 5_000_000:
             report.add(WARN, "boundary", "that grid is very large; consider a coarser predict.grid_resolution_m")
 
@@ -576,7 +581,8 @@ def check_config(cfg: Config) -> CheckReport:
         # The whole layer says nothing. Distinct from a column that exists and is blank on some
         # records - see below - because the two are treated differently when positives are drawn.
         report.add(
-            WARN, "labels",
+            WARN,
+            "labels",
             f"the hazard layer has no {S.LABEL_STATE_COL!r} column, so nothing is known about "
             f"what each record established. All {len(usable)} polygon(s) are admitted as "
             f"positive evidence today.",
@@ -584,7 +590,8 @@ def check_config(cfg: Config) -> CheckReport:
         )
     else:
         report.add(
-            INFO, "labels",
+            INFO,
+            "labels",
             f"{S.LABEL_STATE_COL} on {len(usable)} hazard polygon(s): "
             + ", ".join(
                 f"{state or '(blank)'} {count} "
@@ -594,7 +601,8 @@ def check_config(cfg: Config) -> CheckReport:
             + " - admitted or excluded as positive evidence under the configured policy",
         )
         report.add(
-            INFO, "labels",
+            INFO,
+            "labels",
             f"positive_label_states={list(cfg.sampling.positive_label_states)} admits "
             f"{len(sources)}/{len(usable)} polygon(s) as positive evidence today",
         )
@@ -613,9 +621,9 @@ def check_config(cfg: Config) -> CheckReport:
                     f"policy and is excluded today"
                 )
             report.add(
-                WARN, "labels",
-                "; ".join(parts)
-                + f". Neither is the same as the whole layer having no {S.LABEL_STATE_COL!r} "
+                WARN,
+                "labels",
+                "; ".join(parts) + f". Neither is the same as the whole layer having no {S.LABEL_STATE_COL!r} "
                 f"column, in which case every record is admitted.",
                 fix=policy_pointer,
             )
@@ -623,7 +631,8 @@ def check_config(cfg: Config) -> CheckReport:
         evidenced = int((declared[admitted] == "positive").sum())
         if len(sources) and evidenced / len(sources) < 0.5:
             report.add(
-                WARN, "labels",
+                WARN,
+                "labels",
                 f"{evidenced} of the {len(sources)} admitted polygon(s) record evidenced "
                 f"contamination; the rest attest that an area was worked, not what was found. "
                 f"A model trained on them is substantially learning where survey happened.",
@@ -631,7 +640,8 @@ def check_config(cfg: Config) -> CheckReport:
             )
     if len(sources) == 0:
         report.add(
-            ERROR, "labels",
+            ERROR,
+            "labels",
             f"no hazard polygon is admitted as positive evidence: the layer declares "
             f"{sorted(states)} and positive_label_states admits "
             f"{list(cfg.sampling.positive_label_states)}",
@@ -648,23 +658,26 @@ def check_config(cfg: Config) -> CheckReport:
     spread = centroid_spread(sources.geometry)
     if spread.n_duplicated:
         report.add(
-            WARN, "hazards",
+            WARN,
+            "hazards",
             f"{spread.n_duplicated} of {spread.n_polygons} hazard polygon(s) share a centroid "
             f"with another (identical to within {CENTROID_ROUNDING_M:g} m) - possible duplicate "
             f"records. Spacing below is measured on the {spread.n_unique} distinct location(s).",
             fix="deduplication on record id is A4's; until then, read the spacing as being over "
-                "distinct locations rather than over records",
+            "distinct locations rather than over records",
         )
     if spread.median_m is not None:
         report.add(
-            INFO, "evaluation",
+            INFO,
+            "evaluation",
             f"hazard spacing over {spread.n_unique} distinct location(s): nearest neighbour "
             f"{spread.median_m:,.0f} m median, {spread.p90_m:,.0f} m at the 90th percentile, "
             f"{spread.max_m:,.0f} m at most",
         )
     else:
         report.add(
-            INFO, "evaluation",
+            INFO,
+            "evaluation",
             f"hazard spacing cannot be measured: {spread.n_unique} distinct location(s) - "
             f"a nearest neighbour needs two",
         )
@@ -672,18 +685,18 @@ def check_config(cfg: Config) -> CheckReport:
     centroids = sources.geometry.centroid
     blocks = len(np.unique(E.spatial_block_labels(centroids.x, centroids.y, cfg.evaluation.block_size_m)))
     report.add(
-        INFO, "evaluation",
+        INFO,
+        "evaluation",
         f"hazard polygons fall in {blocks} block(s) of {cfg.evaluation.block_size_m:g} m; "
         f"sampled points will span at least that many",
     )
 
     if spread.p90_m is not None:
         advice = recommend_block_size(spread.p90_m)
-        would_yield = len(
-            np.unique(E.spatial_block_labels(centroids.x, centroids.y, advice.value_m))
-        )
+        would_yield = len(np.unique(E.spatial_block_labels(centroids.x, centroids.y, advice.value_m)))
         report.add(
-            INFO, "evaluation",
+            INFO,
+            "evaluation",
             f"recommended evaluation.block_size_m {advice.value_m:,.0f} m - {advice.rule}; "
             f"your config says {cfg.evaluation.block_size_m:g} m. At {advice.value_m:,.0f} m "
             f"these hazards fall in {would_yield} block(s), against evaluation.n_splits "
@@ -697,7 +710,8 @@ def check_config(cfg: Config) -> CheckReport:
         )
     if blocks < cfg.evaluation.n_splits:
         report.add(
-            WARN, "evaluation",
+            WARN,
+            "evaluation",
             f"fewer indicative blocks ({blocks}) than evaluation.n_splits ({cfg.evaluation.n_splits}); "
             "cross-validation caps the fold count at the number of blocks",
         )

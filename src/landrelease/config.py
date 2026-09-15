@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 import yaml
 
@@ -54,12 +54,12 @@ CONFIG_DIR_NAME = "configs"
 LABEL_STATES = ("positive", "zero", "unknown")
 
 
-def read_cfg(path: str | Path) -> Dict[str, Any]:
+def read_cfg(path: str | Path) -> dict[str, Any]:
     """Return the raw YAML content of a single file, without resolving ``extends``."""
     return yaml.safe_load(Path(path).read_text())
 
 
-def deep_merge(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any]:
+def deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
     """Recursively merge ``override`` onto ``base``, returning a new dict.
 
     Mappings merge key by key; everything else replaces wholesale. Lists deliberately do not
@@ -75,7 +75,7 @@ def deep_merge(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any]
     return merged
 
 
-def _load_layered(path: Path, _chain: Optional[List[Path]] = None) -> Dict[str, Any]:
+def _load_layered(path: Path, _chain: list[Path] | None = None) -> dict[str, Any]:
     """Load a config and everything it extends, nearest file winning.
 
     ``extends`` is resolved against the directory of the file that declares it, so a chain
@@ -268,7 +268,7 @@ class SamplingCfg:
     positives_per_polygon: int = 2
     negatives_per_positive: int = 1
     strategy: str = "hybrid"
-    hard_buffers_m: List[float] = field(default_factory=lambda: [50.0, 500.0, 5000.0])
+    hard_buffers_m: list[float] = field(default_factory=lambda: [50.0, 500.0, 5000.0])
     hard_mode: str = "ring_line"
     #: Chainage spacing (metres) of candidate points along an offset line in ``ring_line`` mode.
     ring_spacing_m: float = 50.0
@@ -288,7 +288,7 @@ class SamplingCfg:
     #:
     #: A hazard layer with no ``label_state`` column is unaffected - every polygon supplies
     #: positives, as before.
-    positive_label_states: List[str] = field(default_factory=lambda: ["positive", "unknown"])
+    positive_label_states: list[str] = field(default_factory=lambda: ["positive", "unknown"])
 
     def __post_init__(self) -> None:
         allowed = {"random", "hard", "hybrid"}
@@ -326,9 +326,9 @@ class LayerCfg:
     #: "distance to the national border" is derived from the boundary polygon.
     geometry: str = "feature"
     #: Attribute of the nearest feature exposed as a categorical feature (``cat_<name>``).
-    type_field: Optional[str] = None
+    type_field: str | None = None
     #: Numeric attributes of the nearest feature exposed as-is, as ``{feature_name: column}``.
-    value_fields: Dict[str, str] = field(default_factory=dict)
+    value_fields: dict[str, str] = field(default_factory=dict)
     #: Part of the paper's seven-feature base set.
     base: bool = False
     #: Skip silently when the source file is absent (used for the optional expanded layers).
@@ -351,8 +351,8 @@ class RasterCfg:
 
 @dataclass(frozen=True)
 class FeaturesCfg:
-    layers: List[LayerCfg] = field(default_factory=list)
-    rasters: List[RasterCfg] = field(default_factory=list)
+    layers: list[LayerCfg] = field(default_factory=list)
+    rasters: list[RasterCfg] = field(default_factory=list)
     compute_slope: bool = True
     #: ``percent`` matches GDAL's ``slope -p`` used in the paper; ``degrees`` is also allowed.
     slope_units: str = "percent"
@@ -366,15 +366,15 @@ class FeaturesCfg:
             raise ValueError(f"features.feature_set must be one of {list(FEATURE_SETS)}")
 
     @property
-    def distance_layers(self) -> List[str]:
+    def distance_layers(self) -> list[str]:
         """Layer names, kept so older code and configs keep working."""
         return [layer.name for layer in self.layers]
 
     @property
-    def raster_layers(self) -> List[str]:
+    def raster_layers(self) -> list[str]:
         return [raster.name for raster in self.rasters]
 
-    def with_feature_set(self, feature_set: str) -> "FeaturesCfg":
+    def with_feature_set(self, feature_set: str) -> FeaturesCfg:
         return replace(self, feature_set=feature_set)
 
 
@@ -397,10 +397,10 @@ class GraphCfg:
 
 @dataclass(frozen=True)
 class ModelsCfg:
-    enabled: List[str] = field(default_factory=lambda: ["random_forest"])
-    params: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    enabled: list[str] = field(default_factory=lambda: ["random_forest"])
+    params: dict[str, dict[str, Any]] = field(default_factory=dict)
 
-    def get_params(self, name: str) -> Dict[str, Any]:
+    def get_params(self, name: str) -> dict[str, Any]:
         """Hyper-parameters for a model, dropping keys left empty in the YAML."""
         raw = dict(self.params.get(name, {}))
         return {k: v for k, v in raw.items() if v is not None}
@@ -412,8 +412,8 @@ class StudyAreaCfg:
 
     name: str
     #: ``[minx, miny, maxx, maxy]`` in the metric CRS, or in lon/lat when ``crs`` says so.
-    bounds: List[float]
-    crs: Optional[str] = None
+    bounds: list[float]
+    crs: str | None = None
     description: str = ""
 
 
@@ -440,9 +440,9 @@ class EvaluationCfg:
     block_size_m: float = 1000.0
     #: Run the train-strategy x test-strategy matrix of the paper (Fig. 7 and 8).
     strategy_matrix: bool = True
-    study_areas: List[StudyAreaCfg] = field(default_factory=list)
+    study_areas: list[StudyAreaCfg] = field(default_factory=list)
     #: Cut-offs between the five risk classes (paper section 6.5).
-    risk_thresholds: List[float] = field(default_factory=lambda: [0.1, 0.2, 0.4, 0.6])
+    risk_thresholds: list[float] = field(default_factory=lambda: [0.1, 0.2, 0.4, 0.6])
     #: Operating threshold: the probability at or above which a cell counts as *flagged*.
     #: Every decision drawn from a probability uses it - the confusion matrix behind PoD and
     #: FAR, and the areal metrics. It must be one of ``risk_thresholds``, so that "p >=
@@ -492,7 +492,7 @@ class SyntheticCfg:
     #: ``project.crs_metric: auto`` resolves back to the same zone and nothing is reprojected.
     #: The default places the scene over central Afghanistan, the paper's case study.
     crs: str = "EPSG:32642"
-    bounds: List[float] = field(default_factory=lambda: [400000.0, 3700000.0, 460000.0, 3760000.0])
+    bounds: list[float] = field(default_factory=lambda: [400000.0, 3700000.0, 460000.0, 3760000.0])
     n_hazards: int = 8
     n_roads: int = 6
     n_waterways: int = 3
@@ -517,7 +517,7 @@ class Config:
     evaluation: EvaluationCfg
     predict: PredictCfg
     synthetic: SyntheticCfg
-    raw: Dict[str, Any] = field(default_factory=dict, repr=False)
+    raw: dict[str, Any] = field(default_factory=dict, repr=False)
     #: Stems already resolved to a file, per input key. Successes only - see :meth:`path`.
     #:
     #: ``init=False`` so that :func:`dataclasses.replace` starts a fresh cache rather than
@@ -573,7 +573,7 @@ class Config:
         return p if p.is_absolute() else (self.root / p)
 
     @classmethod
-    def from_dict(cls, data: Dict[str, Any], root: str | Path) -> "Config":
+    def from_dict(cls, data: dict[str, Any], root: str | Path) -> Config:
         data = data or {}
         models_block = dict(data.get("models", {}) or {})
         enabled = models_block.pop("enabled", ["random_forest"])
@@ -597,7 +597,7 @@ class Config:
         )
 
 
-def _features_from_dict(block: Dict[str, Any]) -> FeaturesCfg:
+def _features_from_dict(block: dict[str, Any]) -> FeaturesCfg:
     """Build a :class:`FeaturesCfg` from either the short or the long YAML spelling."""
     block = dict(block or {})
     short_layers = block.pop("distance_layers", None)
@@ -627,19 +627,19 @@ def _features_from_dict(block: Dict[str, Any]) -> FeaturesCfg:
     return FeaturesCfg(layers=layers, rasters=rasters, **block)
 
 
-def _layer_kwargs(name: str, spec: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+def _layer_kwargs(name: str, spec: dict[str, Any] | None) -> dict[str, Any]:
     spec = dict(spec or {})
     spec.setdefault("path_key", name)
     return spec
 
 
-def _raster_kwargs(name: str, spec: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+def _raster_kwargs(name: str, spec: dict[str, Any] | None) -> dict[str, Any]:
     spec = dict(spec or {})
     spec.setdefault("path_key", name)
     return spec
 
 
-def load_config(path: str | Path, root: Optional[str | Path] = None) -> Config:
+def load_config(path: str | Path, root: str | Path | None = None) -> Config:
     """Load and validate a YAML config into a :class:`Config`.
 
     Parameters
@@ -657,7 +657,7 @@ def load_config(path: str | Path, root: Optional[str | Path] = None) -> Config:
     return Config.from_dict(data, root=root)
 
 
-def _resolve_root(path: Path, data: Dict[str, Any]) -> Path:
+def _resolve_root(path: Path, data: dict[str, Any]) -> Path:
     """Directory relative paths resolve against, stated explicitly wherever possible.
 
     Precedence: an explicit ``root:`` in the config, else the config file's grandparent.

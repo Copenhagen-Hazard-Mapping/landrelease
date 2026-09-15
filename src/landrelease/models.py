@@ -17,7 +17,7 @@ point coordinates they need, which a plain scikit-learn pipeline has no channel 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -34,7 +34,7 @@ from landrelease.features import UNKNOWN, FeatureSpec, feature_spec
 from landrelease.nn import FNNClassifier, GCNClassifier
 
 #: Model names, mapped to whether they need standardised inputs and point coordinates.
-REGISTRY: Dict[str, Dict[str, Any]] = {
+REGISTRY: dict[str, dict[str, Any]] = {
     "logistic_regression": {"scale": True, "coords": False},
     "random_forest": {"scale": False, "coords": False},
     "xgboost": {"scale": False, "coords": False},
@@ -46,7 +46,7 @@ REGISTRY: Dict[str, Dict[str, Any]] = {
 }
 
 #: Paper-comparable defaults, applied unless the config overrides them.
-DEFAULTS: Dict[str, Dict[str, Any]] = {
+DEFAULTS: dict[str, dict[str, Any]] = {
     "logistic_regression": {"max_iter": 2000, "class_weight": "balanced"},
     "random_forest": {"n_estimators": 500, "min_samples_leaf": 2, "class_weight": "balanced", "n_jobs": -1},
     "fnn": {"hidden": (64, 32), "dropout": 0.2, "lr": 1e-3, "epochs": 400, "patience": 50},
@@ -93,10 +93,10 @@ def build_preprocessor(spec: FeatureSpec, scale: bool) -> ColumnTransformer:
     block - a health-facility type or a controlling authority that occurs in one province -
     must not make prediction fail.
     """
-    numeric_steps: List[tuple] = [("impute", SimpleImputer(strategy="median"))]
+    numeric_steps: list[tuple] = [("impute", SimpleImputer(strategy="median"))]
     if scale:
         numeric_steps.append(("scale", StandardScaler()))
-    transformers: List[tuple] = []
+    transformers: list[tuple] = []
     if spec.numeric:
         transformers.append(("num", Pipeline(numeric_steps), list(spec.numeric)))
     if spec.categorical:
@@ -127,7 +127,7 @@ class Model:
 
     classes_ = np.array([0, 1])
 
-    def fit(self, X: pd.DataFrame, y, coords: Optional[np.ndarray] = None) -> "Model":
+    def fit(self, X: pd.DataFrame, y, coords: np.ndarray | None = None) -> Model:
         X = _as_frame(X, self.spec)
         matrix = self.preprocessor.fit_transform(X)
         if self.requires_coords:
@@ -138,7 +138,7 @@ class Model:
             self.estimator.fit(matrix, y)
         return self
 
-    def predict_proba(self, X: pd.DataFrame, coords: Optional[np.ndarray] = None) -> np.ndarray:
+    def predict_proba(self, X: pd.DataFrame, coords: np.ndarray | None = None) -> np.ndarray:
         X = _as_frame(X, self.spec)
         matrix = self.preprocessor.transform(X)
         if self.requires_coords:
@@ -147,17 +147,17 @@ class Model:
             return self.estimator.predict_proba(matrix, coords=np.asarray(coords, dtype="float64"))
         return self.estimator.predict_proba(matrix)
 
-    def predict(self, X: pd.DataFrame, coords: Optional[np.ndarray] = None) -> np.ndarray:
+    def predict(self, X: pd.DataFrame, coords: np.ndarray | None = None) -> np.ndarray:
         return (self.positive_proba(X, coords) >= 0.5).astype(int)
 
-    def positive_proba(self, X: pd.DataFrame, coords: Optional[np.ndarray] = None) -> np.ndarray:
+    def positive_proba(self, X: pd.DataFrame, coords: np.ndarray | None = None) -> np.ndarray:
         """Probability of the hazard class, located by class label rather than by position."""
         proba = self.predict_proba(X, coords)
         classes = list(getattr(self.estimator, "classes_", [0, 1]))
         index = classes.index(1) if 1 in classes else proba.shape[1] - 1
         return np.asarray(proba)[:, index]
 
-    def encoded_feature_names(self) -> List[str]:
+    def encoded_feature_names(self) -> list[str]:
         """Column names after preprocessing (one-hot expanded), for importance reporting."""
         try:
             return [str(c) for c in self.preprocessor.get_feature_names_out()]
@@ -178,9 +178,9 @@ def _as_frame(X, spec: FeatureSpec) -> pd.DataFrame:
     return pd.DataFrame(array, columns=spec.columns)
 
 
-def _resolve_params(cfg: Config, name: str) -> Dict[str, Any]:
+def _resolve_params(cfg: Config, name: str) -> dict[str, Any]:
     """Defaults, then config overrides, then the seed and the graph settings."""
-    params: Dict[str, Any] = dict(DEFAULTS.get(name, {}))
+    params: dict[str, Any] = dict(DEFAULTS.get(name, {}))
     params.update(cfg.models.get_params(name))
 
     if name in {"gnn", "gnn_weighted"}:
@@ -195,7 +195,7 @@ def _resolve_params(cfg: Config, name: str) -> Dict[str, Any]:
     return params
 
 
-def build_model(cfg: Config, name: str, feature_set: Optional[str] = None) -> Model:
+def build_model(cfg: Config, name: str, feature_set: str | None = None) -> Model:
     """Build a configured, unfitted :class:`Model` for ``name``."""
     if name not in REGISTRY:
         raise ValueError(f"Unknown model: {name}. Known models: {sorted(REGISTRY)}")

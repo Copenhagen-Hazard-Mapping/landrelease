@@ -50,9 +50,7 @@ def test_distance_to_border_is_measured_to_the_outline(scene):
     """A polygon layer used as ``geometry: boundary`` must give a positive inside distance."""
     boundary = io.read_vec(scene.path("boundary"), crs=scene.synthetic.crs)
     minx, miny, maxx, maxy = boundary.total_bounds
-    centre = gpd.GeoDataFrame(
-        geometry=[Point((minx + maxx) / 2, (miny + maxy) / 2)], crs=scene.synthetic.crs
-    )
+    centre = gpd.GeoDataFrame(geometry=[Point((minx + maxx) / 2, (miny + maxy) / 2)], crs=scene.synthetic.crs)
     feats = F.build_features_for_points(scene, centre)
     expected = min(maxx - minx, maxy - miny) / 2
     assert feats["dist_border"].iloc[0] == pytest.approx(expected, rel=1e-6)

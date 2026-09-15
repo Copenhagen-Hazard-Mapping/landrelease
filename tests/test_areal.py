@@ -234,9 +234,15 @@ def test_a_bowtie_scores_the_same_as_the_equivalent_valid_multipolygon():
     broken = areal_metrics(grid, risk, _hazards([_bowtie()]), step_m=STEP, threshold=0.4)
     valid = areal_metrics(grid, risk, _hazards([_bowtie_repaired()]), step_m=STEP, threshold=0.4)
 
-    for key in ("far_per_km2", "polygon_overlap_iou", "unflagged_area_share",
-                "hazard_area_km2", "hazard_area_clipped_km2", "n_flagged_hit",
-                "n_flagged_partial_overlap"):
+    for key in (
+        "far_per_km2",
+        "polygon_overlap_iou",
+        "unflagged_area_share",
+        "hazard_area_km2",
+        "hazard_area_clipped_km2",
+        "n_flagged_hit",
+        "n_flagged_partial_overlap",
+    ):
         assert broken[key] == pytest.approx(valid[key]), key
     assert broken["n_hazard_made_valid"] == 1
     assert valid["n_hazard_made_valid"] == 0
@@ -271,7 +277,9 @@ def test_a_degenerate_polygon_repairs_to_something_with_no_area():
 
 
 def test_repair_counts_are_zero_for_a_clean_layer():
-    out = areal_metrics(_grid([(50.0, 0.0)]), [0.9], _hazards([shapely.box(0, -50, 100, 50)]), step_m=STEP, threshold=0.4)
+    out = areal_metrics(
+        _grid([(50.0, 0.0)]), [0.9], _hazards([shapely.box(0, -50, 100, 50)]), step_m=STEP, threshold=0.4
+    )
     assert out["n_hazard_input"] == 1
     assert out["n_hazard_empty_dropped"] == 0
     assert out["n_hazard_made_valid"] == 0

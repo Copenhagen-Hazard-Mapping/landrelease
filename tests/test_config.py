@@ -73,7 +73,13 @@ def test_path_resolution_is_absolute():
 def test_short_form_feature_block_still_works(tmp_path):
     """Older configs used flat layer lists; they must keep loading."""
     cfg = Config.from_dict(
-        {"features": {"distance_layers": ["roads", "buildings"], "raster_layers": ["elevation"], "compute_slope": True}},
+        {
+            "features": {
+                "distance_layers": ["roads", "buildings"],
+                "raster_layers": ["elevation"],
+                "compute_slope": True,
+            }
+        },
         root=tmp_path,
     )
     assert [layer.name for layer in cfg.features.layers] == ["roads", "buildings"]
@@ -243,6 +249,7 @@ def test_ml_phase_config_loads_and_selects_the_paper_base_features():
 
 # --------------------------------------------------------------- workspaces
 
+
 def _write(path: Path, text: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(textwrap.dedent(text).lstrip())
@@ -265,21 +272,27 @@ def test_deep_merge_merges_mappings_and_replaces_lists():
 
 
 def test_extends_layers_a_workspace_config_onto_a_method_config(tmp_path):
-    _write(tmp_path / "configs/method.yaml", """
+    _write(
+        tmp_path / "configs/method.yaml",
+        """
         project: {seed: 7}
         sampling: {strategy: hybrid, exclusion_buffer_m: 25}
         models:
           enabled: [random_forest, logistic_regression]
           random_forest: {n_estimators: 500, min_samples_leaf: 2}
         predict: {grid_resolution_m: 250}
-    """)
-    run = _write(tmp_path / "workspaces/org/configs/run.yaml", """
+    """,
+    )
+    run = _write(
+        tmp_path / "workspaces/org/configs/run.yaml",
+        """
         extends: ../../../configs/method.yaml
         paths: {hazards: data/raw/hazards.gpkg}
         predict: {grid_resolution_m: 1000}
         models:
           random_forest: {n_estimators: 800}
-    """)
+    """,
+    )
     cfg = load_config(run)
     assert cfg.root == (tmp_path / "workspaces/org").resolve()
     assert cfg.path("hazards") == (tmp_path / "workspaces/org/data/raw/hazards.gpkg").resolve()
@@ -301,16 +314,20 @@ def test_circular_extends_is_refused(tmp_path):
 
 def test_an_extended_config_may_not_re_root_its_caller(tmp_path):
     _write(tmp_path / "configs/base.yaml", "project: {seed: 1}\n")
-    run = _write(tmp_path / "workspaces/org/configs/run.yaml", """
+    run = _write(
+        tmp_path / "workspaces/org/configs/run.yaml",
+        """
         extends: ../../../configs/base.yaml
         root: /somewhere/else
-    """)
+    """,
+    )
     # `root` in the top-level config is fine; it is a base config declaring it that is ignored
     assert load_config(run).root == Path("/somewhere/else")
     _write(tmp_path / "configs/base.yaml", "root: /hijacked\nproject: {seed: 1}\n")
     _write(tmp_path / "workspaces/org/configs/run2.yaml", "extends: ../../../configs/base.yaml\n")
-    assert load_config(tmp_path / "workspaces/org/configs/run2.yaml").root == (
-        tmp_path / "workspaces/org").resolve(), "a base config must not dictate the root"
+    assert load_config(tmp_path / "workspaces/org/configs/run2.yaml").root == (tmp_path / "workspaces/org").resolve(), (
+        "a base config must not dictate the root"
+    )
 
 
 def test_a_config_outside_a_configs_directory_is_refused_not_silently_re_rooted(tmp_path):
@@ -348,10 +365,13 @@ def test_two_workspaces_resolve_to_disjoint_trees(tmp_path):
 
 def test_a_missing_extends_target_explains_the_relative_path(tmp_path):
     """A workspace copied out of the checkout loses its `extends` target; say why."""
-    run = _write(tmp_path / "elsewhere/configs/run.yaml", """
+    run = _write(
+        tmp_path / "elsewhere/configs/run.yaml",
+        """
         extends: ../../../configs/ml_phase.yaml
         project: {seed: 1}
-    """)
+    """,
+    )
     with pytest.raises(FileNotFoundError) as excinfo:
         load_config(run)
     message = str(excinfo.value)
@@ -374,8 +394,7 @@ def test_provenance_lists_every_documented_deviation():
     assert headings, "assumptions.md has no ### sections; the check would pass vacuously"
     missing = [h for h in headings if h.strip().lower().split("(")[0].strip() not in provenance]
     assert not missing, (
-        "PROVENANCE.md does not mention these deviations documented in reports/assumptions.md: "
-        f"{missing}"
+        f"PROVENANCE.md does not mention these deviations documented in reports/assumptions.md: {missing}"
     )
 
 
@@ -392,26 +411,17 @@ def test_provenance_attributes_every_shipped_directory():
     import subprocess
 
     try:
-        tracked = subprocess.run(
-            ["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True
-        ).stdout.decode()
+        tracked = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True).stdout.decode()
     except (OSError, subprocess.CalledProcessError):  # pragma: no cover - needs a git checkout
         pytest.skip("not a git checkout; the shipped file list cannot be determined")
 
     provenance = (ROOT / "PROVENANCE.md").read_text()
     skip = {"data"}
-    shipped = {
-        path.split("/", 1)[0]
-        for path in tracked.split("\0")
-        if "/" in path
-    }
+    shipped = {path.split("/", 1)[0] for path in tracked.split("\0") if "/" in path}
     unattributed = sorted(
-        name for name in shipped - skip
-        if f"`{name}/" not in provenance and f"`{name}`" not in provenance
+        name for name in shipped - skip if f"`{name}/" not in provenance and f"`{name}`" not in provenance
     )
-    assert not unattributed, (
-        f"these directories are attributed to nobody in PROVENANCE.md: {unattributed}"
-    )
+    assert not unattributed, f"these directories are attributed to nobody in PROVENANCE.md: {unattributed}"
 
 
 # --------------------------------------------------------------- stem resolution

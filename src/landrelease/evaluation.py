@@ -27,7 +27,7 @@ depends on geopandas and shapely where this module deliberately does not.
 from __future__ import annotations
 
 import logging
-from typing import Callable, Dict, List, Optional, Sequence, Tuple
+from collections.abc import Callable, Sequence
 
 import numpy as np
 import pandas as pd
@@ -118,7 +118,7 @@ def gate_metrics(y, pred) -> dict[str, object]:
     return {**metrics_from_counts(counts), "confusion_matrix": counts}
 
 
-def clf_metrics(y, pred, prob: Optional[Sequence[float]] = None) -> Dict[str, float]:
+def clf_metrics(y, pred, prob: Sequence[float] | None = None) -> dict[str, float]:
     """Binary classification metrics; probability-based metrics added when ``prob`` given.
 
     Carries the gate metrics of :func:`gate_metrics` as well. ``pod`` duplicates ``recall`` by
@@ -126,7 +126,7 @@ def clf_metrics(y, pred, prob: Optional[Sequence[float]] = None) -> Dict[str, fl
     its audience uses without anyone recomputing anything.
     """
     y = np.asarray(y)
-    res: Dict[str, float] = {
+    res: dict[str, float] = {
         "f1_macro": float(f1_score(y, pred, average="macro", zero_division=0)),
         "precision": float(precision_score(y, pred, zero_division=0)),
         "recall": float(recall_score(y, pred, zero_division=0)),
@@ -151,7 +151,7 @@ def as_ranking(values: dict[str, float] | None) -> list[dict[str, object]] | Non
     """
     if values is None:
         return None
-    ordered = sorted(values.items(), key=lambda kv: (-np.inf if np.isnan(kv[1]) else kv[1]), reverse=True)
+    ordered = sorted(values.items(), key=lambda kv: -np.inf if np.isnan(kv[1]) else kv[1], reverse=True)
     out: list[dict[str, object]] = []
     for name, value in ordered:
         entry: dict[str, object] = {"feature": name, "value": float(value)}
@@ -197,7 +197,7 @@ def _fit(model, X, y, coords=None):
     return model
 
 
-def positive_proba(model, X, coords=None) -> Optional[np.ndarray]:
+def positive_proba(model, X, coords=None) -> np.ndarray | None:
     """Probability of class 1, whichever interface the estimator offers."""
     if hasattr(model, "positive_proba"):
         return np.asarray(model.positive_proba(X, coords) if _needs_coords(model) else model.positive_proba(X))
@@ -210,7 +210,7 @@ def positive_proba(model, X, coords=None) -> Optional[np.ndarray]:
     return None
 
 
-def _score(model, X, y, coords=None, threshold: float = 0.5) -> Dict[str, float]:
+def _score(model, X, y, coords=None, threshold: float = 0.5) -> dict[str, float]:
     prob = positive_proba(model, X, coords)
     if prob is None:  # pragma: no cover - every estimator in the registry has predict_proba
         pred = model.predict(X)
@@ -228,12 +228,12 @@ def spatial_cross_validate(
     groups: np.ndarray,
     n_splits: int = 5,
     threshold: float = 0.5,
-    coords: Optional[np.ndarray] = None,
+    coords: np.ndarray | None = None,
     importance: bool = False,
     importance_repeats: int = 5,
     importance_metric: str = "roc_auc",
     seed: int = 0,
-) -> Dict[str, object]:
+) -> dict[str, object]:
     """Run group-aware CV and return aggregate + per-fold metrics.
 
     ``model_factory`` must return a fresh, unfitted estimator on every call. The number of
@@ -253,7 +253,7 @@ def spatial_cross_validate(
     n_groups = len(np.unique(groups))
     n_splits = max(2, min(int(n_splits), n_groups))
 
-    fold_metrics: List[Dict[str, float]] = []
+    fold_metrics: list[dict[str, float]] = []
     fold_importances: list[dict[str, float]] = []
     gkf = GroupKFold(n_splits=n_splits)
     for train_idx, test_idx in gkf.split(np.zeros(len(y)), y, groups):
@@ -326,6 +326,7 @@ def _permutation_block(
     """
     threshold_free = metric in THRESHOLD_FREE_SCORERS
     keys = sorted(set().union(*(f.keys() for f in fold_importances))) if fold_importances else []
+
     def _values(key: str) -> list[float]:
         return [f[key] for f in fold_importances if key in f and not np.isnan(f[key])]
 
@@ -359,7 +360,7 @@ def _averageable(value) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
-def _aggregate(folds: List[Dict[str, float]], fn) -> Dict[str, float]:
+def _aggregate(folds: list[dict[str, float]], fn) -> dict[str, float]:
     """Mean or standard deviation per metric, over the folds that defined it.
 
     Only real scalars are averaged. The confusion matrix is a mapping and is pooled instead
@@ -391,7 +392,7 @@ def _fold_counts(folds: list[dict[str, float]]) -> dict[str, int]:
 # --------------------------------------------------------------------------- sampling-strategy matrix
 
 
-def dataset_masks(features: pd.DataFrame) -> Dict[str, np.ndarray]:
+def dataset_masks(features: pd.DataFrame) -> dict[str, np.ndarray]:
     """Row masks for each negative-sampling dataset the paper compares.
 
     Every dataset carries *all* the positives - they are the same confirmed hazardous areas
@@ -407,7 +408,7 @@ def dataset_masks(features: pd.DataFrame) -> Dict[str, np.ndarray]:
     if kind is None:  # older feature tables only recorded the source
         kind = np.where(is_pos, POSITIVE, np.where(source == RANDOM, RANDOM, HARD))
 
-    masks: Dict[str, np.ndarray] = {}
+    masks: dict[str, np.ndarray] = {}
     hard_sources = sorted({s for s, k in zip(source, kind) if k == HARD})
     if (source == RANDOM).any():
         masks[RANDOM] = is_pos | (source == RANDOM)
@@ -428,7 +429,7 @@ def strategy_matrix(
     test_fraction: float = 0.25,
     seed: int = 0,
     threshold: float = 0.5,
-) -> Dict[str, Dict[str, Dict[str, float]]]:
+) -> dict[str, dict[str, dict[str, float]]]:
     """Train on each sampling dataset and test on every one (paper Fig. 7 and 8).
 
     A single spatially-blocked train/test partition is drawn first and *then* intersected with
@@ -442,14 +443,14 @@ def strategy_matrix(
     train_mask, test_mask = blocked_holdout(groups, test_fraction=test_fraction, seed=seed)
     masks = dataset_masks(features)
 
-    results: Dict[str, Dict[str, Dict[str, float]]] = {}
+    results: dict[str, dict[str, dict[str, float]]] = {}
     for train_name, train_dataset in masks.items():
         rows = np.flatnonzero(train_dataset & train_mask)
         if len(np.unique(y_all[rows])) < 2:
             log.warning("training dataset %r has a single class after the split; skipped", train_name)
             continue
         model = _fit(model_factory(), _take(X_all, rows), y_all[rows], coords_all[rows])
-        per_test: Dict[str, Dict[str, float]] = {}
+        per_test: dict[str, dict[str, float]] = {}
         for test_name, test_dataset in masks.items():
             test_rows = np.flatnonzero(test_dataset & test_mask)
             if len(np.unique(y_all[test_rows])) < 2:
@@ -462,7 +463,7 @@ def strategy_matrix(
     return results
 
 
-def blocked_holdout(groups: np.ndarray, test_fraction: float = 0.25, seed: int = 0) -> Tuple[np.ndarray, np.ndarray]:
+def blocked_holdout(groups: np.ndarray, test_fraction: float = 0.25, seed: int = 0) -> tuple[np.ndarray, np.ndarray]:
     """Split whole spatial blocks into a train and a test mask."""
     groups = np.asarray(groups)
     unique = np.unique(groups)
@@ -494,7 +495,7 @@ def study_area_evaluation(
     feature_columns: Sequence[str],
     bounds: Sequence[float],
     threshold: float = 0.5,
-) -> Dict[str, object]:
+) -> dict[str, object]:
     """Train on everything outside a study area, test on everything inside it.
 
     This is the paper's uncharted-area experiment: the model never sees a single point from
@@ -508,7 +509,7 @@ def study_area_evaluation(
 
     train_rows = np.flatnonzero(~inside)
     test_rows = np.flatnonzero(inside)
-    summary: Dict[str, object] = {
+    summary: dict[str, object] = {
         "n_train": len(train_rows),
         "n_test": len(test_rows),
         "n_test_positive": int((y[test_rows] == 1).sum()) if len(test_rows) else 0,
@@ -525,7 +526,7 @@ def study_area_evaluation(
 # --------------------------------------------------------------------------- diagnostics
 
 
-def variance_inflation_factors(frame: pd.DataFrame, columns: Optional[Sequence[str]] = None) -> Dict[str, float]:
+def variance_inflation_factors(frame: pd.DataFrame, columns: Sequence[str] | None = None) -> dict[str, float]:
     """VIF per numeric column (paper Table 2): ``1 / (1 - R^2)`` of that column on the rest.
 
     A VIF above 5-10 flags multicollinearity, which is what makes Logistic Regression
@@ -533,10 +534,12 @@ def variance_inflation_factors(frame: pd.DataFrame, columns: Optional[Sequence[s
     Columns are standardised first so the least-squares fit stays well conditioned, and a
     constant column returns ``inf`` rather than dividing by zero.
     """
-    columns = list(columns) if columns is not None else [c for c in frame.columns if pd.api.types.is_numeric_dtype(frame[c])]
+    columns = (
+        list(columns) if columns is not None else [c for c in frame.columns if pd.api.types.is_numeric_dtype(frame[c])]
+    )
     data = frame[columns].apply(pd.to_numeric, errors="coerce")
     data = data.dropna()
-    out: Dict[str, float] = {}
+    out: dict[str, float] = {}
     if len(data) <= len(columns) + 1:
         log.warning("not enough complete rows (%d) to compute VIF for %d columns", len(data), len(columns))
         return {c: float("nan") for c in columns}
@@ -566,12 +569,12 @@ def permutation_importance(
     model,
     X: pd.DataFrame,
     y,
-    coords: Optional[np.ndarray] = None,
-    columns: Optional[Sequence[str]] = None,
+    coords: np.ndarray | None = None,
+    columns: Sequence[str] | None = None,
     n_repeats: int = 5,
     seed: int = 0,
     metric: str = "roc_auc",
-) -> Dict[str, float]:
+) -> dict[str, float]:
     """Drop in ``metric`` when a column is shuffled - a model-agnostic importance.
 
     Shuffling the *raw* column rather than an encoded one keeps a one-hot-expanded categorical
@@ -588,7 +591,7 @@ def permutation_importance(
     baseline = _score(model, X, y, coords).get(metric)
     if baseline is None:
         return {}
-    out: Dict[str, float] = {}
+    out: dict[str, float] = {}
     for column in columns:
         drops = []
         for _ in range(n_repeats):
@@ -601,7 +604,7 @@ def permutation_importance(
     return dict(sorted(out.items(), key=lambda kv: kv[1], reverse=True))
 
 
-def impurity_importance(model) -> Optional[Dict[str, float]]:
+def impurity_importance(model) -> dict[str, float] | None:
     """Built-in importances of a tree model, keyed by encoded feature name (Tables 3 and 4)."""
     estimator = getattr(model, "estimator", model)
     importances = getattr(estimator, "feature_importances_", None)
@@ -645,7 +648,7 @@ def risk_level_names(codes: Sequence[int]) -> np.ndarray:
     return np.where((codes >= 0) & (codes < len(names)), names[np.clip(codes, 0, len(names) - 1)], None)
 
 
-def risk_distribution(codes: Sequence[int]) -> Dict[str, float]:
+def risk_distribution(codes: Sequence[int]) -> dict[str, float]:
     """Share of points in each risk band (paper Fig. 18)."""
     codes = np.asarray(codes, dtype=int)
     valid = codes[codes >= 0]

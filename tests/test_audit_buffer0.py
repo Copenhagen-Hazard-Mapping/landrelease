@@ -37,9 +37,7 @@ def audit():
 
 
 def _write(path, geoms, props=None):
-    features = [
-        {"type": "Feature", "properties": dict(props or {}), "geometry": mapping(g)} for g in geoms
-    ]
+    features = [{"type": "Feature", "properties": dict(props or {}), "geometry": mapping(g)} for g in geoms]
     path.write_text(json.dumps({"type": "FeatureCollection", "features": features}))
     return path
 
@@ -66,13 +64,16 @@ def test_make_valid_output_shows_no_shortfall(audit, tmp_path):
 
 def test_repair_stamps_require_a_non_null_value(audit, tmp_path):
     """The parser emits these keys as null on every record; presence alone means nothing."""
-    null_stamped = _write(tmp_path / "null.geojson", [BOWTIE.buffer(0)],
-                          {"areaBeforeRepair": None, "areaAfterRepair": None})
+    null_stamped = _write(
+        tmp_path / "null.geojson", [BOWTIE.buffer(0)], {"areaBeforeRepair": None, "areaAfterRepair": None}
+    )
     assert audit.audit_file(null_stamped)["repair_stamped"] == 0
 
-    real_stamped = _write(tmp_path / "real.geojson", [make_valid(BOWTIE)],
-                          {"areaBeforeRepair": 2500.0, "areaAfterRepair": 5000.0,
-                           "geometryRepair": "make_valid"})
+    real_stamped = _write(
+        tmp_path / "real.geojson",
+        [make_valid(BOWTIE)],
+        {"areaBeforeRepair": 2500.0, "areaAfterRepair": 5000.0, "geometryRepair": "make_valid"},
+    )
     assert audit.audit_file(real_stamped)["repair_stamped"] == 1
 
 
@@ -100,8 +101,14 @@ def test_high_precision_vertices_flag_computed_intersections(audit):
 
 def test_missing_geometry_does_not_crash(audit, tmp_path):
     path = tmp_path / "null_geom.geojson"
-    path.write_text(json.dumps({"type": "FeatureCollection", "features": [
-        {"type": "Feature", "properties": {"hazardId": "X"}, "geometry": None}]}))
+    path.write_text(
+        json.dumps(
+            {
+                "type": "FeatureCollection",
+                "features": [{"type": "Feature", "properties": {"hazardId": "X"}, "geometry": None}],
+            }
+        )
+    )
     result = audit.audit_file(path)
     assert result["n_features"] == 1
     assert result["rows"][0]["area_geom"] is None

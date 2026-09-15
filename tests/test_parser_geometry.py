@@ -97,10 +97,16 @@ def test_areas_are_reported_in_metres_not_degrees(parser):
 
 def test_self_intersecting_is_a_soft_flag_not_a_quarantine_gate(parser):
     """Recoverable geometry must not be dropped — that would discard usable hazard areas."""
-    hard = ("degenerate_ring", "insufficient_vertices", "outside_PLACE_bbox",
-            "docx_coordinates_all_identical", "area_mismatch", "reader_error")
+    hard = (
+        "degenerate_ring",
+        "insufficient_vertices",
+        "outside_PLACE_bbox",
+        "docx_coordinates_all_identical",
+        "area_mismatch",
+        "reader_error",
+    )
     source = PARSER.read_text()
-    hard_line = source[source.index("    HARD = ("):source.index("    is_hard =")]
+    hard_line = source[source.index("    HARD = (") : source.index("    is_hard =")]
     assert "self_intersecting" not in hard_line
     assert "likely_corridor" not in hard_line
     for name in hard:
@@ -172,9 +178,7 @@ def test_point_shaped_but_unplaceable_labels_become_neither(parser, raw):
     assert carried == raw.strip(), "the raw string must be carried through unchanged"
 
 
-@pytest.mark.parametrize(
-    "raw", ["MPC", "PJ", "P.P", "UXO", "Mortar 120mm", "PRESURE PLATE", "عبوه ناسيفه"]
-)
+@pytest.mark.parametrize("raw", ["MPC", "PJ", "P.P", "UXO", "Mortar 120mm", "PRESURE PLATE", "عبوه ناسيفه"])
 def test_genuine_finding_types_still_reach_findings(parser, raw):
     """The guard must not swallow real contamination records."""
     assert parser.classify_label(raw)[0] == "finding"

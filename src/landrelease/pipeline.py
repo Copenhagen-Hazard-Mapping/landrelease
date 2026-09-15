@@ -22,7 +22,7 @@ import logging
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 import geopandas as gpd
 import joblib
@@ -81,8 +81,7 @@ def _model_path(models_dir: Path, model_name: str) -> Path:
     """
     if not MODEL_NAME_RE.fullmatch(model_name or ""):
         raise ValueError(
-            f"invalid model name {model_name!r}: expected letters, digits, '_' or '-' "
-            f"(a model name, not a path)"
+            f"invalid model name {model_name!r}: expected letters, digits, '_' or '-' (a model name, not a path)"
         )
     base = models_dir.resolve()
     path = (base / f"{model_name}.joblib").resolve()
@@ -91,14 +90,14 @@ def _model_path(models_dir: Path, model_name: str) -> Path:
     return path
 
 
-def _write_model(bundle: Dict[str, Any], path: Path) -> Path:
+def _write_model(bundle: dict[str, Any], path: Path) -> Path:
     """Write a model bundle and record its digest beside it."""
     joblib.dump(bundle, path)
     path.with_suffix(path.suffix + DIGEST_SUFFIX).write_text(f"{_sha256(path)}  {path.name}\n")
     return path
 
 
-def _load_model(path: Path) -> Dict[str, Any]:
+def _load_model(path: Path) -> dict[str, Any]:
     """Load a model bundle, verifying the digest written beside it.
 
     ``joblib.load`` is ``pickle.load``: it runs code from the file. The digest does not make
@@ -126,9 +125,9 @@ def _load_model(path: Path) -> Dict[str, Any]:
 
 @dataclass
 class PipelineResult:
-    metrics: Dict[str, dict] = field(default_factory=dict)
-    model_paths: Dict[str, Path] = field(default_factory=dict)
-    predictions_path: Optional[Path] = None
+    metrics: dict[str, dict] = field(default_factory=dict)
+    model_paths: dict[str, Path] = field(default_factory=dict)
+    predictions_path: Path | None = None
 
 
 def _now() -> str:
@@ -145,7 +144,7 @@ class Pipeline:
         self.run_id = f"{_development_fingerprint(cfg)}-{_run_stamp()}"
         self._input_provenance_cache: tuple[dict[str, str | None], dict[str, dict[str, Any]]] | None = None
         self.cfg = cfg
-        self._crs: Optional[str] = None
+        self._crs: str | None = None
 
     @property
     def crs(self) -> str:
@@ -265,14 +264,14 @@ class Pipeline:
         sampling.save_samples(samples, self.cfg)
         return samples
 
-    def run_features(self, samples: Optional[gpd.GeoDataFrame] = None) -> pd.DataFrame:
+    def run_features(self, samples: gpd.GeoDataFrame | None = None) -> pd.DataFrame:
         if samples is None:
             samples = sampling.load_samples(self.cfg)
         feats = F.build_features(self.cfg, samples)
         F.save_features(feats, self.cfg)
         return feats
 
-    def run_training(self, features: Optional[pd.DataFrame] = None, feature_set: Optional[str] = None) -> PipelineResult:
+    def run_training(self, features: pd.DataFrame | None = None, feature_set: str | None = None) -> PipelineResult:
         if features is None:
             features = F.load_features(self.cfg)
         feature_set = feature_set or self.cfg.features.feature_set
@@ -354,9 +353,7 @@ class Pipeline:
 
         envelope = {
             "schema": "landrelease/metrics/1",
-            **self._artefact_header(
-                self.run_id, self.cfg.evaluation.threshold, self.cfg.evaluation.risk_thresholds
-            ),
+            **self._artefact_header(self.run_id, self.cfg.evaluation.threshold, self.cfg.evaluation.risk_thresholds),
             "feature_set": feature_set,
             "label_state_counts": _label_state_counts(clean),
             "n_samples": len(clean),
@@ -404,11 +401,11 @@ class Pipeline:
             )
         return str(bundle["run_id"]), threshold, bands
 
-    def run_predict(self, model_name: Optional[str] = None) -> Path:
+    def run_predict(self, model_name: str | None = None) -> Path:
         model_name = model_name or self.cfg.models.enabled[0]
         bundle = _load_model(_model_path(self.cfg.path("models"), model_name))
         model = bundle["model"]
-        cols: List[str] = bundle["feature_columns"]
+        cols: list[str] = bundle["feature_columns"]
         run_id, threshold, thresholds = self._operating_point(bundle, model_name)
 
         grid = self._prediction_grid()
@@ -514,7 +511,7 @@ class Pipeline:
         return result
 
     # ------------------------------------------------------------------ experiments
-    def run_experiments(self, features: Optional[pd.DataFrame] = None, *, holdout: bool = False) -> Dict[str, Any]:
+    def run_experiments(self, features: pd.DataFrame | None = None, *, holdout: bool = False) -> dict[str, Any]:
         """Reproduce the paper's experiment structure over the configured models.
 
         Three axes are covered: negative-sampling strategy (train dataset x test dataset),
@@ -543,7 +540,7 @@ class Pipeline:
         if features is None:
             features = F.load_features(self.cfg)
 
-        report: Dict[str, Any] = {
+        report: dict[str, Any] = {
             "created_utc": _now(),
             "crs": str(self.crs),
             "n_samples": len(features),
@@ -576,7 +573,9 @@ class Pipeline:
             log.info(
                 "holding out %d of %d row(s) across %d study area(s); every tuning number below "
                 "is computed without them",
-                int(in_holdout.sum()), len(features), len(areas),
+                int(in_holdout.sum()),
+                len(features),
+                len(areas),
             )
             if len(development) == 0:
                 raise ValueError("every sample falls inside a study area; nothing is left to develop on")
@@ -673,7 +672,8 @@ class Pipeline:
                         "this holdout has been scored %d time(s) before (see %s). Each look at a "
                         "different candidate is another round of selection pressure on a set that "
                         "is meant to be untouched; report the count alongside the metric.",
-                        prior, self.cfg.path("holdout_log"),
+                        prior,
+                        self.cfg.path("holdout_log"),
                     )
 
             # Exported as a ranking beside the importances: multicollinearity is what makes a
@@ -686,9 +686,7 @@ class Pipeline:
             # memorisation rather than reliance; and for the graph models it does not even do
             # that, because the training points stay in the model's spatial context and hand
             # the unpermuted value straight back to its own permuted copy.
-            train_mask, test_mask = E.blocked_holdout(
-                groups, test_fraction=0.25, seed=self.cfg.project.seed
-            )
+            train_mask, test_mask = E.blocked_holdout(groups, test_fraction=0.25, seed=self.cfg.project.seed)
             train_rows = np.flatnonzero(train_mask)
             test_rows = np.flatnonzero(test_mask)
             model = build_model(self.cfg, reference, feature_set).fit(
@@ -740,7 +738,7 @@ class Pipeline:
             inside |= E.points_in_bounds(features["x"], features["y"], self._area_bounds(area))
         return inside
 
-    def _record_holdout_evaluation(self, entry: Dict[str, Any]) -> int:
+    def _record_holdout_evaluation(self, entry: dict[str, Any]) -> int:
         """Append one evaluation to the audit log; return how many preceded it.
 
         Append-only and one JSON object per line, so a partly written file costs at most the
@@ -748,7 +746,7 @@ class Pipeline:
         """
         path = self.cfg.path("holdout_log")
         path.parent.mkdir(parents=True, exist_ok=True)
-        previous: List[Dict[str, Any]] = []
+        previous: list[dict[str, Any]] = []
         if path.exists():
             for line in path.read_text().splitlines():
                 line = line.strip()
@@ -787,7 +785,7 @@ class Pipeline:
     #: Edge densification (in source-CRS units) applied before reprojecting study-area bounds.
     _AREA_DENSIFY_STEPS = 100
 
-    def _area_bounds(self, area) -> List[float]:
+    def _area_bounds(self, area) -> list[float]:
         """Study-area bounds in the metric CRS, converting from lon/lat when declared.
 
         The edges of a lon/lat rectangle are not straight lines in a projected CRS, and their
@@ -808,7 +806,9 @@ class Pipeline:
 
     def _prediction_grid(self) -> gpd.GeoDataFrame:
         boundary = io.read_vec(self.cfg.path("boundary"), crs=self.crs)
-        area = boundary.geometry.union_all() if hasattr(boundary.geometry, "union_all") else boundary.geometry.unary_union
+        area = (
+            boundary.geometry.union_all() if hasattr(boundary.geometry, "union_all") else boundary.geometry.unary_union
+        )
         minx, miny, maxx, maxy = area.bounds
         step = self.cfg.predict.grid_resolution_m
         xs = np.arange(minx + step / 2, maxx, step)
@@ -869,7 +869,7 @@ def _run_stamp() -> str:
     return _dt.datetime.now(_dt.UTC).strftime("%Y%m%dT%H%M%SZ")
 
 
-def _label_state_counts(frame: pd.DataFrame) -> Dict[str, int]:
+def _label_state_counts(frame: pd.DataFrame) -> dict[str, int]:
     """Positives broken down by the evidence behind them, so a metric can be read in context."""
     if sampling.LABEL_STATE_COL not in frame.columns:
         return {}

@@ -384,7 +384,9 @@ def select_tiles(
     )
 
 
-def download_tiles(selection: TileSelection, destination: Path, fetch_to: Callable[[str, Path], Path] = download) -> tuple[list[Path], list[str]]:
+def download_tiles(
+    selection: TileSelection, destination: Path, fetch_to: Callable[[str, Path], Path] = download
+) -> tuple[list[Path], list[str]]:
     """Fetch every tile of a selection, returning the written files and the URLs used.
 
     Progress is logged rather than printed: nine tiles is minutes of wall clock, and a silent
@@ -513,15 +515,10 @@ def worldpop_url(iso3: str, variant: str, year: int, release: str = WORLDPOP_REL
     if variant not in WORLDPOP_VARIANTS:
         raise ValueError(f"unknown variant {variant!r}; expected one of {sorted(WORLDPOP_VARIANTS)}")
     if int(year) not in WORLDPOP_YEARS:
-        raise ValueError(
-            f"{release} covers {WORLDPOP_YEARS.start}-{WORLDPOP_YEARS.stop - 1}, not {year}"
-        )
+        raise ValueError(f"{release} covers {WORLDPOP_YEARS.start}-{WORLDPOP_YEARS.stop - 1}, not {year}")
     token = WORLDPOP_VARIANTS[variant]
     name = f"{code.lower()}_pop_{year}_{token}_100m_{release}_{WORLDPOP_FILE_VERSION}.tif"
-    return (
-        f"{WORLDPOP_BASE}/{release}/{year}/{code}/{WORLDPOP_FILE_VERSION}"
-        f"/100m/{variant}/{name}"
-    )
+    return f"{WORLDPOP_BASE}/{release}/{year}/{code}/{WORLDPOP_FILE_VERSION}/100m/{variant}/{name}"
 
 
 #: Matches a release directory in the series index, e.g. ``href="R2024B/"``. The listing is
@@ -550,14 +547,11 @@ def validate_release(release: str, fetch: Callable[[str], bytes] = read_url) -> 
     """
     releases = available_releases(fetch=fetch)
     if release not in releases:
-        raise ValueError(
-            f"WorldPop release {release!r} is not published. Available: {', '.join(releases)}."
-        )
+        raise ValueError(f"WorldPop release {release!r} is not published. Available: {', '.join(releases)}.")
     newer = [name for name in releases if name > release]
     if newer:
         log.warning(
-            "%s is not the newest release; %s also published. Retained deliberately - see "
-            "docs/rasters-provenance.md.",
+            "%s is not the newest release; %s also published. Retained deliberately - see docs/rasters-provenance.md.",
             release,
             ", ".join(newer),
         )
@@ -924,7 +918,9 @@ def _written_fields(path: Path) -> dict[str, object]:
 # --------------------------------------------------------------------------- the two rasters
 
 
-def build_elevation(extent: Extent, cfg: Config, workdir: Path, fetch: Callable[[str], bytes] = read_url) -> tuple[Path, dict[str, object]]:
+def build_elevation(
+    extent: Extent, cfg: Config, workdir: Path, fetch: Callable[[str], bytes] = read_url
+) -> tuple[Path, dict[str, object]]:
     """Fetch, mosaic, reproject, clip and write the elevation model."""
     selection = select_tiles(extent.bbox_wgs84, fetch=fetch)
     paths, urls = download_tiles(selection, workdir)
@@ -944,9 +940,7 @@ def build_elevation(extent: Extent, cfg: Config, workdir: Path, fetch: Callable[
         "urls": urls,
         "tiles": list(selection.tiles),
         "fallback": (
-            {"preferred": "GLO-30", "missing": list(selection.missing_from_preferred)}
-            if selection.fell_back
-            else None
+            {"preferred": "GLO-30", "missing": list(selection.missing_from_preferred)} if selection.fell_back else None
         ),
         "downloaded_utc": _utc_now(),
         "notes": [DSM_NOTE],
@@ -1069,10 +1063,14 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
             "beside observations. See docs/rasters-provenance.md."
         ),
     )
-    parser.add_argument("--config", type=Path, required=True, help="workspace config (supplies boundary and crs_metric)")
+    parser.add_argument(
+        "--config", type=Path, required=True, help="workspace config (supplies boundary and crs_metric)"
+    )
     parser.add_argument("--country", required=True, help="ISO 3166-1 alpha-3 code, e.g. PLACE")
     parser.add_argument("--variant", required=True, choices=sorted(WORLDPOP_VARIANTS), help="WorldPop 100 m variant")
-    parser.add_argument("--year", type=int, required=True, help=f"WorldPop year, {WORLDPOP_YEARS.start}-{WORLDPOP_YEARS.stop - 1}")
+    parser.add_argument(
+        "--year", type=int, required=True, help=f"WorldPop year, {WORLDPOP_YEARS.start}-{WORLDPOP_YEARS.stop - 1}"
+    )
     parser.add_argument("--release", default=WORLDPOP_RELEASE, help=f"WorldPop release (default: {WORLDPOP_RELEASE})")
     parser.add_argument(
         "--boundary",
@@ -1081,7 +1079,9 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         help="boundary layer to use instead of the configured one, for trying an extent",
     )
     parser.add_argument("--margin-m", type=float, default=None, help="buffer in metres (default: one grid cell)")
-    parser.add_argument("--out-dir", type=Path, default=None, help="where the sidecar goes (default: beside the rasters)")
+    parser.add_argument(
+        "--out-dir", type=Path, default=None, help="where the sidecar goes (default: beside the rasters)"
+    )
     parser.add_argument("--dry-run", action="store_true", help="enumerate and validate, download nothing")
     parser.add_argument("--verbose", action="store_true")
     return parser.parse_args(argv)

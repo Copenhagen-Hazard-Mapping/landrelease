@@ -11,8 +11,8 @@ target CRS, which keeps all downstream geometry in the metric CRS declared in th
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable, Sequence
 from pathlib import Path
-from typing import Iterable, List, Optional, Sequence, Tuple
 
 import geopandas as gpd
 import numpy as np
@@ -89,7 +89,7 @@ def repair_geometries(gdf: gpd.GeoDataFrame, label: str = "layer") -> gpd.GeoDat
     return gdf
 
 
-def read_vec(path: str | Path, crs: Optional[str] = None, repair: bool = True) -> gpd.GeoDataFrame:
+def read_vec(path: str | Path, crs: str | None = None, repair: bool = True) -> gpd.GeoDataFrame:
     """Read a vector file, repairing invalid geometry and optionally reprojecting to ``crs``."""
     path = Path(path)
     gdf = gpd.read_file(path)
@@ -103,7 +103,7 @@ def read_vec(path: str | Path, crs: Optional[str] = None, repair: bool = True) -
     return gdf
 
 
-def read_field_values(path: str | Path, field: str) -> Optional[List]:
+def read_field_values(path: str | Path, field: str) -> list | None:
     """Values of a single attribute, or ``None`` when the layer has no such field.
 
     Reads one column and no geometry, which is what makes it cheap enough to run as a
@@ -158,7 +158,7 @@ def _driver_for(path: Path) -> str:
 # --------------------------------------------------------------------------- rasters
 
 
-def write_raster(path: str | Path, array: np.ndarray, transform: Affine, crs: str, nodata: Optional[float] = None) -> Path:
+def write_raster(path: str | Path, array: np.ndarray, transform: Affine, crs: str, nodata: float | None = None) -> Path:
     """Write a single-band float32 raster."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -179,12 +179,12 @@ def write_raster(path: str | Path, array: np.ndarray, transform: Affine, crs: st
     return path
 
 
-def sample_raster(path: str | Path, xy: Sequence[Tuple[float, float]]) -> np.ndarray:
+def sample_raster(path: str | Path, xy: Sequence[tuple[float, float]]) -> np.ndarray:
     """Sample band-1 raster values at the given ``(x, y)`` coordinates.
 
     Points outside the raster (or on nodata) are returned as ``np.nan``.
     """
-    coords: List[Tuple[float, float]] = [(float(x), float(y)) for x, y in xy]
+    coords: list[tuple[float, float]] = [(float(x), float(y)) for x, y in xy]
     if not coords:
         return np.empty(0, dtype="float64")
     with rasterio.open(Path(path)) as src:
@@ -195,7 +195,7 @@ def sample_raster(path: str | Path, xy: Sequence[Tuple[float, float]]) -> np.nda
     return values
 
 
-def read_raster(path: str | Path) -> Tuple[np.ndarray, Affine, Optional[str]]:
+def read_raster(path: str | Path) -> tuple[np.ndarray, Affine, str | None]:
     """Read band-1 of a raster as ``(array, transform, crs)`` with nodata as NaN."""
     with rasterio.open(Path(path)) as src:
         array = src.read(1).astype("float64")

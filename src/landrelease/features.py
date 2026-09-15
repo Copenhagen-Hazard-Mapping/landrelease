@@ -30,7 +30,6 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
 
 import geopandas as gpd
 import numpy as np
@@ -54,11 +53,11 @@ UNKNOWN = "unknown"
 class FeatureSpec:
     """The columns a model consumes, split by dtype so the encoder can be built from it."""
 
-    numeric: List[str] = field(default_factory=list)
-    categorical: List[str] = field(default_factory=list)
+    numeric: list[str] = field(default_factory=list)
+    categorical: list[str] = field(default_factory=list)
 
     @property
-    def columns(self) -> List[str]:
+    def columns(self) -> list[str]:
         return list(self.numeric) + list(self.categorical)
 
     def __len__(self) -> int:  # pragma: no cover - trivial
@@ -73,14 +72,14 @@ def cat_column(layer: LayerCfg | str) -> str:
     return f"cat_{layer.name if isinstance(layer, LayerCfg) else layer}"
 
 
-def _layer_columns(layer: LayerCfg) -> Tuple[List[str], List[str]]:
+def _layer_columns(layer: LayerCfg) -> tuple[list[str], list[str]]:
     """``(numeric, categorical)`` column names contributed by one vector layer."""
     numeric = [dist_column(layer)] + list(layer.value_fields.keys())
     categorical = [cat_column(layer)] if layer.type_field else []
     return numeric, categorical
 
 
-def feature_spec(cfg: Config, feature_set: Optional[str] = None) -> FeatureSpec:
+def feature_spec(cfg: Config, feature_set: str | None = None) -> FeatureSpec:
     """Columns handed to the model for the requested feature set.
 
     ``base`` keeps only the layers/rasters flagged ``base: true`` (the paper's seven starred
@@ -89,8 +88,8 @@ def feature_spec(cfg: Config, feature_set: Optional[str] = None) -> FeatureSpec:
     wanted = feature_set or cfg.features.feature_set
     base_only = wanted == "base"
 
-    numeric: List[str] = []
-    categorical: List[str] = []
+    numeric: list[str] = []
+    categorical: list[str] = []
     for layer in cfg.features.layers:
         if base_only and not layer.base:
             continue
@@ -109,12 +108,12 @@ def feature_spec(cfg: Config, feature_set: Optional[str] = None) -> FeatureSpec:
     return FeatureSpec(numeric=numeric, categorical=categorical)
 
 
-def feature_columns(cfg: Config, feature_set: Optional[str] = None) -> List[str]:
+def feature_columns(cfg: Config, feature_set: str | None = None) -> list[str]:
     """Ordered feature-column names implied by the config (kept for backwards compatibility)."""
     return feature_spec(cfg, feature_set).columns
 
 
-def all_feature_columns(cfg: Config) -> List[str]:
+def all_feature_columns(cfg: Config) -> list[str]:
     """Every column the builder produces, regardless of the selected feature set."""
     return feature_spec(cfg, "expanded").columns
 
@@ -125,8 +124,8 @@ def all_feature_columns(cfg: Config) -> List[str]:
 def nearest_attributes(
     points: gpd.GeoDataFrame,
     layer: gpd.GeoDataFrame,
-    type_field: Optional[str] = None,
-    value_fields: Optional[Dict[str, str]] = None,
+    type_field: str | None = None,
+    value_fields: dict[str, str] | None = None,
 ) -> pd.DataFrame:
     """Distance to, and attributes of, the nearest feature of ``layer`` for each point.
 
@@ -223,18 +222,18 @@ class FeatureBuilder:
     through in chunks without re-reading (and re-indexing) the road network for every chunk.
     """
 
-    def __init__(self, cfg: Config, crs: Optional[str] = None):
+    def __init__(self, cfg: Config, crs: str | None = None):
         self.cfg = cfg
         self.crs = crs or self._resolve_crs()
-        self._vectors: Dict[str, Optional[gpd.GeoDataFrame]] = {}
-        self._slope: Optional[Tuple[np.ndarray, rasterio.Affine]] = None
+        self._vectors: dict[str, gpd.GeoDataFrame | None] = {}
+        self._slope: tuple[np.ndarray, rasterio.Affine] | None = None
 
     def _resolve_crs(self) -> str:
         reference = io.read_vec(self.cfg.path("hazards"))
         return crs_mod.resolve(self.cfg.project.crs_metric, reference, strict=self.cfg.project.strict_crs)
 
     # -------------------------------------------------------------- source access
-    def _vector(self, layer: LayerCfg) -> Optional[gpd.GeoDataFrame]:
+    def _vector(self, layer: LayerCfg) -> gpd.GeoDataFrame | None:
         if layer.name in self._vectors:
             return self._vectors[layer.name]
         path = self.cfg.path(layer.path_key)
@@ -252,7 +251,7 @@ class FeatureBuilder:
         self._vectors[layer.name] = gdf
         return gdf
 
-    def _slope_grid(self) -> Tuple[np.ndarray, rasterio.Affine]:
+    def _slope_grid(self) -> tuple[np.ndarray, rasterio.Affine]:
         if self._slope is None:
             elevation, transform, _ = io.read_raster(self.cfg.path("elevation"))
             self._slope = (slope_from_elevation(elevation, transform, self.cfg.features.slope_units), transform)
@@ -260,7 +259,7 @@ class FeatureBuilder:
 
     # -------------------------------------------------------------- computation
     @property
-    def columns(self) -> List[str]:
+    def columns(self) -> list[str]:
         return all_feature_columns(self.cfg)
 
     def transform(self, points: gpd.GeoDataFrame) -> pd.DataFrame:

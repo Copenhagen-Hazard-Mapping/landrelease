@@ -49,7 +49,7 @@ import json
 import math
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 try:
     from shapely.geometry import MultiPolygon, Polygon, shape
@@ -80,7 +80,7 @@ def decimals(value: float) -> int:
     return len(text.split(".")[1]) if "." in text else 0
 
 
-def rings(geom) -> List[List]:
+def rings(geom) -> list[list]:
     if isinstance(geom, Polygon):
         return [list(geom.exterior.coords)] + [list(r.coords) for r in geom.interiors]
     if isinstance(geom, MultiPolygon):
@@ -117,7 +117,7 @@ def high_precision_vertices(geom) -> int:
     return total
 
 
-def reported_area(props: Dict[str, Any]) -> Optional[float]:
+def reported_area(props: dict[str, Any]) -> float | None:
     for key in REPORTED_AREA_KEYS:
         value = props.get(key)
         if value is None:
@@ -131,10 +131,10 @@ def reported_area(props: Dict[str, Any]) -> Optional[float]:
     return None
 
 
-def audit_feature(feature: dict, index: int) -> Dict[str, Any]:
+def audit_feature(feature: dict, index: int) -> dict[str, Any]:
     props = feature.get("properties") or {}
     geom_json = feature.get("geometry")
-    out: Dict[str, Any] = {
+    out: dict[str, Any] = {
         "index": index,
         "id": props.get("hazardId") or props.get("polyId") or props.get("id"),
         "geometry_type": (geom_json or {}).get("type"),
@@ -162,7 +162,7 @@ def audit_feature(feature: dict, index: int) -> Dict[str, Any]:
     return out
 
 
-def audit_file(path: Path) -> Dict[str, Any]:
+def audit_file(path: Path) -> dict[str, Any]:
     payload = json.loads(path.read_text(encoding="utf-8"))
     features = payload.get("features") or []
     rows = [audit_feature(f, i) for i, f in enumerate(features)]
@@ -186,12 +186,12 @@ def audit_file(path: Path) -> Dict[str, Any]:
     }
 
 
-def _looks_like_degrees(rows: List[Dict[str, Any]]) -> bool:
+def _looks_like_degrees(rows: list[dict[str, Any]]) -> bool:
     areas = [r["area_geom"] for r in rows if r["area_geom"]]
     return bool(areas) and max(areas) < 1.0
 
 
-def report(result: Dict[str, Any], verbose: bool = False) -> None:
+def report(result: dict[str, Any], verbose: bool = False) -> None:
     print(f"\n=== {result['path']}")
     print(f"  features                        : {result['n_features']}")
     print(f"  stamped as repaired (fixed code): {result['repair_stamped']}")
@@ -224,7 +224,7 @@ def report(result: Dict[str, Any], verbose: bool = False) -> None:
         ratios = sorted(r["area_shortfall_ratio"] for r in shortfalls)
         under = [r for r in ratios if r < 0.9]
         print(f"\n  geometry area / reported area, over {len(ratios)} feature(s) carrying both:")
-        print(f"    min {ratios[0]:.3f}  median {ratios[len(ratios)//2]:.3f}  max {ratios[-1]:.3f}")
+        print(f"    min {ratios[0]:.3f}  median {ratios[len(ratios) // 2]:.3f}  max {ratios[-1]:.3f}")
         print(f"    below 0.9 (geometry smaller than reported): {len(under)}")
         print("    A dropped lobe would push this ratio down, but so would a dozen other")
         print("    things. Treat it as a screen, not a measurement.")

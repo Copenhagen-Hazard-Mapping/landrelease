@@ -10,9 +10,19 @@ import numpy as np
 from landrelease import io
 
 LAYERS = [
-    "boundary", "hazards", "roads", "waterways", "buildings",
-    "financial", "education", "airports", "health", "control_areas", "conflicts",
-    "elevation", "population",
+    "boundary",
+    "hazards",
+    "roads",
+    "waterways",
+    "buildings",
+    "financial",
+    "education",
+    "airports",
+    "health",
+    "control_areas",
+    "conflicts",
+    "elevation",
+    "population",
 ]
 
 
@@ -30,8 +40,12 @@ def test_hazard_polygons_are_valid_and_counted(scene):
 
 
 def test_categorical_layers_carry_their_type_field(scene):
-    for key, field in [("education", "amenity"), ("airports", "aeroway"), ("health", "amenity"),
-                       ("control_areas", "authority")]:
+    for key, field in [
+        ("education", "amenity"),
+        ("airports", "aeroway"),
+        ("health", "amenity"),
+        ("control_areas", "authority"),
+    ]:
         layer = io.read_vec(scene.path(key))
         assert field in layer.columns, f"{key} has no {field} column"
         assert layer[field].notna().all()

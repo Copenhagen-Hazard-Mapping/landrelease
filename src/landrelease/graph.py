@@ -19,8 +19,6 @@ literal reading and ``weight="none"`` gives the unweighted graph the paper calls
 
 from __future__ import annotations
 
-from typing import Tuple
-
 import numpy as np
 import scipy.sparse as sp
 from scipy.spatial import cKDTree
@@ -28,7 +26,7 @@ from scipy.spatial import cKDTree
 WEIGHT_MODES = ("inverse", "none", "raw")
 
 
-def knn_edges(coords: np.ndarray, k: int = 5) -> Tuple[np.ndarray, np.ndarray]:
+def knn_edges(coords: np.ndarray, k: int = 5) -> tuple[np.ndarray, np.ndarray]:
     """Directed edges from each point to its ``k`` nearest neighbours.
 
     Returns ``(edge_index, distances)`` where ``edge_index`` has shape ``(2, E)`` with the

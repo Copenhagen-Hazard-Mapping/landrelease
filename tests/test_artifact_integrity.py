@@ -199,8 +199,7 @@ def test_the_written_report_survives_a_round_trip(parser_module):
     writer = csv.DictWriter(buffer, fieldnames=list(row))
     writer.writeheader()
     writer.writerow(
-        {k: (parser_module.csv_safe(v) if k in parser_module.CSV_TEXT_COLUMNS else v)
-         for k, v in row.items()}
+        {k: (parser_module.csv_safe(v) if k in parser_module.CSV_TEXT_COLUMNS else v) for k, v in row.items()}
     )
     back = next(iter(csv.DictReader(io.StringIO(buffer.getvalue()))))
     assert back["files"] == "'=evil.pdf"
@@ -219,8 +218,8 @@ _GUARD_EXEMPT = "publication-guard-pattern"
 #: path that prompted this test named a developer, an employer and a client engagement, and
 #: pinned a suite of guard tests to one laptop, where they passed while skipping everywhere else.
 _IDENTIFYING = re.compile(  # publication-guard-pattern
-    r"/Users/|/home/[a-z]|[A-Za-z]:\\\\Users\\\\"          # publication-guard-pattern
-    r"|~/(?:Downloads|Documents|Desktop|Library)"     # publication-guard-pattern
+    r"/Users/|/home/[a-z]|[A-Za-z]:\\\\Users\\\\"  # publication-guard-pattern
+    r"|~/(?:Downloads|Documents|Desktop|Library)"  # publication-guard-pattern
 )
 
 #: Directories **this scanner alone** does not read. `specs/` is git-ignored, so nothing in it
@@ -236,7 +235,9 @@ _HOME_PATH_SCAN_SKIP = ("specs",)
 #: survey traverse quoted verbatim in a report, and record ids scattered through analysis
 #: notes. Coordinates are bounded to the corpus region so ordinary numbers do not trip it.
 _HAZARD_EVIDENCE = {
-    "MGRS grid reference": re.compile(r"\b\d{1,2}\s?[C-HJ-NP-X]\s?[A-HJ-NP-Z]{2}\s?\d{6,10}\b"),  # publication-guard-pattern
+    "MGRS grid reference": re.compile(
+        r"\b\d{1,2}\s?[C-HJ-NP-X]\s?[A-HJ-NP-Z]{2}\s?\d{6,10}\b"
+    ),  # publication-guard-pattern
     "coordinate in the corpus region": re.compile(r"\b(?:3[2-7]|4[2-8])\.\d{4,}"),  # publication-guard-pattern
     "hazard record id": re.compile(r"\bH[AZ][-_ ]?(?:CI[-_ ]?)?\d{3,6}\b"),
 }
@@ -246,9 +247,9 @@ _HAZARD_EVIDENCE = {
 #: reports, and the fabricated ids the provenance guard is tested against.
 _INVENTED = re.compile(
     r"38SLE\s?1234567890|3967890|312345"
-    r"|38SLE\s?100[0-4]0100[0-4]0"          # the invented traverse in guard_consolidation.md
-    r"|HA-[A-Z](?:\d{2})?\b"                # pseudonymised records in the reports
-    r"|HA-nnnn|H[AZ][-_ ](?:CI[-_ ]|CL[-_ ])?000\d"   # documented invented-id convention
+    r"|38SLE\s?100[0-4]0100[0-4]0"  # the invented traverse in guard_consolidation.md
+    r"|HA-[A-Z](?:\d{2})?\b"  # pseudonymised records in the reports
+    r"|HA-nnnn|H[AZ][-_ ](?:CI[-_ ]|CL[-_ ])?000\d"  # documented invented-id convention
     r"|SYN-"
 )
 
@@ -256,8 +257,7 @@ _INVENTED = re.compile(
 #: `NOTICE`, `.gitkeep` - and `.lock` covers `uv.lock`, which records resolved URLs and can
 #: carry an absolute `file://` path from a local override. `.gitignore` earns its place by
 #: being the file most likely to be edited under pressure, and the one whose failure is silent.
-_SCAN_SUFFIXES = {"", ".py", ".yaml", ".yml", ".toml", ".md", ".json", ".jsonl", ".cfg", ".txt",
-                  ".ipynb", ".lock"}
+_SCAN_SUFFIXES = {"", ".py", ".yaml", ".yml", ".toml", ".md", ".json", ".jsonl", ".cfg", ".txt", ".ipynb", ".lock"}
 #: Directories the content scanners do not descend into. Named by *kind*, not by tool: any
 #: hidden directory is machine-local by convention and is never published (asserted by
 #: `test_no_hidden_directory_is_tracked`), so listing individual editor or agent directories
@@ -335,7 +335,9 @@ def test_no_absolute_home_path_is_committed():
 #: are schema rather than evidence, so those are not scanned.
 _PLACE_NAMES = re.compile(  # publication-guard-pattern
     r"\b(PLACE|PLACE|PLACE|PLACE|PLACE|PLACE|PLACE|PLACE|PLACE|PLACE|PLACE"  # publication-guard-pattern
-    r"|Tal\s*Al?reem)\b", re.IGNORECASE)  # publication-guard-pattern
+    r"|Tal\s*Al?reem)\b",
+    re.IGNORECASE,
+)  # publication-guard-pattern
 
 _PLACE_SCAN_ROOTS = ("reports", "src", "parser", "scripts", "tests", "configs", "workspaces")
 
@@ -375,8 +377,7 @@ def test_no_hazard_evidence_is_committed():
                 match = pattern.search(line)
                 if match and not _INVENTED.search(line):
                     offenders.append(
-                        f"{path.relative_to(REPO)}:{number}: {label}: {match.group(0)!r}"
-                        f"  in: {line.strip()[:70]}"
+                        f"{path.relative_to(REPO)}:{number}: {label}: {match.group(0)!r}  in: {line.strip()[:70]}"
                     )
     assert not offenders, (
         "hazard evidence must not be committed. Replace it with an invented value, withhold "
@@ -385,6 +386,7 @@ def test_no_hazard_evidence_is_committed():
 
 
 # --------------------------------------------------------------- what a clone receives
+
 
 def _ignore_rules():
     """The deny rules, read from `.gitignore` rather than restated here.
@@ -420,9 +422,10 @@ def _published_paths(probe_dir):
 
     def run(*args, git_dir):
         result = subprocess.run(
-            ["git", "-c", "core.excludesFile=/dev/null", "--git-dir", str(git_dir),
-             "--work-tree", str(REPO), *args],
-            cwd=REPO, capture_output=True, text=True,
+            ["git", "-c", "core.excludesFile=/dev/null", "--git-dir", str(git_dir), "--work-tree", str(REPO), *args],
+            cwd=REPO,
+            capture_output=True,
+            text=True,
         )
         assert result.returncode == 0, result.stderr
         return [Path(p) for p in result.stdout.split("\0") if p]
@@ -476,15 +479,17 @@ def test_no_hidden_directory_is_tracked():
         pytest.skip("not a git repository")
 
     result = subprocess.run(
-        ["git", "ls-files", "-z"], cwd=REPO, capture_output=True, text=True,
+        ["git", "ls-files", "-z"],
+        cwd=REPO,
+        capture_output=True,
+        text=True,
     )
     assert result.returncode == 0, result.stderr
     tracked = [Path(x) for x in result.stdout.split("\0") if x]
     assert tracked, "git ls-files returned nothing - the check would pass vacuously"
 
     offenders = sorted(
-        str(path) for path in tracked
-        if path.parts[0].startswith(".") and path.parts[0] not in _ALLOWED_HIDDEN
+        str(path) for path in tracked if path.parts[0].startswith(".") and path.parts[0] not in _ALLOWED_HIDDEN
     )
     assert not offenders, (
         "hidden paths are tracked. Editor and agent state is machine-local and must not be "
@@ -507,9 +512,7 @@ def test_no_denied_directory_would_reach_a_clone(tmp_path):
         for path in _published_paths(tmp_path / "probe")
         if set(path.parts) & denied
     ]
-    assert not offenders, (
-        "a file under a denied directory would reach a clone:\n  " + "\n  ".join(offenders)
-    )
+    assert not offenders, "a file under a denied directory would reach a clone:\n  " + "\n  ".join(offenders)
 
 
 def test_the_checkout_holds_no_agent_state_directory():
@@ -518,7 +521,8 @@ def test_the_checkout_holds_no_agent_state_directory():
     A session whose working directory moves into the checkout creates `.claude/` there, so they
     appear wherever someone happened to `cd` - including read-only and data directories. The
     walk has no skip list on purpose: `inherited/`, `workspaces/`, `.venv/` and `.git/` are where
-    a stray one is least likely to be noticed. `.gitignore` also denies it; this asserts the tree.
+    a stray one is least likely to be noticed. The repository's `.gitignore` does not list it - that
+    rule lives in the developer's global ignore file - so this test is the repository's only guard.
     """
     assert (REPO / "pyproject.toml").is_file(), f"{REPO} is not the checkout - the walk would read nothing"
     offenders = sorted(str(path.relative_to(REPO)) for path in REPO.rglob(".claude") if path.is_dir())
@@ -527,8 +531,6 @@ def test_the_checkout_holds_no_agent_state_directory():
         "that need the checkout as a subshell, (cd landrelease && ...), so the session's working "
         "directory stays at the project root:\n  " + "\n  ".join(offenders)
     )
-
-
 
 
 # --------------------------------------------------------------------------- metric vocabulary

@@ -24,7 +24,6 @@ import datetime as _dt
 import json
 import logging
 from pathlib import Path
-from typing import Dict, List, Optional
 
 import geopandas as gpd
 import numpy as np
@@ -40,9 +39,19 @@ log = logging.getLogger(__name__)
 #: overwrite guard and the scene manifest; :mod:`tests.test_synthetic` asserts it stays in
 #: step with what the function actually writes.
 SCENE_LAYERS = (
-    "boundary", "hazards", "roads", "waterways", "buildings",
-    "financial", "education", "airports", "health", "control_areas", "conflicts",
-    "elevation", "population",
+    "boundary",
+    "hazards",
+    "roads",
+    "waterways",
+    "buildings",
+    "financial",
+    "education",
+    "airports",
+    "health",
+    "control_areas",
+    "conflicts",
+    "elevation",
+    "population",
 )
 
 #: The scene layers that are rasters. They get ``.tif`` where the vectors get ``.gpkg``, and
@@ -96,7 +105,7 @@ def scene_target(cfg: Config, key: str) -> Path:
     return path.with_suffix(".tif" if key in SCENE_RASTERS else ".gpkg")
 
 
-def scene_targets(cfg: Config) -> Dict[str, Path]:
+def scene_targets(cfg: Config) -> dict[str, Path]:
     """Absolute path this generator would write for each layer of the scene."""
     return {key: scene_target(cfg, key) for key in SCENE_LAYERS}
 
@@ -149,7 +158,7 @@ def _refuse_to_clobber(cfg: Config, *, overwrite_real: bool) -> None:
     if overwrite_real:
         return
     known = _previously_generated(cfg)
-    offenders: List[str] = []
+    offenders: list[str] = []
     for key, path in scene_targets(cfg).items():
         if not path.exists():
             continue
@@ -226,7 +235,7 @@ def generate(cfg: Config, *, overwrite_real: bool = False) -> None:
     _write_layer(boundary, scene_target(cfg, "boundary"))
 
     # hazards -------------------------------------------------------------------
-    hazard_geoms: List[Polygon] = []
+    hazard_geoms: list[Polygon] = []
     for cx, cy in centers:
         radius = rng.uniform(0.01 * span, 0.04 * span)
         n_vertices = int(rng.integers(6, 12))
@@ -262,7 +271,7 @@ def generate(cfg: Config, *, overwrite_real: bool = False) -> None:
     _write_layer(waterways, scene_target(cfg, "waterways"))
 
     # buildings: clustered near hazard centres to create a usable signal --------
-    building_pts: List[Point] = []
+    building_pts: list[Point] = []
     for _ in range(cfg.synthetic.n_buildings):
         cx, cy = centers[rng.integers(0, len(centers))]
         bx = np.clip(cx + rng.normal(0, 0.06 * span), minx, maxx)
@@ -276,22 +285,53 @@ def generate(cfg: Config, *, overwrite_real: bool = False) -> None:
     # weak signal, in keeping with the paper's finding that no single feature correlates
     # strongly with hazard presence.
     _write_poi_layer(cfg, rng, centers, "financial", cfg.synthetic.n_pois, None, None)
-    _write_poi_layer(cfg, rng, centers, "education", cfg.synthetic.n_pois, "amenity",
-                     ["school", "college", "university", "kindergarten"])
-    _write_poi_layer(cfg, rng, centers, "airports", max(cfg.synthetic.n_pois // 3, 4), "aeroway",
-                     ["helipad", "aerodrome", "gate", "runway", "taxiway", "apron", "hangar", "terminal"])
-    _write_poi_layer(cfg, rng, centers, "health", cfg.synthetic.n_pois, "amenity",
-                     ["clinic", "hospital", "doctors", "pharmacy", "dentist", "laboratory", "unknown"])
+    _write_poi_layer(
+        cfg,
+        rng,
+        centers,
+        "education",
+        cfg.synthetic.n_pois,
+        "amenity",
+        ["school", "college", "university", "kindergarten"],
+    )
+    _write_poi_layer(
+        cfg,
+        rng,
+        centers,
+        "airports",
+        max(cfg.synthetic.n_pois // 3, 4),
+        "aeroway",
+        ["helipad", "aerodrome", "gate", "runway", "taxiway", "apron", "hangar", "terminal"],
+    )
+    _write_poi_layer(
+        cfg,
+        rng,
+        centers,
+        "health",
+        cfg.synthetic.n_pois,
+        "amenity",
+        ["clinic", "hospital", "doctors", "pharmacy", "dentist", "laboratory", "unknown"],
+    )
 
     # controlled areas: polygons with a controlling authority ------------------
-    control_geoms: List[Polygon] = []
+    control_geoms: list[Polygon] = []
     for _ in range(cfg.synthetic.n_control_areas):
         cx = rng.uniform(minx, maxx)
         cy = rng.uniform(miny, maxy)
         half = rng.uniform(0.02 * span, 0.08 * span)
         control_geoms.append(box(cx - half, cy - half, cx + half, cy + half))
-    authorities = ["government", "local", "faction_a", "faction_b", "faction_c",
-                   "faction_d", "faction_e", "faction_f", "faction_g", "unknown"]
+    authorities = [
+        "government",
+        "local",
+        "faction_a",
+        "faction_b",
+        "faction_c",
+        "faction_d",
+        "faction_e",
+        "faction_f",
+        "faction_g",
+        "unknown",
+    ]
     control = gpd.GeoDataFrame(
         {
             "area_id": np.arange(len(control_geoms)),
@@ -303,7 +343,7 @@ def generate(cfg: Config, *, overwrite_real: bool = False) -> None:
     _write_layer(control, scene_target(cfg, "control_areas"))
 
     # recorded conflict events with an estimated death toll --------------------
-    conflict_pts: List[Point] = []
+    conflict_pts: list[Point] = []
     for _ in range(cfg.synthetic.n_conflicts):
         cx, cy = centers[rng.integers(0, len(centers))]
         conflict_pts.append(
@@ -373,13 +413,13 @@ def _write_poi_layer(
     centers: np.ndarray,
     path_key: str,
     n: int,
-    type_field: Optional[str],
-    categories: Optional[List[str]],
+    type_field: str | None,
+    categories: list[str] | None,
 ) -> None:
     """Write ``n`` points of interest, optionally carrying a categorical type attribute."""
     minx, miny, maxx, maxy = cfg.synthetic.bounds
     span = min(maxx - minx, maxy - miny)
-    points: List[Point] = []
+    points: list[Point] = []
     for _ in range(n):
         cx, cy = centers[rng.integers(0, len(centers))]
         points.append(

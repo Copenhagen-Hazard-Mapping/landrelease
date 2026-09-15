@@ -44,15 +44,23 @@ if _here in sys.path:
 sys.path.insert(0, _here)
 
 from chm_geo import (  # noqa: E402
-    MgrsError, area_tolerance, cross_check_mgrs, fix_bidi, in_PLACE,
-    mgrs_to_lonlat, normalize_arabic, parse_mgrs, perimeter, shoelace_area,
+    MgrsError,
+    area_tolerance,
+    cross_check_mgrs,
+    fix_bidi,
+    in_PLACE,
+    mgrs_to_lonlat,
+    normalize_arabic,
+    parse_mgrs,
+    perimeter,
+    shoelace_area,
 )
 
 warnings.filterwarnings("ignore")
 
-DEFAULT_OUT   = Path("DATASET/DATASET.geojson")
-DEFAULT_QUAR  = Path("DATASET/DATASET.geojson")
-DEFAULT_CSV   = Path("DATASET/FSD_Completions_validation.csv")
+DEFAULT_OUT = Path("DATASET/DATASET.geojson")
+DEFAULT_QUAR = Path("DATASET/DATASET.geojson")
+DEFAULT_CSV = Path("DATASET/FSD_Completions_validation.csv")
 
 POINT_RE = re.compile(r"^(BM|SP|SM|TP\s*\d+|T\s*\d+|MPC)\b", re.I)
 
@@ -60,8 +68,7 @@ POINT_RE = re.compile(r"^(BM|SP|SM|TP\s*\d+|T\s*\d+|MPC)\b", re.I)
 #: TPA1, TP1A, TPB3, SP2, EP2, "End P1", "End Point 1". Widening the point vocabulary to
 #: swallow these would only move the boundary — a label the parser cannot place in a ring is
 #: not thereby a contamination finding. They become a third outcome instead: neither.
-POINT_LIKE_RE = re.compile(
-    r"^(?:BM|SM|SP|EP|TP|T|END\s*P(?:OINT)?)\s*\d{0,3}\s*[A-Z]?\s*\d{0,3}$", re.I)
+POINT_LIKE_RE = re.compile(r"^(?:BM|SM|SP|EP|TP|T|END\s*P(?:OINT)?)\s*\d{0,3}\s*[A-Z]?\s*\d{0,3}$", re.I)
 MGRS_HINT = re.compile(r"\d{1,2}\s*[C-HJ-NP-X]\s*[A-Z]{2}\s*[\d\s]{6,}", re.I)
 #: A closed hazard polygon's last leg is comparable to its others; a traverse that runs
 #: somewhere and stops has a closing leg orders of magnitude longer. Across this corpus the
@@ -145,18 +152,19 @@ def sha256(path: Path) -> str:
 @dataclass
 class Record:
     """One completion report, assembled from up to three source files."""
+
     stem: str
     hazardId: str | None = None
     place: str | None = None
     governorate: str | None = None
     district: str | None = None
     date: str | None = None
-    points: dict = field(default_factory=dict)      # label -> (E, N) in UTM
+    points: dict = field(default_factory=dict)  # label -> (E, N) in UTM
     zone: int | None = None
     band: str | None = None
-    findings: list = field(default_factory=list)    # {type, quantity, lonlat}
+    findings: list = field(default_factory=list)  # {type, quantity, lonlat}
     areaReported: float | None = None
-    areaCheckType: str = "none"                     # derived | independent | none
+    areaCheckType: str = "none"  # derived | independent | none
     geomSource: str | None = None
     checkboxes: dict = field(default_factory=dict)
     sourceDocs: dict = field(default_factory=dict)
@@ -166,6 +174,7 @@ class Record:
 
 
 # ── readers ────────────────────────────────────────────────────────────────
+
 
 def read_xlsx(path: Path, rec: Record) -> None:
     """Geometry sidecar. Scans every cell for MGRS and labels it from its left
@@ -217,13 +226,16 @@ def read_xlsx(path: Path, rec: Record) -> None:
                     rec.points[canonical] = (e, n)
                 elif kind == "unclassified":
                     rec.flags.append(f"unclassified_label:{canonical}")
-                    rec.unclassified.append(
-                        {"label": canonical, "mgrs": text, "source": "xlsx"})
+                    rec.unclassified.append({"label": canonical, "mgrs": text, "source": "xlsx"})
                 else:
                     lon, lat = mgrs_to_lonlat(text)
                     rec.findings.append(
-                        {"type": normalize_arabic(canonical) or canonical,
-                         "quantity": None, "lonlat": [lon, lat], "source": "xlsx"}
+                        {
+                            "type": normalize_arabic(canonical) or canonical,
+                            "quantity": None,
+                            "lonlat": [lon, lat],
+                            "source": "xlsx",
+                        }
                     )
     if rec.points:
         rec.geomSource = "xlsx"
@@ -284,11 +296,10 @@ def read_docx(path: Path, rec: Record) -> None:
         header = " ".join(c for c in grid[0] if c)
         if re.search(r"العدد|quantity|qty", header, re.I):
             hdr = grid[0]
-            qty_col = next((i for i, c in enumerate(hdr)
-                            if c and re.search(r"العدد|quantity|qty", c, re.I)), None)
-            type_col = next((i for i, c in enumerate(hdr)
-                             if c and re.search(r"نوع|type", c, re.I)
-                             and i != qty_col), None)
+            qty_col = next((i for i, c in enumerate(hdr) if c and re.search(r"العدد|quantity|qty", c, re.I)), None)
+            type_col = next(
+                (i for i, c in enumerate(hdr) if c and re.search(r"نوع|type", c, re.I) and i != qty_col), None
+            )
             if qty_col is None:
                 rec.flags.append("findings_table_no_quantity_column")
                 continue
@@ -299,11 +310,9 @@ def read_docx(path: Path, rec: Record) -> None:
                 qty = int(raw_q) if raw_q and re.fullmatch(r"\d{1,4}", raw_q) else None
                 typ = row[type_col] if type_col is not None and type_col < len(row) else None
                 if not typ:
-                    typ = next((c for i, c in enumerate(row)
-                                if c and i not in (qty_col, 0)), None)
+                    typ = next((c for i, c in enumerate(row) if c and i not in (qty_col, 0)), None)
                 if typ and (qty or typ):
-                    rec.findings.append({"type": typ, "quantity": qty,
-                                         "lonlat": None, "source": "docx"})
+                    rec.findings.append({"type": typ, "quantity": qty, "lonlat": None, "source": "docx"})
 
     paras = [normalize_arabic(p.text) for p in d.paragraphs]
     rec.notes = " ".join(p for p in paras if p) or None
@@ -335,8 +344,7 @@ def read_docx(path: Path, rec: Record) -> None:
     rec.sourceDocs["docx"] = sha256(path)
 
 
-_LABEL_HINTS = ("الاسم", "المحافظة", "القضاء", "القرية", "الناحية", "تاريخ",
-                "رقم", "المساحة", "عدد")
+_LABEL_HINTS = ("الاسم", "المحافظة", "القضاء", "القرية", "الناحية", "تاريخ", "رقم", "المساحة", "عدد")
 
 
 def _looks_like_label(text: str) -> bool:
@@ -379,8 +387,9 @@ def _normalize_date(raw: str, rec: Record) -> str | None:
     m = re.match(r"^(\d{1,2})/(\d{4})$", s)
     if m:
         return f"{m.group(2)}-{int(m.group(1)):02d}"
-    m = re.match(r"^(\d{1,2})/(\d{2})(\d{4})$", s) or \
-        re.match(r"^(\d{2})(\d{2})(\d{4})$", s)          # '10/042025' → 10 04 2025
+    m = re.match(r"^(\d{1,2})/(\d{2})(\d{4})$", s) or re.match(
+        r"^(\d{2})(\d{2})(\d{4})$", s
+    )  # '10/042025' → 10 04 2025
     if m:
         rec.flags.append(f"malformed_date_repaired:{raw}")
         return f"{m.group(3)}-{int(m.group(2)):02d}-{int(m.group(1)):02d}"
@@ -408,8 +417,7 @@ def read_pdf(path: Path, rec: Record) -> None:
                                 continue
                             m = ID_RE.search(cell)
                             if m:
-                                rec.hazardId = re.sub(r"[\s\-./]+", "-",
-                                                      m.group(1).upper())
+                                rec.hazardId = re.sub(r"[\s\-./]+", "-", m.group(1).upper())
                                 break
                         if rec.hazardId:
                             break
@@ -435,10 +443,8 @@ def _read_pdf_coordinate_table(tbl: list, rec: Record) -> None:
         return
     header = [fix_bidi((c or "").replace("\n", " ")) for c in tbl[0]]
     want = normalize_arabic("من النقطة")
-    from_col = next((i for i, h in enumerate(header)
-                     if h and want in (normalize_arabic(h) or "")), None)
-    mgrs_col = next((i for i, h in enumerate(header)
-                     if h and re.search(r"MGRS", h, re.I)), None)
+    from_col = next((i for i, h in enumerate(header) if h and want in (normalize_arabic(h) or "")), None)
+    mgrs_col = next((i for i, h in enumerate(header) if h and re.search(r"MGRS", h, re.I)), None)
     if from_col is None or mgrs_col is None:
         return
 
@@ -498,13 +504,16 @@ def _label_checkboxes(pdf, rec: Record) -> None:
     """
     for key, cb in rec.checkboxes.items():
         page = pdf.pages[cb["page"] - 1]
-        near = [w for w in page.extract_words()
-                if abs((w["top"] + w["bottom"]) / 2 - (cb["y"] + 5)) < 8
-                and cb["x"] - 55 < w["x1"] <= cb["x"]]
+        near = [
+            w
+            for w in page.extract_words()
+            if abs((w["top"] + w["bottom"]) / 2 - (cb["y"] + 5)) < 8 and cb["x"] - 55 < w["x1"] <= cb["x"]
+        ]
         if near:
             near.sort(key=lambda w: -w["x1"])
-            cb["labelGuess"] = normalize_arabic(fix_bidi(" ".join(
-                w["text"] for w in sorted(near[:3], key=lambda w: -w["x0"]))))
+            cb["labelGuess"] = normalize_arabic(
+                fix_bidi(" ".join(w["text"] for w in sorted(near[:3], key=lambda w: -w["x0"])))
+            )
 
 
 def _read_imsma_area(page, rec: Record) -> None:
@@ -516,27 +525,25 @@ def _read_imsma_area(page, rec: Record) -> None:
     for w in words:
         t = normalize_arabic(fix_bidi(w["text"])) or ""
         if "المساحه" in t or "المساحة" in t:
-            line = " ".join(
-                normalize_arabic(fix_bidi(x["text"])) or ""
-                for x in words if abs(x["top"] - w["top"]) < 6
-            )
+            line = " ".join(normalize_arabic(fix_bidi(x["text"])) or "" for x in words if abs(x["top"] - w["top"]) < 6)
             if "الكليه" in line or "الكلية" in line:
                 label = w
                 break
     if label is None:
         return
-    cands = [w for w in words
-             if re.fullmatch(r"[\d.,]{1,9}", w["text"])
-             and w["x0"] < label["x0"]
-             and abs(w["top"] - label["top"]) < 15]
+    cands = [
+        w
+        for w in words
+        if re.fullmatch(r"[\d.,]{1,9}", w["text"]) and w["x0"] < label["x0"] and abs(w["top"] - label["top"]) < 15
+    ]
     if not cands:
         return
-    best = max(cands, key=lambda w: w["x0"])          # nearest to the label
+    best = max(cands, key=lambda w: w["x0"])  # nearest to the label
     try:
         val = float(best["text"].replace(",", ""))
     except ValueError:
         return
-    if val < 1 or re.fullmatch(r"\d\.\d+", best["text"]):   # a section number
+    if val < 1 or re.fullmatch(r"\d\.\d+", best["text"]):  # a section number
         return
     rec.areaReported = val
     # The form's own area is computed from the same coordinates, so this is a
@@ -569,7 +576,9 @@ def _extract_checkboxes(pdf) -> dict:
             out[f"p{pno}_x{round(im['x0'])}_y{round(im['top'])}"] = {
                 "selected": delta < 0,
                 "delta": round(delta, 1),
-                "page": pno, "x": round(im["x0"], 1), "y": round(im["top"], 1),
+                "page": pno,
+                "x": round(im["x0"], 1),
+                "y": round(im["top"], 1),
             }
     return out
 
@@ -586,19 +595,18 @@ def _center_minus_ring(stream) -> float | None:
 
     def lum(x, y):
         i = (y * w + x) * comps
-        return sum(raw[i:i + 3]) / 3 if comps >= 3 else raw[i]
+        return sum(raw[i : i + 3]) / 3 if comps >= 3 else raw[i]
 
     cy, cx = h // 2, w // 2
-    centre = [lum(x, y) for y in range(max(0, cy - 1), min(h, cy + 2))
-              for x in range(max(0, cx - 1), min(w, cx + 2))]
-    ring = [lum(x, y) for y in range(h) for x in range(w)
-            if not (cy - 2 <= y <= cy + 2 and cx - 2 <= x <= cx + 2)]
+    centre = [lum(x, y) for y in range(max(0, cy - 1), min(h, cy + 2)) for x in range(max(0, cx - 1), min(w, cx + 2))]
+    ring = [lum(x, y) for y in range(h) for x in range(w) if not (cy - 2 <= y <= cy + 2 and cx - 2 <= x <= cx + 2)]
     if not centre or not ring:
         return None
     return sum(centre) / len(centre) - sum(ring) / len(ring)
 
 
 # ── validation ─────────────────────────────────────────────────────────────
+
 
 def _polygonal_parts(geom):
     """Polygon/MultiPolygon content of a repair result, discarding any lineal debris.
@@ -614,8 +622,10 @@ def _polygonal_parts(geom):
     parts = [g for g in getattr(geom, "geoms", []) if isinstance(g, (Polygon, MultiPolygon))]
     if not parts:
         return None
-    return parts[0] if len(parts) == 1 else MultiPolygon(
-        [q for part in parts for q in (part.geoms if isinstance(part, MultiPolygon) else [part])]
+    return (
+        parts[0]
+        if len(parts) == 1
+        else MultiPolygon([q for part in parts for q in (part.geoms if isinstance(part, MultiPolygon) else [part])])
     )
 
 
@@ -678,8 +688,7 @@ def _repair_ring(ring_ll: list, ring_utm: list, rec: Record):
 
 def build_and_validate(rec: Record) -> dict | None:
     """Assemble the ring and run every gate. Returns a GeoJSON Feature."""
-    labels = sorted((l for l in rec.points if l.startswith("TP")),
-                    key=lambda s: int(re.sub(r"\D", "", s) or 0))
+    labels = sorted((l for l in rec.points if l.startswith("TP")), key=lambda s: int(re.sub(r"\D", "", s) or 0))
     ring_labels = (["SP"] if "SP" in rec.points else []) + labels
     ring_utm = [rec.points[l] for l in ring_labels]
 
@@ -696,15 +705,13 @@ def build_and_validate(rec: Record) -> dict | None:
     if rec.areaReported and area:
         residual = abs(area - rec.areaReported)
         if residual > eps:
-            rec.flags.append(
-                f"area_mismatch:computed={area:.0f},reported={rec.areaReported:.0f},"
-                f"eps={eps:.0f}")
+            rec.flags.append(f"area_mismatch:computed={area:.0f},reported={rec.areaReported:.0f},eps={eps:.0f}")
 
     ring_ll = []
-    for (e, n) in ring_utm:
+    for e, n in ring_utm:
         from chm_geo import utm_to_wgs84
-        lat, lon = utm_to_wgs84(rec.zone or 38, e, n,
-                                northern=(rec.band or "S") >= "N")
+
+        lat, lon = utm_to_wgs84(rec.zone or 38, e, n, northern=(rec.band or "S") >= "N")
         if not in_PLACE(lon, lat):
             rec.flags.append(f"outside_PLACE_bbox:{lon:.4f},{lat:.4f}")
         ring_ll.append([round(lon, 7), round(lat, 7)])
@@ -712,12 +719,13 @@ def build_and_validate(rec: Record) -> dict | None:
     bm_lon = bm_lat = None
     if "BM" in rec.points:
         from chm_geo import utm_to_wgs84
+
         e, n = rec.points["BM"]
-        bm_lat, bm_lon = utm_to_wgs84(rec.zone or 38, e, n,
-                                      northern=(rec.band or "S") >= "N")
+        bm_lat, bm_lon = utm_to_wgs84(rec.zone or 38, e, n, northern=(rec.band or "S") >= "N")
         bm_lon, bm_lat = round(bm_lon, 7), round(bm_lat, 7)
         if ring_utm:
             import math
+
             d = min(math.dist(rec.points["BM"], p) for p in ring_utm)
             if d > 250:
                 rec.flags.append(f"bm_far_from_ring:{d:.0f}m")
@@ -743,47 +751,52 @@ def build_and_validate(rec: Record) -> dict | None:
     # `self_intersecting` is deliberately absent from HARD: the geometry is recoverable, so
     # quarantining these records would discard usable hazard areas. They are flagged and
     # repaired, not dropped.
-    HARD = ("degenerate_ring", "insufficient_vertices", "outside_PLACE_bbox",
-            "docx_coordinates_all_identical", "area_mismatch", "reader_error")
+    HARD = (
+        "degenerate_ring",
+        "insufficient_vertices",
+        "outside_PLACE_bbox",
+        "docx_coordinates_all_identical",
+        "area_mismatch",
+        "reader_error",
+    )
     is_hard = any(flag.startswith(h) for flag in rec.flags for h in HARD)
     status = "fail" if is_hard else ("warn" if rec.flags else "pass")
 
     props = {
-        "hazardId":        rec.hazardId,
-        "place":           rec.place,
-        "governorate":     rec.governorate,
-        "district":        rec.district,
-        "date":            rec.date,
-        "organisation":    "FSD",
-        "reportType":      "Completion",
-        "areaReported":    rec.areaReported,
-        "areaComputed":    round(area, 1) if area else None,
-        "areaResidual":    round(residual, 1) if residual is not None else None,
-        "areaCheckEps":    round(eps, 1) if eps else None,
-        "areaCheckType":   rec.areaCheckType,
+        "hazardId": rec.hazardId,
+        "place": rec.place,
+        "governorate": rec.governorate,
+        "district": rec.district,
+        "date": rec.date,
+        "organisation": "FSD",
+        "reportType": "Completion",
+        "areaReported": rec.areaReported,
+        "areaComputed": round(area, 1) if area else None,
+        "areaResidual": round(residual, 1) if residual is not None else None,
+        "areaCheckEps": round(eps, 1) if eps else None,
+        "areaCheckType": rec.areaCheckType,
         # Set only on a repaired record. `areaComputed` above is the signed shoelace sum of
         # the original ring, which for a self-intersecting ring is not an area anyone should
         # use; `areaAfterRepair` is the trustworthy figure for those records.
         "closingLegRatio": round(closing_ratio, 2) if closing_ratio is not None else None,
         "areaBeforeRepair": round(area_before, 1) if area_before is not None else None,
-        "areaAfterRepair":  round(area_after, 1) if area_after is not None else None,
-        "perimeter":       round(peri, 1) if peri else None,
-        "vertexCount":     len(ring_ll),
-        "bmLon":           bm_lon,
-        "bmLat":           bm_lat,
+        "areaAfterRepair": round(area_after, 1) if area_after is not None else None,
+        "perimeter": round(peri, 1) if peri else None,
+        "vertexCount": len(ring_ll),
+        "bmLon": bm_lon,
+        "bmLat": bm_lat,
         "itemsFoundTotal": qty_docx or n_xlsx or 0,
-        "findings":        rec.findings or None,
+        "findings": rec.findings or None,
         # Labels that are neither a placeable vertex nor a plausible finding. Carried raw so
         # the pattern can be examined; deliberately in neither the ring nor the findings.
         "unclassifiedLabels": rec.unclassified or None,
-        "checkboxSelected": {k: v for k, v in rec.checkboxes.items() if v["selected"]}
-                            or None,
-        "geomSource":      rec.geomSource,
-        "sourceDocs":      rec.sourceDocs,
-        "sourceStem":      rec.stem,
+        "checkboxSelected": {k: v for k, v in rec.checkboxes.items() if v["selected"]} or None,
+        "geomSource": rec.geomSource,
+        "sourceDocs": rec.sourceDocs,
+        "sourceStem": rec.stem,
         "validationStatus": status,
         "validationFlags": rec.flags or None,
-        "notes":           rec.notes,
+        "notes": rec.notes,
     }
     return {"type": "Feature", "geometry": geometry, "properties": props}
 
@@ -811,8 +824,7 @@ def main() -> int:
     ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
     ap.add_argument("--quarantine", type=Path, default=DEFAULT_QUAR)
     ap.add_argument("--report", type=Path, default=DEFAULT_CSV)
-    ap.add_argument("--strict", action="store_true",
-                    help="Exit non-zero if any record fails a gate.")
+    ap.add_argument("--strict", action="store_true", help="Exit non-zero if any record fails a gate.")
     args = ap.parse_args()
 
     if not args.input_dir.is_dir():
@@ -826,8 +838,7 @@ def main() -> int:
     for key, paths in groups.items():
         rec = Record(stem=key)
         # xlsx first: it is the authoritative geometry source
-        for p in sorted(paths, key=lambda x: {".xlsx": 0, ".pdf": 1, ".docx": 2}
-                        [x.suffix.lower()]):
+        for p in sorted(paths, key=lambda x: {".xlsx": 0, ".pdf": 1, ".docx": 2}[x.suffix.lower()]):
             try:
                 READERS[p.suffix.lower()](p, rec)
             except Exception as e:
@@ -835,21 +846,25 @@ def main() -> int:
         feat = build_and_validate(rec)
         st = feat["properties"]["validationStatus"]
         (passed if st != "fail" else quarantined).append(feat)
-        rows.append({
-            "stem": key,
-            "files": " ".join(p.name for p in paths),
-            "hazardId": feat["properties"]["hazardId"],
-            "status": st,
-            "geomSource": feat["properties"]["geomSource"],
-            "vertices": feat["properties"]["vertexCount"],
-            "areaComputed": feat["properties"]["areaComputed"],
-            "areaReported": feat["properties"]["areaReported"],
-            "areaCheckType": feat["properties"]["areaCheckType"],
-            "itemsFound": feat["properties"]["itemsFoundTotal"],
-            "flags": "; ".join(feat["properties"]["validationFlags"] or []),
-        })
-        print(f"  [{st.upper():5}] {key}  {feat['properties']['hazardId'] or '(no id)'}"
-              f"  {', '.join(feat['properties']['validationFlags'] or ['—'])}")
+        rows.append(
+            {
+                "stem": key,
+                "files": " ".join(p.name for p in paths),
+                "hazardId": feat["properties"]["hazardId"],
+                "status": st,
+                "geomSource": feat["properties"]["geomSource"],
+                "vertices": feat["properties"]["vertexCount"],
+                "areaComputed": feat["properties"]["areaComputed"],
+                "areaReported": feat["properties"]["areaReported"],
+                "areaCheckType": feat["properties"]["areaCheckType"],
+                "itemsFound": feat["properties"]["itemsFoundTotal"],
+                "flags": "; ".join(feat["properties"]["validationFlags"] or []),
+            }
+        )
+        print(
+            f"  [{st.upper():5}] {key}  {feat['properties']['hazardId'] or '(no id)'}"
+            f"  {', '.join(feat['properties']['validationFlags'] or ['—'])}"
+        )
 
     for i, f in enumerate(passed, 1):
         f["properties"]["completionId"] = f"FSD-C-{i:04d}"
@@ -859,17 +874,13 @@ def main() -> int:
     for path, feats in ((args.out, passed), (args.quarantine, quarantined)):
         path.parent.mkdir(parents=True, exist_ok=True)
         with open(path, "w", encoding="utf-8") as fh:
-            json.dump({"type": "FeatureCollection", "features": feats}, fh,
-                      ensure_ascii=False, indent=2)
+            json.dump({"type": "FeatureCollection", "features": feats}, fh, ensure_ascii=False, indent=2)
 
     args.report.parent.mkdir(parents=True, exist_ok=True)
     with open(args.report, "w", encoding="utf-8", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=list(rows[0].keys()) if rows else ["stem"])
         w.writeheader()
-        w.writerows(
-            {k: (csv_safe(v) if k in CSV_TEXT_COLUMNS else v) for k, v in row.items()}
-            for row in rows
-        )
+        w.writerows({k: (csv_safe(v) if k in CSV_TEXT_COLUMNS else v) for k, v in row.items()} for row in rows)
 
     print(f"\nPassed      : {len(passed)}  → {args.out}")
     print(f"Quarantined : {len(quarantined)}  → {args.quarantine}")
