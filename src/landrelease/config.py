@@ -47,8 +47,10 @@ CONFIG_DIR_NAME = "configs"
 #: Label states :func:`landrelease.hazards.label_state` assigns to a hazard record.
 #:
 #: ``positive``  items were found - contamination is evidenced.
-#: ``zero``      a findings list was parsed and it was empty - the area was surveyed *and
-#:               found clear*. Evidence of absence, not absence of evidence.
+#: ``zero``      the area was surveyed and found clear: a findings list was parsed and it was
+#:               empty, or - for the survey-status layers - the record was cancelled after a
+#:               non-technical survey with no confirmed-hazard evidence, which IMAS 07.11 treats
+#:               as evidence of absence. Evidence of absence, not absence of evidence.
 #: ``unknown``   no findings list was parsed, or the count was missing. The report does not
 #:               say what was found.
 LABEL_STATES = ("positive", "zero", "unknown")
