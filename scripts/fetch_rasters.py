@@ -41,6 +41,7 @@ import rasterio
 import rasterio.features
 import rasterio.mask
 import rasterio.merge
+import shapely
 from rasterio.enums import Resampling
 from rasterio.warp import calculate_default_transform, reproject, transform_bounds
 
@@ -78,6 +79,19 @@ POPULATION_NODATA = -1.0
 #: measurement at four target resolutions - see `docs/rasters-provenance.md`, which also
 #: records why it sits below the 2% the phase promises.
 CONSERVATION_BOUND = 0.001
+
+#: The smallest share of the buffered boundary a population file may cover and still be taken for
+#: the right country and product. The right file misses only border slivers where two sources
+#: disagree about the border - 0.002193 % for `PLACE_real` - and a file whose bounding box leaves a
+#: tenth of the area uncovered is about a different area. See `docs/rasters-provenance.md`.
+MIN_COVERAGE_FRACTION = 0.9
+
+#: The CRS coverage areas are measured in, so that a km2 means the same anywhere in the extent.
+EQUAL_AREA_CRS = "EPSG:6933"
+
+#: Spacing, in degrees, at which a raster's bounding box is densified before it is projected, so
+#: its projected edges keep their curvature. 0.001 degrees is about 100 m.
+FOOTPRINT_DENSIFY_DEG = 0.001
 
 M2_PER_KM2 = 1_000_000.0
 
@@ -416,6 +430,17 @@ class TileIntegrityError(RuntimeError):
     """
 
 
+class CoverageError(TileIntegrityError):
+    """A population file covers too little of the buffered boundary to be the one asked for.
+
+    Carries the coverage figures, so that the failed run's sidecar still records what was missed.
+    """
+
+    def __init__(self, message: str, coverage: dict[str, float]) -> None:
+        super().__init__(message)
+        self.coverage = coverage
+
+
 def tile_bounds(tile: str) -> tuple[float, float, float, float]:
     """The degree square a Copernicus tile name claims, as ``(minx, miny, maxx, maxy)``."""
     parts = tile.split("_")
@@ -493,7 +518,10 @@ WORLDPOP_BASE = "https://data.worldpop.org/GIS/Population/Global_2015_2030"
 #: filename gains a `_UA`. Neither is offered here: this project needs 100 m.
 WORLDPOP_VARIANTS = {"constrained": "CN", "unconstrained": "UC"}
 
-#: Years the release covers. 2015-2024 are observed; 2025 onward are projections.
+#: Years the release covers. The 2024/2025 split is the boundary, for the **national totals** the
+#: release is scaled to, between UN World Population Prospects estimates and UN projections. It says
+#: nothing about which years' census inputs a country's surface rests on, and it does not choose the
+#: year: that is a required argument - see `docs/rasters-provenance.md`.
 WORLDPOP_YEARS = range(2015, 2031)
 
 
@@ -563,13 +591,26 @@ def worldpop_product(variant: str, year: int, release: str = WORLDPOP_RELEASE) -
     return f"Global_2015_2030 {release}, 100 m, {variant}, {year}"
 
 
-def verify_population(path: Path, bbox_wgs84: Sequence[float]) -> None:
-    """Check that the downloaded file is the population raster, and covers the extent.
+def verify_population(path: Path, extent: Extent) -> dict[str, float]:
+    """Check that the downloaded file is the population raster, and measure what it covers.
 
     A single country file has no tile list to be checked against, so these checks stand in for
-    one. The last is the one that earns its place: a release that quietly moved, or a path that
-    now answers with an error page, fails here rather than three steps later as an empty mosaic.
+    one. Coverage is measured on the buffered boundary polygon, not its bounding box, and has three
+    outcomes - see `docs/rasters-provenance.md`:
+
+    - an uncovered strip no wider than the margin is the buffer's own, and is only recorded;
+    - a wider one is a disagreement about the border, and is recorded and warned about;
+    - a file covering less than :data:`MIN_COVERAGE_FRACTION` of the area - the wrong country, or a
+      release that quietly moved - aborts here rather than three steps later as an empty raster.
     """
+    bounds = _population_bounds(path)
+    coverage = measure_coverage(bounds, extent.boundary, extent.crs_metric)
+    _judge_coverage(path, coverage, extent.margin_m)
+    return coverage
+
+
+def _population_bounds(path: Path) -> tuple[float, float, float, float]:
+    """The file's EPSG:4326 bounds, once it has shown it is a single-band raster with a nodata value."""
     try:
         with rasterio.open(path) as src:
             crs = src.crs
@@ -588,12 +629,53 @@ def verify_population(path: Path, bbox_wgs84: Sequence[float]) -> None:
             f"{path} declares no nodata value. A constrained population surface is mostly "
             "nodata, and summing it without one would be wrong by orders of magnitude."
         )
+    return bounds
 
-    minx, miny, maxx, maxy = (float(v) for v in bbox_wgs84)
-    if not (bounds[0] <= minx and bounds[1] <= miny and bounds[2] >= maxx and bounds[3] >= maxy):
-        raise TileIntegrityError(
-            f"{path} covers {bounds}, which does not contain the extent "
-            f"{(minx, miny, maxx, maxy)}. Wrong country, or an extent that crosses a border."
+
+def source_footprint(bounds_wgs84: Sequence[float], crs: str) -> shapely.Polygon:
+    """A raster's EPSG:4326 bounding box as a polygon in ``crs``, densified so its edges keep their curvature."""
+    box = shapely.segmentize(shapely.box(*bounds_wgs84), FOOTPRINT_DENSIFY_DEG)
+    return gpd.GeoSeries([box], crs="EPSG:4326").to_crs(crs).iloc[0]
+
+
+def measure_coverage(bounds_wgs84: Sequence[float], boundary: gpd.GeoDataFrame, crs: str) -> dict[str, float]:
+    """How much of ``boundary`` a raster with these EPSG:4326 bounds leaves uncovered.
+
+    The footprint is the raster's bounding box, densified before projection. Areas are taken in
+    :data:`EQUAL_AREA_CRS`. The edge distance is the farthest the uncovered region reaches from the
+    footprint, in ``crs`` metres, taken over the uncovered region's vertices: distance to a convex
+    footprint is convex, so its maximum over a polygon lies at a vertex.
+    """
+    area = boundary.to_crs(crs).union_all()
+    footprint = source_footprint(bounds_wgs84, crs)
+    uncovered = area.difference(footprint)
+    areas = gpd.GeoSeries([area, uncovered], crs=crs).to_crs(EQUAL_AREA_CRS).area
+    vertices = shapely.points(shapely.get_coordinates(uncovered))
+    return {
+        "uncovered_km2": float(areas.iloc[1]) / M2_PER_KM2,
+        "uncovered_fraction": float(areas.iloc[1] / areas.iloc[0]),
+        "max_edge_distance_m": float(shapely.distance(vertices, footprint).max()) if len(vertices) else 0.0,
+    }
+
+
+def _judge_coverage(path: Path, coverage: dict[str, float], margin_m: float) -> None:
+    """Abort below the wrong-country threshold, warn beyond the margin, and otherwise stay silent."""
+    if coverage["uncovered_fraction"] > 1.0 - MIN_COVERAGE_FRACTION:
+        raise CoverageError(
+            f"{path} leaves {coverage['uncovered_fraction']:.2%} of the buffered boundary uncovered, more "
+            f"than the {1.0 - MIN_COVERAGE_FRACTION:.0%} a disagreement about the border could explain: "
+            "the wrong country or product, or a release that moved.",
+            coverage,
+        )
+    if coverage["max_edge_distance_m"] > margin_m:
+        log.warning(
+            "the population file stops up to %.0f m short of the buffered boundary, beyond the %.0f m "
+            "margin: %.3f km2 (%.4f%%) has no population data. Which source is right about the border is "
+            "a question for the data owner; the run continues.",
+            coverage["max_edge_distance_m"],
+            margin_m,
+            coverage["uncovered_km2"],
+            coverage["uncovered_fraction"] * 100,
         )
 
 
@@ -618,6 +700,21 @@ class Reprojected:
         return abs(self.transform.a) * abs(self.transform.e)
 
 
+def covering_shape(window: Sequence[float], dst_transform: object, default_shape: tuple[int, int]) -> tuple[int, int]:
+    """``(width, height)`` of a grid from ``dst_transform``'s origin that covers ``window`` in full.
+
+    GDAL's suggested output anchors the grid at the window's west and north edges and rounds the
+    pixel counts to the nearest integer, so whenever a count's fraction is below one half the grid
+    ends short of the window in the east or the south - by up to half a cell, which the window
+    conservation check then reports as population dropped at the edge. Rounding up instead covers
+    the window. Never smaller than GDAL's own size, so a grid that already covered keeps its shape.
+    """
+    _, bottom, right, _ = (float(v) for v in window)
+    width = math.ceil((right - dst_transform.c) / dst_transform.a)
+    height = math.ceil((dst_transform.f - bottom) / -dst_transform.e)
+    return max(width, default_shape[0]), max(height, default_shape[1])
+
+
 def reproject_raster(
     array: np.ndarray,
     transform: object,
@@ -629,12 +726,14 @@ def reproject_raster(
 
     The grid comes from ``calculate_default_transform`` rather than from a resolution this
     script picks: the reprojection is not the place to decide the analysis resolution, and the
-    pipeline samples these rasters at points anyway.
+    pipeline samples these rasters at points anyway. Its origin and resolution are kept; its
+    size is not - see :func:`covering_shape`.
     """
     height, width = array.shape
-    left, bottom, right, top = rasterio.transform.array_bounds(height, width, transform)
-    dst_transform, dst_width, dst_height = calculate_default_transform(
-        src_crs, dst_crs, width, height, left, bottom, right, top
+    bounds = rasterio.transform.array_bounds(height, width, transform)
+    dst_transform, dst_width, dst_height = calculate_default_transform(src_crs, dst_crs, width, height, *bounds)
+    dst_width, dst_height = covering_shape(
+        transform_bounds(src_crs, dst_crs, *bounds), dst_transform, (dst_width, dst_height)
     )
     out = np.zeros((dst_height, dst_width), dtype="float64")
     reproject(
@@ -790,6 +889,29 @@ def to_density(counts: np.ndarray, cell_area_m2: float) -> np.ndarray:
     return counts / (cell_area_m2 / M2_PER_KM2)
 
 
+def fill_unreached(result: Reprojected, source_bounds_wgs84: Sequence[float], nodata: float) -> Reprojected:
+    """Set the cells no source cell reaches to ``nodata``, and leave every other cell as it is.
+
+    The target grid is a rectangle in the metric CRS and the source is a rectangle in EPSG:4326, so
+    off the central meridian some of the grid's cells lie beyond the source. The reprojection leaves
+    them at 0, which reads as "nobody lives here" - a measurement nobody made. A cell counts as
+    reached when it touches the source's footprint at all, so a partly covered edge cell keeps its
+    value.
+
+    **Called after the conservation sums and after the conversion to density.** The mask is built
+    separately from the footprint, so the counts the sums read are never modified, and ``nodata`` is
+    never divided by a cell area.
+    """
+    reached = rasterio.features.geometry_mask(
+        [source_footprint(source_bounds_wgs84, result.crs)],
+        out_shape=result.array.shape,
+        transform=result.transform,
+        invert=True,
+        all_touched=True,
+    )
+    return Reprojected(array=np.where(reached, result.array, nodata), transform=result.transform, crs=result.crs)
+
+
 def clip_to_boundary(result: Reprojected, boundary: gpd.GeoDataFrame, nodata: float) -> Reprojected:
     """Clip a reprojected raster to the buffered boundary, filling outside with ``nodata``."""
     height, width = result.array.shape
@@ -899,6 +1021,7 @@ def _envelope(extent: Extent, boundary_path: Path) -> dict[str, object]:
             "target_crs": extent.crs_metric,
         },
         "rasters": {},
+        "coverage": {},
     }
 
 
@@ -956,8 +1079,11 @@ def build_population(
     variant: str,
     year: int,
     release: str = WORLDPOP_RELEASE,
-) -> tuple[Path, dict[str, object]]:
+) -> tuple[Path, dict[str, object], dict[str, float]]:
     """Fetch, verify, reproject, check conservation, convert to density and write population.
+
+    Returns the written path, the raster's sidecar entry, and its coverage figures, which the
+    sidecar keeps at envelope level (``coverage.population``).
 
     The order is not interchangeable. Nodata becomes zero **before** the sum, because the source
     sentinel is a large negative number. Conservation is measured on the counts **before** the
@@ -966,7 +1092,7 @@ def build_population(
     """
     url = worldpop_url(iso3, variant=variant, year=year, release=release)
     source = download(url, workdir / Path(url).name)
-    verify_population(source, extent.bbox_wgs84)
+    coverage = verify_population(source, extent)
 
     with rasterio.open(source) as src:
         counts = src.read(1).astype("float64")
@@ -983,6 +1109,7 @@ def build_population(
         transform=reprojected.transform,
         crs=reprojected.crs,
     )
+    density = fill_unreached(density, rasterio.transform.array_bounds(*counts.shape, transform), POPULATION_NODATA)
     clipped = clip_to_boundary(density, extent.boundary, POPULATION_NODATA)
     written = write_geotiff(output_path(cfg, "population"), clipped, POPULATION_NODATA)
 
@@ -1011,7 +1138,7 @@ def build_population(
             )
         ],
     }
-    return written, entry
+    return written, entry, coverage
 
 
 # --------------------------------------------------------------------------- command line
@@ -1087,6 +1214,16 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _record_failure(document: dict[str, object], sidecar_path: Path, exc: Exception) -> int:
+    """Mark the run failed, write the evidence gathered so far, and return the exit code."""
+    document["status"] = "failed"
+    document["failure"] = str(exc)
+    write_sidecar(sidecar_path, document)
+    log.error("%s", exc)
+    log.error("evidence written to %s", sidecar_path)
+    return 1
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
     logging.basicConfig(
@@ -1122,16 +1259,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         workdir = Path(tmp)
         try:
             _, document["rasters"]["elevation"] = build_elevation(extent, cfg, workdir)
-            _, document["rasters"]["population"] = build_population(
+            _, entry, coverage = build_population(
                 extent, cfg, workdir, args.country, args.variant, args.year, args.release
             )
+            document["rasters"]["population"] = entry
+            document["coverage"]["population"] = coverage
+        except CoverageError as exc:
+            document["coverage"]["population"] = exc.coverage
+            return _record_failure(document, sidecar_path, exc)
         except (RuntimeError, ValueError) as exc:
-            document["status"] = "failed"
-            document["failure"] = str(exc)
-            write_sidecar(sidecar_path, document)
-            log.error("%s", exc)
-            log.error("evidence written to %s", sidecar_path)
-            return 1
+            return _record_failure(document, sidecar_path, exc)
 
     write_sidecar(sidecar_path, document)
     return 0

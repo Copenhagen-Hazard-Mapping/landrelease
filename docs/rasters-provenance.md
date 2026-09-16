@@ -22,8 +22,9 @@ measurements here.
 | `failure` | `null` on success; on failure, the message, naming what went wrong. |
 | `created_utc` | When this file was written, UTC, ISO 8601. |
 | `landrelease_version` | The package version the script ran under. |
-| `boundary` | The area everything was cut to. Below. |
+| `boundary` | The area the rasters were fetched for and cut to. A written raster may be smaller than it where the source does not reach. Below. |
 | `rasters` | One entry per raster written, keyed by its configured name. Below. |
+| `coverage` | How much of the buffered boundary each checked source leaves uncovered, keyed by raster name. Written on every run, a failed one included. Below. |
 
 On a failed run, `rasters` holds an entry for **every raster that was actually written** and
 **no entry at all** for one the run never reached. There is never an entry with empty fields: a
@@ -36,7 +37,7 @@ name present here means a file exists.
 | `path` | The boundary layer as resolved from the workspace config. |
 | `sha256` | Digest of that file. A different boundary is a different acquisition. |
 | `margin_m` | Metres the boundary was buffered by before anything was fetched, so that a cell on the edge still has raster underneath it after reprojection. Defaults to one grid cell. |
-| `bbox_wgs84` | `[minx, miny, maxx, maxy]` of the buffered boundary in EPSG:4326, which is what the tiles were enumerated from. |
+| `bbox_wgs84` | `[minx, miny, maxx, maxy]` of the buffered boundary in EPSG:4326, which is what the tiles were enumerated from. **Not a promise about the written rasters' extent:** a written raster may be smaller than this box where its source does not reach, and the cells beyond the source are then absent from the file. `coverage` records how much. |
 | `target_crs` | The metric CRS every written raster is in, from `project.crs_metric`. |
 
 ## `rasters.<name>`
@@ -66,7 +67,7 @@ lies outside its own raster's valid range, not that one number serves both:
 | raster | unit | nodata | why |
 |---|---|---|---|
 | elevation | `m` | `-9999.0` | Elevation is legitimately negative in places, so a small negative sentinel would erase real ground. |
-| population | `persons/km2` | `-1.0` | A density cannot be negative. It must not be `0` either: a density of `0` means "nobody lives here", which is a measurement, and mapping it to NaN would delete it. |
+| population | `persons/km2` | `-1.0` | A density cannot be negative. It must not be `0` either: a density of `0` means "nobody lives here", which is a measurement, and mapping it to NaN would delete it. Cells inside the boundary that the source does not reach carry no measurement either: where they lie beyond the written grid they are absent from the file, which a reader treats like nodata, and `coverage` records their extent; where they lie inside the written grid - off the central meridian the grid's corners reach past the source - they are written as `-1.0`, because the reprojection would otherwise leave them at `0`, a measurement nobody made. A cell the source touches at all keeps its value. |
 
 Both are written as float32.
 
@@ -142,6 +143,53 @@ Note also that the release publishes **projections beside observations** under i
 filenames. Years past the last observed one are forecasts, and a forecast inside a baseline is
 a forecast dressed as a measurement. The year is a required argument for the same reason the
 variant is.
+
+## `coverage` — population only
+
+`coverage.<name>` describes how much of the **buffered boundary polygon** the named raster's
+source leaves uncovered. It is keyed like `rasters`, by the raster's configured name, but it is
+written for every source that was checked - **including one that aborted the run**, which has no
+entry under `rasters`. Only population is checked: a single country file can stop short of the
+boundary, while elevation's tiles are enumerated from `bbox_wgs84` itself. A run that fails before
+population is checked has `coverage: {}`.
+
+| field | meaning |
+|---|---|
+| `uncovered_km2` | Area of the buffered boundary outside the source's footprint, in km², measured in EPSG:6933 (equal-area). |
+| `uncovered_fraction` | That area as a fraction of the buffered boundary's area, same CRS. |
+| `max_edge_distance_m` | The farthest the uncovered area reaches from the footprint, in metres in `boundary.target_crs`, taken over the uncovered area's vertices. `0` when nothing is uncovered. |
+
+The **footprint** is the source file's bounding box, densified every 0.001° before projection so
+its projected edges keep their curvature.
+
+**All three fields are measured against that bounding box, not against the source's valid-data
+mask, so source nodata inside the box is not counted as uncovered.** Such cells become a count of
+zero before the sum, as `conservation` describes, and are written as a density of `0`. The
+difference is not small: on the PLACE deployment these fields report 9.6 km² uncovered, while
+9,128 km² inside the buffered boundary is source nodata written as `0` — water, and strips along
+the borders where the source's own country mask stops short of the boundary. Read these fields as
+what the source's *extent* misses, and nothing more.
+
+### Three outcomes
+
+1. **Within the margin - recorded, no warning.** `max_edge_distance_m` is at most
+   `boundary.margin_m`. The buffer extends the boundary by exactly the margin, and a country file
+   stops at its own border, so a strip up to the margin wide is uncovered by construction on
+   every run. A warning that fires on every run is no warning.
+2. **Beyond the margin - recorded, and the run warns.** The source and the boundary disagree about
+   where the border is by more than the buffer explains. The run continues: the cells concerned
+   carry no population data, and which source is right about the border is a question for whoever
+   owns the boundary.
+3. **Below the wrong-country threshold - recorded, and the run fails.** `uncovered_fraction`
+   exceeds `0.1`, i.e. the source covers less than 90 % of the buffered boundary. The right
+   country's file misses only border slivers - thousands of times less than a tenth of the area -
+   so a file that misses a tenth is about a different area: the wrong country, the wrong product,
+   or a release that moved. The threshold is set well above the slivers rather than at one half
+   because the footprint is a bounding box, and a neighbouring country's box can overlap much of
+   the boundary without covering it.
+
+The tolerance comes from the configuration (`boundary.margin_m`), never from the gap a particular
+run happened to find, and it is not widened to make a run pass.
 
 ## `conservation` — population only
 

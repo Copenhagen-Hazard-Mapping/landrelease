@@ -644,39 +644,117 @@ def _write_population(path, bounds=(44.0, 34.0, 47.0, 37.0), nodata=-99999.0, cr
     return path
 
 
+def _extent(fr, bbox=(44.2, 34.8, 46.3, 36.4), margin_m=250.0, crs="EPSG:32638"):
+    """An extent whose buffered boundary is a WGS84 box, in the metric CRS `buffered_extent` hands over."""
+    from shapely.geometry import box
+
+    boundary = gpd.GeoDataFrame(geometry=[box(*bbox)], crs="EPSG:4326").to_crs(crs)
+    return fr.Extent(crs_metric=crs, margin_m=margin_m, boundary=boundary, bbox_wgs84=tuple(bbox))
+
+
 def test_a_population_raster_covering_the_extent_verifies(fr, tmp_path):
-    fr.verify_population(_write_population(tmp_path / "p.tif"), (44.2, 34.8, 46.3, 36.4))
+    fr.verify_population(_write_population(tmp_path / "p.tif"), _extent(fr))
 
 
 def test_a_population_raster_that_misses_the_extent_is_caught(fr, tmp_path):
     """A release that moved, or the wrong country, shows up here rather than as an empty mosaic."""
     path = _write_population(tmp_path / "p.tif", bounds=(10.0, 10.0, 11.0, 11.0))
-    with pytest.raises(fr.TileIntegrityError, match="does not contain the extent"):
-        fr.verify_population(path, (44.2, 34.8, 46.3, 36.4))
+    with pytest.raises(fr.TileIntegrityError, match="wrong country or product"):
+        fr.verify_population(path, _extent(fr))
 
 
 def test_a_population_raster_with_no_nodata_is_refused(fr, tmp_path):
     path = _write_population(tmp_path / "p.tif", nodata=None)
     with pytest.raises(fr.TileIntegrityError, match="no nodata value"):
-        fr.verify_population(path, (44.2, 34.8, 46.3, 36.4))
+        fr.verify_population(path, _extent(fr))
 
 
 def test_an_error_page_saved_as_a_tif_is_caught(fr, tmp_path):
     path = tmp_path / "p.tif"
     path.write_text("<html><body>404</body></html>")
     with pytest.raises(fr.TileIntegrityError, match="does not open as a raster"):
-        fr.verify_population(path, (44.2, 34.8, 46.3, 36.4))
+        fr.verify_population(path, _extent(fr))
+
+
+def test_a_population_raster_smaller_than_the_extent_beyond_the_tolerance_passes_with_a_warning(fr, tmp_path, caplog):
+    """The 2026-09-14 case: a raster that stops short of the buffered extent by more than the margin.
+
+    About 4.5 km short in the east - a disagreement about the border, not a wrong country - so the
+    run continues, says so, and records how much is uncovered and how far it reaches.
+    """
+    path = _write_population(tmp_path / "p.tif", bounds=(44.0, 34.0, 46.25, 37.0))
+    with caplog.at_level("WARNING", logger="fetch_rasters"):
+        coverage = fr.verify_population(path, _extent(fr))
+
+    assert set(coverage) == {"uncovered_km2", "uncovered_fraction", "max_edge_distance_m"}
+    assert coverage["uncovered_km2"] > 0
+    assert 0 < coverage["uncovered_fraction"] < 1 - fr.MIN_COVERAGE_FRACTION
+    assert coverage["max_edge_distance_m"] > 250.0
+    assert [r for r in caplog.records if r.levelname == "WARNING" and "beyond the" in r.getMessage()]
+
+
+def test_a_population_raster_smaller_than_the_extent_within_the_tolerance_passes_silently(fr, tmp_path, caplog):
+    """About 90 m short: inside the strip the 250 m buffer adds by construction, so no warning."""
+    path = _write_population(tmp_path / "p.tif", bounds=(44.0, 34.0, 46.299, 37.0))
+    with caplog.at_level("WARNING", logger="fetch_rasters"):
+        coverage = fr.verify_population(path, _extent(fr))
+
+    assert set(coverage) == {"uncovered_km2", "uncovered_fraction", "max_edge_distance_m"}
+    assert coverage["uncovered_km2"] > 0
+    assert 0 < coverage["max_edge_distance_m"] <= 250.0
+    assert not [r for r in caplog.records if r.levelname == "WARNING"]
+
+
+def test_a_population_raster_with_no_overlap_aborts_and_still_writes_the_sidecar(fr, scene, tmp_path, monkeypatch):
+    """Below the wrong-country threshold the run stops, and the coverage figures reach the evidence."""
+
+    def far_away_population(url, destination):
+        return _write_population(destination, bounds=(10.0, 10.0, 11.0, 11.0))
+
+    monkeypatch.setattr(fr, "validate_release", lambda release: (release,))
+    monkeypatch.setattr(fr, "build_elevation", lambda *args, **kwargs: (tmp_path / "e.tif", {}))
+    monkeypatch.setattr(fr, "download", far_away_population)
+
+    code = fr.main(
+        [
+            "--config",
+            str(_config_path(scene)),
+            "--country",
+            "PLACE",
+            "--variant",
+            "constrained",
+            "--year",
+            "2020",
+            "--out-dir",
+            str(tmp_path),
+        ]
+    )
+
+    assert code == 1
+    document = json.loads((tmp_path / fr.SIDECAR_NAME).read_text())
+    assert document["status"] == "failed"
+    assert "wrong country or product" in document["failure"]
+    assert "population" not in document["rasters"], "a raster the run never wrote has no entry"
+    assert document["coverage"]["population"]["uncovered_fraction"] == pytest.approx(1.0)
+    assert document["coverage"]["population"]["uncovered_km2"] > 0
+    assert document["coverage"]["population"]["max_edge_distance_m"] > 0
 
 
 # --------------------------------------------------------------------------- reprojection
 
 
-def _counts_in_wgs84(rows=60, cols=60, at_lat=35.0, value=10.0, border=6):
-    """A synthetic count raster on a 3-arcsec grid, with all population away from the edge."""
+def _counts_in_wgs84(rows=60, cols=60, at_lat=35.0, value=10.0, border=6, at_lon=45.0):
+    """A synthetic count raster on a 3-arcsec grid, with all population away from the edge.
+
+    The default geometry passes the window check into EPSG:32638 on its pixel-count fractions -
+    0.92 in x and 0.54 in y, both rounded up by GDAL's nearest-integer rounding - not by design.
+    Lying on the zone's central meridian is not why: the 240-cell geometry below lies on the same
+    meridian and needed a count rounded up to cover its window.
+    """
     from rasterio.transform import from_origin
 
     res = 3.0 / 3600.0
-    transform = from_origin(45.0, at_lat + rows * res, res, res)
+    transform = from_origin(at_lon, at_lat + rows * res, res, res)
     array = np.zeros((rows, cols), dtype="float64")
     array[border:-border, border:-border] = value
     return array, transform
@@ -715,6 +793,153 @@ def test_a_target_grid_that_does_not_cover_the_window_fails_first(fr):
 
     with pytest.raises(fr.ConservationError, match="does not cover the source window"):
         fr.check_window_conservation(array, transform, "EPSG:4326", cropped)
+
+
+def _pixel_count_fractions(array, transform, dst_crs="EPSG:32638"):
+    """Fractional parts of the pixel counts GDAL's default grid needs to span the source window."""
+    from rasterio.transform import array_bounds
+    from rasterio.warp import calculate_default_transform, transform_bounds
+
+    height, width = array.shape
+    bounds = array_bounds(height, width, transform)
+    grid, _, _ = calculate_default_transform("EPSG:4326", dst_crs, width, height, *bounds)
+    _, bottom, right, _ = transform_bounds("EPSG:4326", dst_crs, *bounds)
+    return ((right - grid.c) / grid.a) % 1, ((grid.f - bottom) / -grid.e) % 1
+
+
+def _assert_the_grid_covers_the_window(fr, array, transform):
+    from rasterio.transform import array_bounds
+    from rasterio.warp import transform_bounds
+
+    result = fr.reproject_raster(array, transform, "EPSG:4326", "EPSG:32638", fr.Resampling.sum)
+    window = transform_bounds("EPSG:4326", "EPSG:32638", *array_bounds(*array.shape, transform))
+    assert fr.covers(window, result.bounds), f"grid {result.bounds} does not cover window {window}"
+    fr.check_window_conservation(array, transform, "EPSG:4326", result)
+
+
+def test_the_target_grid_covers_the_source_window_when_the_x_pixel_count_fraction_is_below_half(fr):
+    """Off the central meridian, 55.19 pixels wide: rounded to nearest, the grid ended 16 m short in the east."""
+    array, transform = _counts_in_wgs84(at_lon=43.0)
+    assert _pixel_count_fractions(array, transform)[0] < 0.5, "the geometry no longer exercises an x fraction"
+    _assert_the_grid_covers_the_window(fr, array, transform)
+
+
+def test_the_target_grid_covers_the_source_window_when_the_y_pixel_count_fraction_is_below_half(fr):
+    """On the central meridian, 262.44 pixels high: rounded to nearest, the grid ended 37 m short in the south."""
+    array, transform = _counts_in_wgs84(rows=240, cols=240)
+    assert _pixel_count_fractions(array, transform)[1] < 0.5, "the geometry no longer exercises a y fraction"
+    _assert_the_grid_covers_the_window(fr, array, transform)
+
+
+# --------------------------------------------------------------------------- cells the source does not reach
+
+#: A 3-arcsec source of 0.05 degrees a side, and the padding of the boundary box around it: enough
+#: to leave cells inside the written grid that no source cell reaches, little enough (about 7.5 %
+#: uncovered) to stay above the wrong-country threshold.
+_SOURCE_SIDE_DEG = 0.05
+_BOUNDARY_PAD_DEG = 0.001
+
+
+def _partly_covered_population(fr, scene, tmp_path, monkeypatch, at_lon):
+    """Run `build_population` on a 60x60 source of 2.0 per cell, with a 5x5 nodata corner, inside a
+    boundary box slightly larger than it. Returns the sidecar entry, the written file and the
+    source's WGS84 bounds - the geometry 2.1a measured, reached through the real function."""
+    from rasterio.transform import from_bounds
+    from shapely.geometry import box
+
+    bounds = (at_lon, 35.0, at_lon + _SOURCE_SIDE_DEG, 35.0 + _SOURCE_SIDE_DEG)
+    counts = np.full((60, 60), 2.0, dtype="float32")
+    counts[:5, :5] = -99999.0
+
+    profile = {
+        "driver": "GTiff",
+        "height": 60,
+        "width": 60,
+        "count": 1,
+        "dtype": "float32",
+        "crs": "EPSG:4326",
+        "transform": from_bounds(*bounds, 60, 60),
+        "nodata": -99999.0,
+    }
+
+    def local_source(url, destination):
+        with rasterio.open(destination, "w", **profile) as dst:
+            dst.write(counts, 1)
+        return destination
+
+    monkeypatch.setattr(fr, "download", local_source)
+    pad = _BOUNDARY_PAD_DEG
+    padded = (bounds[0] - pad, bounds[1] - pad, bounds[2] + pad, bounds[3] + pad)
+    boundary = gpd.GeoDataFrame(geometry=[box(*padded)], crs="EPSG:4326").to_crs("EPSG:32638")
+    extent = fr.Extent(crs_metric="EPSG:32638", margin_m=250.0, boundary=boundary, bbox_wgs84=padded)
+    written, entry, _ = fr.build_population(extent, scene, tmp_path, "PLACE", "unconstrained", 2020)
+    return entry, written, bounds, boundary
+
+
+def _cells_the_source_does_not_reach(path, bounds, boundary):
+    """Mask of written cells whose centre is inside the boundary and whose box misses the source."""
+    import shapely
+
+    footprint = gpd.GeoSeries([shapely.segmentize(shapely.box(*bounds), 0.001)], crs="EPSG:4326")
+    footprint = footprint.to_crs("EPSG:32638").iloc[0]
+    with rasterio.open(path) as src:
+        values = src.read(1)
+        transform, shape = src.transform, src.shape
+    rows, cols = np.indices(shape)
+    x0, y0 = rasterio.transform.xy(transform, rows.ravel(), cols.ravel(), offset="ul")
+    x1, y1 = rasterio.transform.xy(transform, rows.ravel(), cols.ravel(), offset="lr")
+    boxes = shapely.box(np.minimum(x0, x1), np.minimum(y0, y1), np.maximum(x0, x1), np.maximum(y0, y1))
+    centres = shapely.points(*rasterio.transform.xy(transform, rows.ravel(), cols.ravel(), offset="center"))
+    inside = shapely.contains(boundary.geometry.iloc[0], centres)
+    reached = shapely.intersects(boxes, footprint)
+    return values, (inside & ~reached).reshape(shape), (inside & reached).reshape(shape)
+
+
+def test_a_cell_inside_the_boundary_that_the_source_does_not_cover_is_written_as_nodata(
+    fr, scene, tmp_path, monkeypatch
+):
+    """Off the central meridian the grid's corners reach past the source. Those cells hold no measurement,
+    so they must not read as a density of 0 - "nobody lives here" - but as nodata."""
+    _, written, bounds, boundary = _partly_covered_population(fr, scene, tmp_path, monkeypatch, at_lon=43.0)
+    values, unreached, _ = _cells_the_source_does_not_reach(written, bounds, boundary)
+
+    assert unreached.sum() > 0, "the geometry no longer leaves a cell the source does not reach"
+    assert np.all(values[unreached] == fr.POPULATION_NODATA)
+    with rasterio.open(written) as src:
+        assert src.read(1, masked=True).mask[unreached].all(), "a reader must see these cells as nodata"
+
+
+def test_cells_the_source_covers_are_unchanged_by_the_nodata_fill(fr, scene, tmp_path, monkeypatch):
+    """The fill touches only cells no source cell reaches: every other cell holds what the density was."""
+    _, written, bounds, boundary = _partly_covered_population(fr, scene, tmp_path, monkeypatch, at_lon=43.0)
+    values, _, reached = _cells_the_source_does_not_reach(written, bounds, boundary)
+
+    counts_transform = rasterio.transform.from_bounds(*bounds, 60, 60)
+    counts = np.full((60, 60), 2.0)
+    counts[:5, :5] = 0.0
+    result = fr.reproject_raster(counts, counts_transform, "EPSG:4326", "EPSG:32638", fr.Resampling.sum)
+    density = fr.Reprojected(fr.to_density(result.array, result.cell_area_m2), result.transform, result.crs)
+    unfilled = fr.clip_to_boundary(density, boundary, fr.POPULATION_NODATA).array
+
+    assert unfilled.shape == values.shape
+    assert reached.sum() > 0
+    assert np.array_equal(values[reached], unfilled[reached].astype("float32"))
+    assert not np.any(values[reached] == fr.POPULATION_NODATA)
+
+
+def test_the_window_pair_is_unchanged_by_the_nodata_fill_on_a_partially_covered_source(
+    fr, scene, tmp_path, monkeypatch
+):
+    """The fill comes after the sum, so the enforced pair is what it was before the fill existed.
+
+    The expected totals are the ones 2.1a recorded on this geometry before the change: 60x60 cells of
+    2.0 at 45.0 E, 35.0 N with a 5x5 nodata corner, into EPSG:32638.
+    """
+    entry, _, _, _ = _partly_covered_population(fr, scene, tmp_path, monkeypatch, at_lon=45.0)
+    window = entry["conservation"]["window"]
+
+    assert window["source_total"] == 7150.0
+    assert window["reprojected_total"] == 7149.999999999985
 
 
 def test_the_relative_error_keeps_its_sign(fr):
@@ -937,6 +1162,7 @@ def test_the_envelope_carries_the_boundary_digest_and_the_margin(fr, scene):
     assert document["boundary"]["target_crs"] == extent.crs_metric
     assert len(document["boundary"]["sha256"]) == 64
     assert document["rasters"] == {}
+    assert document["coverage"] == {}, "coverage is keyed by the rasters that were checked, and none was yet"
 
 
 def test_a_failed_run_still_writes_its_evidence(fr, scene, tmp_path, monkeypatch):
@@ -945,6 +1171,7 @@ def test_a_failed_run_still_writes_its_evidence(fr, scene, tmp_path, monkeypatch
     def exploding(*args, **kwargs):
         raise RuntimeError("could not fetch tileList.txt: refused")
 
+    monkeypatch.setattr(fr, "validate_release", lambda release: (release,))
     monkeypatch.setattr(fr, "build_elevation", exploding)
     sidecar = tmp_path / fr.SIDECAR_NAME
 
@@ -1069,13 +1296,18 @@ def test_the_shipped_schema_defines_every_field_the_script_writes(fr, scene, tmp
         "notes": ["x"],
     }
 
+    document["coverage"]["population"] = {"uncovered_km2": 0.0, "uncovered_fraction": 0.0, "max_edge_distance_m": 0.0}
+
     reference = (REPO / "docs" / "rasters-provenance.md").read_text()
 
-    # The keys under `rasters` are the raster names, which are data: the reference documents
-    # them as `rasters.<name>` rather than one heading per raster.
-    fields = set(_keys({k: v for k, v in document.items() if k != "rasters"}))
-    for entry in document["rasters"].values():
-        fields |= set(_keys(entry))
+    # The keys under `rasters` and `coverage` are the raster names, which are data: the reference
+    # documents them as `rasters.<name>` and `coverage.<name>` rather than one heading per raster.
+    keyed_by_raster = ("rasters", "coverage")
+    fields = set(_keys({k: v for k, v in document.items() if k not in keyed_by_raster}))
+    fields |= set(keyed_by_raster)
+    for key in keyed_by_raster:
+        for entry in document[key].values():
+            fields |= set(_keys(entry))
 
     missing = sorted(field for field in fields if f"`{field}`" not in reference)
     assert not missing, f"fields the script writes but the reference does not define: {missing}"
