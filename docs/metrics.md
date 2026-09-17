@@ -103,8 +103,14 @@ denominator here.
 | `far_per_km2` | **false alarms per km² searched**: flagged cells that are not hits, divided by `assessed_area_km2`. This follows CWA 14747 §8.5, where the denominator is the area *searched*. False positives per km² of *flagged* area is a different quantity, is easy to confuse with this one, and is deliberately not reported. |
 | `polygon_overlap_iou` | intersection over union of the flagged area against the hazard polygons, **clipped to the assessed area**. Hazards outside the grid could never have been flagged, so counting them would lower the score for a reason unrelated to the model. `null`, with a `reason`, when no hazard falls inside the assessed area — undefined is not the same finding as zero. |
 | `hazard_area_km2`, `hazard_area_clipped_km2` | the hazard union before and after that clip, so the clip is visible. |
+| `polygon_pod` | **target-level probability of detection** (CWA 14747): the share of hazard polygons that at least one flagged cell intersects, with `n_detected`, `n_polygons` and the counts per `label_state` — `null` where the hazard layer declares none. **One flagged cell suffices**, whatever share of the polygon is flagged: this answers "would a surveyor have been sent to this area at all", not "how much of it was covered". The denominator is the polygons intersecting the assessed area, as for the IoU; `n_polygons_outside_assessed` counts the rest. Unlike the sample-level PoD in `metrics.json`, which draws the same two points from every record, each polygon counts once here regardless of size. |
+| `hazard_area_flagged_share` | the **area view**: hazard area under flagged cells over `hazard_area_clipped_km2`. Same numerator as `polygon_overlap_iou`, but divided by the hazard alone rather than by the union, so flagging clean ground cannot lower it. |
 | `unflagged_area_share` | `1 − flagged / assessed`. See *Cancellation, not reduction*. |
 | `n_hazard_polygons` | how many polygons were scored against, after the repair step below. |
+
+Both `polygon_pod` and `hazard_area_flagged_share` are computed over the hazards the run scored,
+under the `hazard_filter` this file records. When that filter is `none`, every record counts —
+including the ones whose `label_state` says the ground was found clear.
 
 ### Hit or false alarm
 

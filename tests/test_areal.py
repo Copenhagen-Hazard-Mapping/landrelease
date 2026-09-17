@@ -32,8 +32,10 @@ def _grid(coords, crs=METRIC) -> gpd.GeoDataFrame:
     return frame
 
 
-def _hazards(polygons, crs=METRIC) -> gpd.GeoDataFrame:
-    return gpd.GeoDataFrame(geometry=list(polygons), crs=crs)
+def _hazards(polygons, crs=METRIC, label_states=None) -> gpd.GeoDataFrame:
+    """Hazard polygons, optionally carrying the `label_state` column the merged layer writes."""
+    data = {} if label_states is None else {"label_state": list(label_states)}
+    return gpd.GeoDataFrame(data, geometry=list(polygons), crs=crs)
 
 
 def _row_of_cells(n, y=0.0):
@@ -388,3 +390,100 @@ def test_the_risk_vector_must_match_the_grid():
 def test_a_nonpositive_step_is_refused():
     with pytest.raises(ValueError, match="step_m"):
         cell_squares(_grid(_row_of_cells(1)), 0.0)
+
+
+# ------------------------------------------------- polygon-level PoD and the hazard-area share
+
+
+def _four_by_four():
+    """Sixteen 100 m cells, centres at 50, 150, 250, 350 in both axes, covering [0, 400]^2."""
+    return [(50.0 + 100 * i, 50.0 + 100 * j) for j in range(4) for i in range(4)]
+
+
+def test_a_polygon_touched_by_a_single_flagged_cell_counts_as_detected():
+    """CWA 14747 counts the target, not the cell: one flagged cell over a polygon detects it.
+
+    Two polygons, each 50 m x 50 m and wholly inside one cell. Only the cell over the first is
+    flagged, so one of the two is detected: polygon_pod = 1/2.
+    """
+    centres = _four_by_four()
+    risk = [0.9 if c == (50.0, 50.0) else 0.1 for c in centres]
+    hazards = _hazards([shapely.box(0, 0, 50, 50), shapely.box(300, 300, 350, 350)])
+
+    out = areal_metrics(_grid(centres), risk, hazards, step_m=STEP, threshold=0.4)
+
+    assert out["polygon_pod"]["n_polygons"] == 2
+    assert out["polygon_pod"]["n_detected"] == 1
+    assert out["polygon_pod"]["value"] == pytest.approx(0.5)
+    assert out["polygon_pod"]["n_polygons_outside_assessed"] == 0
+
+
+def test_a_polygon_no_flagged_cell_touches_is_not_detected():
+    """The same scene from the other side: nothing is flagged, so nothing is detected.
+
+    The figure is 0.0 and not `None`: the polygons were scored and none was reached, which is a
+    finding. `n_flagged_hit` agrees at 0.
+    """
+    centres = _four_by_four()
+    hazards = _hazards([shapely.box(0, 0, 50, 50), shapely.box(300, 300, 350, 350)])
+
+    out = areal_metrics(_grid(centres), [0.1] * 16, hazards, step_m=STEP, threshold=0.4)
+
+    assert out["n_flagged"] == 0
+    assert out["n_flagged_hit"] == 0
+    assert out["polygon_pod"]["n_detected"] == 0
+    assert out["polygon_pod"]["value"] == pytest.approx(0.0)
+
+
+def test_hazard_area_flagged_share_is_the_hazard_area_under_flagged_cells():
+    """One 200 m x 200 m hazard over four cells, one of them flagged.
+
+        hazard clipped     200 m x 200 m        = 0.04 km2
+        under flagged      one 100 m cell       = 0.01 km2
+        share              0.01 / 0.04          = 0.25
+
+    The polygon is detected by that one cell, so polygon_pod is 1.0 in the same scene: the two
+    fields answer different questions about the same ground.
+    """
+    centres = _four_by_four()
+    risk = [0.9 if c == (50.0, 50.0) else 0.1 for c in centres]
+
+    out = areal_metrics(_grid(centres), risk, _hazards([shapely.box(0, 0, 200, 200)]), step_m=STEP, threshold=0.4)
+
+    assert out["hazard_area_clipped_km2"] == pytest.approx(0.04)
+    assert out["hazard_area_flagged_share"] == pytest.approx(0.25)
+    assert out["polygon_pod"]["value"] == pytest.approx(1.0)
+
+
+def test_polygon_pod_is_split_by_label_state():
+    """Three polygons, each in its own cell: two `positive`, one `unknown`; two cells flagged.
+
+    overall     2 of 3   = 0.666667
+    positive    1 of 2   = 0.5
+    unknown     1 of 1   = 1.0
+    """
+    centres = _four_by_four()
+    flagged = {(50.0, 50.0), (50.0, 250.0)}
+    risk = [0.9 if c in flagged else 0.1 for c in centres]
+    hazards = _hazards(
+        [shapely.box(0, 0, 100, 100), shapely.box(200, 0, 300, 100), shapely.box(0, 200, 100, 300)],
+        label_states=["positive", "positive", "unknown"],
+    )
+
+    out = areal_metrics(_grid(centres), risk, hazards, step_m=STEP, threshold=0.4)
+    by_state = out["polygon_pod"]["by_label_state"]
+
+    assert out["polygon_pod"]["value"] == pytest.approx(2 / 3)
+    assert by_state["positive"] == {"n_polygons": 2, "n_detected": 1, "value": pytest.approx(0.5)}
+    assert by_state["unknown"] == {"n_polygons": 1, "n_detected": 1, "value": pytest.approx(1.0)}
+
+
+def test_polygon_pod_has_no_split_when_the_layer_declares_no_label_state():
+    """A deployment bringing plain polygons gets the overall figure and an explicit `None`."""
+    centres = _four_by_four()
+    risk = [0.9 if c == (50.0, 50.0) else 0.1 for c in centres]
+
+    out = areal_metrics(_grid(centres), risk, _hazards([shapely.box(0, 0, 50, 50)]), step_m=STEP, threshold=0.4)
+
+    assert out["polygon_pod"]["by_label_state"] is None
+    assert "hazard_filter" in out["polygon_pod"]["note"]

@@ -50,6 +50,7 @@ import numpy as np
 import shapely
 
 from landrelease import crs as crs_mod
+from landrelease.sampling import LABEL_STATE_COL
 
 log = logging.getLogger(__name__)
 
@@ -181,6 +182,76 @@ def _hazard_intersection_areas(squares: np.ndarray, hazards: gpd.GeoDataFrame) -
     return per_cell, float(shapely.area(union))
 
 
+def _detected_polygons(polygons: np.ndarray, squares: np.ndarray) -> np.ndarray:
+    """Which polygons intersect at least one of ``squares`` with positive area.
+
+    The same any-positive-intersection rule the hit test uses: a polygon sharing only an edge with
+    a cell has none of its ground inside it. Candidate pairs come from an STRtree, so a polygon is
+    tested against the cells that can touch it rather than against every cell in the grid.
+    """
+    found = np.zeros(len(polygons), dtype=bool)
+    if not len(polygons) or not len(squares):
+        return found
+    tree = shapely.STRtree(squares)
+    poly_idx, square_idx = tree.query(polygons, predicate="intersects")
+    for polygon, square in zip(poly_idx, square_idx, strict=True):
+        if not found[polygon] and shapely.area(shapely.intersection(polygons[polygon], squares[square])) > 0.0:
+            found[polygon] = True
+    return found
+
+
+def polygon_detection(
+    hazards: gpd.GeoDataFrame, assessed_squares: np.ndarray, flagged_squares: np.ndarray, hazard_filter: str
+) -> dict[str, object]:
+    """Target-level probability of detection: the share of hazard polygons a flagged cell reaches.
+
+    CWA 14747 scores the target, not the cell and not the sample point, so **one flagged cell
+    suffices**: this is a coverage figure, and how much of the polygon was flagged is
+    :data:`hazard_area_flagged_share`'s question instead.
+
+    Polygons outside the assessed area are excluded and counted separately. One could never have
+    been flagged, so counting it would lower the score for a reason unrelated to the model - the
+    clip ``polygon_overlap_iou`` already applies.
+    """
+    polygons = hazards.geometry.to_numpy()
+    inside = _detected_polygons(polygons, assessed_squares)
+    detected = _detected_polygons(polygons, flagged_squares) & inside
+    states = hazards[LABEL_STATE_COL].astype(str).to_numpy() if LABEL_STATE_COL in hazards.columns else None
+    return {
+        "value": _share(int(detected.sum()), int(inside.sum())),
+        "n_detected": int(detected.sum()),
+        "n_polygons": int(inside.sum()),
+        "n_polygons_outside_assessed": int((~inside).sum()),
+        "by_label_state": _by_label_state(states, inside, detected),
+        "note": (
+            "target-level probability of detection (CWA 14747): a polygon counts as detected when "
+            "at least one flagged cell intersects it, whatever the share of it flagged. Computed "
+            "over the polygons that intersect the assessed area, under the hazard_filter recorded "
+            "in this file."
+        ),
+    }
+
+
+def _share(numerator: int, denominator: int) -> float | None:
+    """The ratio, or ``None`` when nothing was scored - undefined is not zero."""
+    return numerator / denominator if denominator else None
+
+
+def _by_label_state(
+    states: np.ndarray | None, inside: np.ndarray, detected: np.ndarray
+) -> dict[str, dict[str, object]] | None:
+    """The same counts per ``label_state``, or ``None`` when the layer declares none."""
+    if states is None:
+        return None
+    out: dict[str, dict[str, object]] = {}
+    for state in sorted(set(states[inside])):
+        selected = inside & (states == state)
+        n_selected = int(selected.sum())
+        hit = int((detected & selected).sum())
+        out[str(state)] = {"n_polygons": n_selected, "n_detected": hit, "value": _share(hit, n_selected)}
+    return out
+
+
 def areal_metrics(
     grid: gpd.GeoDataFrame,
     risk: Sequence[float],
@@ -246,6 +317,8 @@ def areal_metrics(
         "hazard_filter": hazard_filter,
         "far_per_km2": None,
         "polygon_overlap_iou": None,
+        "hazard_area_flagged_share": None,
+        "polygon_pod": polygon_detection(hazards, squares[assessed], squares[flagged], hazard_filter),
         "unflagged_area_share": None,
         "unflagged_area_note": (
             "candidate area for cancellation, subject to non-technical survey and the "
@@ -271,4 +344,8 @@ def areal_metrics(
         return out
     union_area = flagged_area + hazard_clipped - intersection
     out["polygon_overlap_iou"] = intersection / union_area if union_area > 0 else None
+    # The hazard side of that ratio on its own: of the hazard ground the grid could have flagged,
+    # how much sits under a flagged cell. The IoU divides by the union, so flagging widely lowers
+    # it even where every polygon is covered; this one cannot be moved by clean ground.
+    out["hazard_area_flagged_share"] = intersection / hazard_clipped
     return out
