@@ -12,6 +12,7 @@ from shapely.geometry import LineString, Point
 
 from landrelease import features as F
 from landrelease import io, sampling
+from landrelease.sampling import LABEL_COL
 
 #: The paper's Table 1 feature sets: seven starred features, eighteen in total.
 BASE_COLUMNS = ["dist_buildings", "dist_roads", "dist_waterways", "dist_border", "elevation", "population", "slope"]
@@ -34,7 +35,12 @@ def test_build_features_shapes_and_values(featured):
     scene, feats = featured
     spec = F.feature_spec(scene, "expanded")
     assert set(spec.columns).issubset(feats.columns)
-    assert list(feats.columns[: len(F.META_COLUMNS)]) == F.META_COLUMNS
+    # `META_COLUMNS` now includes the split columns, which only the sampling *stage* writes;
+    # this fixture calls `build_samples` directly, so it carries the rest. The guarantee under
+    # test is unchanged: whichever meta columns exist come first, in that order.
+    meta_present = [column for column in F.META_COLUMNS if column in feats.columns]
+    assert list(feats.columns[: len(meta_present)]) == meta_present
+    assert {"sample_id", LABEL_COL, "x", "y"} <= set(meta_present)
 
     for column in spec.numeric:
         values = feats[column].to_numpy(dtype="float64")

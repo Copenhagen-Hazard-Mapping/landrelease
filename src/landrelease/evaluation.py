@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
@@ -178,6 +179,104 @@ def spatial_block_labels(x: Sequence[float], y: Sequence[float], block_size_m: f
     return groups
 
 
+@dataclass(frozen=True)
+class BlockGrid:
+    """Where each row sits inside its spatial block - what a dead zone between folds needs.
+
+    ``spatial_block_labels`` returns dense ids, which say *that* two rows share a block and
+    nothing about which blocks touch. Separating a fold from the one being scored needs both:
+    how far a row is from each edge of its block, and which block is on the far side.
+
+    The grid is rebuilt from the coordinates under the same anchoring rule that cut the ids -
+    the minimum x and y of the rows given. :meth:`build` refuses an assignment it cannot
+    reproduce, because silently regridding would put the dead zone in the wrong place.
+    """
+
+    bx: np.ndarray
+    by: np.ndarray
+    offset_x: np.ndarray
+    offset_y: np.ndarray
+    size_m: float
+    group_of: dict[tuple[int, int], int]
+
+    @classmethod
+    def build(cls, x, y, groups, block_size_m: float) -> BlockGrid:
+        x = np.asarray(x, dtype="float64")
+        y = np.asarray(y, dtype="float64")
+        groups = np.asarray(groups)
+        size = float(block_size_m)
+        bx = np.floor((x - x.min()) / size).astype(np.int64)
+        by = np.floor((y - y.min()) / size).astype(np.int64)
+        group_of: dict[tuple[int, int], int] = {}
+        for cell, group in zip(zip(bx.tolist(), by.tolist()), groups.tolist()):
+            seen = group_of.setdefault(cell, group)
+            if seen != group:
+                raise ValueError(
+                    f"grid cell {cell} holds block ids {seen} and {group}: the recorded blocks were "
+                    f"cut on a different origin than {block_size_m} m from ({x.min()}, {y.min()}), so "
+                    "a dead zone computed here would fall in the wrong place. Re-run the sampling "
+                    "stage to record blocks and rows together."
+                )
+        return cls(
+            bx=bx,
+            by=by,
+            offset_x=x - (x.min() + bx * size),
+            offset_y=y - (y.min() + by * size),
+            size_m=size,
+            group_of=group_of,
+        )
+
+    def training_rows(self, train_idx: np.ndarray, test_groups: set[int], buffer_m: float) -> np.ndarray:
+        """``train_idx`` minus the rows inside the dead zone around the test blocks.
+
+        A row goes when it lies closer than ``buffer_m`` to an edge **shared with a block in the
+        test half**. An edge between two training blocks is not a dead zone: nothing crosses it
+        that is not already on the same side of the split, and counting it would drop rows the
+        phase never measured the cost of.
+        """
+        train_idx = np.asarray(train_idx)
+        if buffer_m <= 0 or not test_groups:
+            return train_idx
+        bx, by = self.bx[train_idx], self.by[train_idx]
+        dx, dy = self.offset_x[train_idx], self.offset_y[train_idx]
+        sides = (
+            (dx, bx - 1, by),
+            (self.size_m - dx, bx + 1, by),
+            (dy, bx, by - 1),
+            (self.size_m - dy, bx, by + 1),
+        )
+        drop = np.zeros(len(train_idx), dtype=bool)
+        for distance, nbx, nby in sides:
+            neighbour = np.array([self.group_of.get((int(a), int(b)), -1) for a, b in zip(nbx, nby)])
+            drop |= (distance < buffer_m) & np.isin(neighbour, list(test_groups))
+        return train_idx[~drop]
+
+
+def fold_labels(groups: np.ndarray, y: Sequence[int], n_splits: int = 5) -> np.ndarray:
+    """Test-fold id per row, from the same ``GroupKFold`` :func:`spatial_cross_validate` uses.
+
+    Written once by the sampling stage and read back by everything else, so the split a run
+    reports is the split it trained on rather than a second computation that happens to agree.
+
+    A fold the cross-validation would skip - one whose training or test half holds a single
+    class - has its rows marked ``-1`` instead of numbered. An artefact that numbers such a
+    fold claims a fold that is never scored, and the caller cannot tell the difference
+    afterwards.
+    """
+    y = np.asarray(y)
+    groups = np.asarray(groups)
+    n_groups = len(np.unique(groups))
+    n_splits = max(2, min(int(n_splits), n_groups))
+    folds = np.full(len(y), -1, dtype=np.int64)
+    gkf = GroupKFold(n_splits=n_splits)
+    for number, (train_idx, test_idx) in enumerate(gkf.split(np.zeros(len(y)), y, groups)):
+        if len(np.unique(y[train_idx])) < 2 or len(np.unique(y[test_idx])) < 2:
+            log.warning("fold %d holds a single class and is never scored; its rows are marked -1", number)
+            continue
+        folds[test_idx] = number
+    return folds
+
+
 # --------------------------------------------------------------------------- helpers
 
 
@@ -233,8 +332,17 @@ def spatial_cross_validate(
     importance_repeats: int = 5,
     importance_metric: str = "roc_auc",
     seed: int = 0,
+    grid: BlockGrid | None = None,
+    block_buffer_m: float = 0.0,
 ) -> dict[str, object]:
     """Run group-aware CV and return aggregate + per-fold metrics.
+
+    ``grid`` and ``block_buffer_m`` put a dead zone between the halves: a training row closer
+    than ``block_buffer_m`` to an edge it shares with a test block is dropped **from training
+    only**. The test half never changes, so PoD and FAR stay measured over the same points as a
+    run without one, and what moves is attributable to the zone rather than to a new
+    denominator. Blocks are adjacent squares otherwise, and two rows a metre apart across an
+    edge land on opposite sides of the split.
 
     ``model_factory`` must return a fresh, unfitted estimator on every call. The number of
     folds is capped at the number of distinct spatial blocks. Folds whose training half is
@@ -256,9 +364,20 @@ def spatial_cross_validate(
     fold_metrics: list[dict[str, float]] = []
     fold_importances: list[dict[str, float]] = []
     gkf = GroupKFold(n_splits=n_splits)
+    dropped_per_fold: list[int] = []
     for train_idx, test_idx in gkf.split(np.zeros(len(y)), y, groups):
         if len(np.unique(y[train_idx])) < 2 or len(np.unique(y[test_idx])) < 2:
             continue
+        if grid is not None and block_buffer_m > 0:
+            kept = grid.training_rows(train_idx, set(np.unique(groups[test_idx]).tolist()), block_buffer_m)
+            dropped_per_fold.append(len(train_idx) - len(kept))
+            train_idx = kept
+            if len(np.unique(y[train_idx])) < 2:
+                log.warning(
+                    "the %g m block buffer left fold's training half single-class; fold skipped", block_buffer_m
+                )
+                dropped_per_fold.pop()
+                continue
         model = model_factory()  # a fresh, unfitted estimator per fold
         test_coords = None if coords is None else coords[test_idx]
         _fit(model, _take(X, train_idx), y[train_idx], None if coords is None else coords[train_idx])
@@ -288,6 +407,13 @@ def spatial_cross_validate(
         # a mean over three folds is indistinguishable from a mean over five.
         "n_folds": _fold_counts(fold_metrics),
         "confusion_matrix_total": totals,
+        # What separated the halves, beside the blocks themselves. Recorded on every run, zero
+        # width included, so a reader of one artefact never has to find the config to know.
+        "block_buffer": {
+            "width_m": float(block_buffer_m),
+            "disposition": "dropped from training only",
+            "train_rows_dropped": dropped_per_fold,
+        },
         # Recomputed from the pooled counts, never averaged from the folds. A mean of ratios
         # is not the ratio of the sums: a fold holding three positives and a fold holding
         # three hundred would count equally toward a mean PoD, which is not what "PoD over

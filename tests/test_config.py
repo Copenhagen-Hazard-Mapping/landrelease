@@ -681,3 +681,31 @@ def test_the_checkouts_own_raw_directory_resolves_every_stem():
     cfg = load_config(root / "configs" / "default.yaml")
     for key in sorted(INPUT_KEYS):
         cfg.path(key)  # must not raise AmbiguousLayerPathError
+
+
+def test_the_block_buffer_defaults_to_off_and_is_read_from_the_config(tmp_path):
+    """A width changes every cross-validated number, so it arrives from a config, never a default."""
+    assert Config.from_dict({}, root=tmp_path).evaluation.block_buffer_m == 0.0
+
+    cfg = Config.from_dict({"evaluation": {"block_buffer_m": 50}}, root=tmp_path)
+    assert cfg.evaluation.block_buffer_m == 50.0
+
+
+def test_a_block_buffer_wider_than_half_a_block_is_refused(tmp_path):
+    """No point in a 1,000 m block is more than 500 m from an edge, so 500 m trains on nothing."""
+    with pytest.raises(ValueError, match="leaves nothing to train on"):
+        Config.from_dict({"evaluation": {"block_size_m": 1000, "block_buffer_m": 500}}, root=tmp_path)
+    with pytest.raises(ValueError, match="must be >= 0"):
+        Config.from_dict({"evaluation": {"block_buffer_m": -1}}, root=tmp_path)
+
+
+def test_the_shipped_configs_carry_the_buffer_so_a_workspace_need_not():
+    """Both method configs say 50 m, together: they must differ only where ML_PHASE_DELTAS says."""
+    import yaml
+
+    for name in ("default.yaml", "ml_phase.yaml"):
+        method = yaml.safe_load((ROOT / "configs" / name).read_text())
+        assert method["evaluation"]["block_buffer_m"] == 50, name
+
+    workspace = load_config(ROOT / "workspaces" / "_template" / "configs" / "run.yaml")
+    assert workspace.evaluation.block_buffer_m == 50, "a workspace inherits it and sets nothing"

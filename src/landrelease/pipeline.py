@@ -259,10 +259,63 @@ class Pipeline:
             "caveats": [FAR_UPPER_BOUND],
         }
 
+    #: What the split export carries. Enough to read a partition in QGIS on its own: which fold
+    #: a point is in, which block put it there, and what kind of point it is.
+    SPLIT_COLUMNS = (
+        "sample_id",
+        sampling.LABEL_COL,
+        sampling.SOURCE_COL,
+        sampling.KIND_COL,
+        sampling.LABEL_STATE_COL,
+        sampling.BLOCK_COL,
+        sampling.FOLD_COL,
+    )
+
     def run_sampling(self) -> gpd.GeoDataFrame:
         samples = sampling.build_samples(self.cfg)
+        groups = E.spatial_block_labels(samples["x"], samples["y"], self.cfg.evaluation.block_size_m)
+        samples[sampling.BLOCK_COL] = groups
+        samples[sampling.FOLD_COL] = E.fold_labels(groups, samples[sampling.LABEL_COL], self.cfg.evaluation.n_splits)
         sampling.save_samples(samples, self.cfg)
+        self._write_split(samples)
         return samples
+
+    def _write_split(self, samples: gpd.GeoDataFrame) -> Path:
+        """Write the split as GeoJSON, with its CRS in a sidecar as the samples record theirs."""
+        path = self.cfg.path("splits")
+        columns = [name for name in self.SPLIT_COLUMNS if name in samples.columns]
+        io.write_vec(samples[[*columns, "geometry"]], path)
+        (path.parent / f"{path.stem}.crs.txt").write_text(str(samples.crs))
+        scored = sorted({int(fold) for fold in samples[sampling.FOLD_COL] if int(fold) >= 0})
+        log.info("split -> %s (%d point(s), fold(s) %s)", path, len(samples), scored)
+        return path
+
+    def _block_grid(self, frame: pd.DataFrame, groups: np.ndarray) -> E.BlockGrid | None:
+        """The grid behind ``groups``, or ``None`` when no dead zone is configured.
+
+        Built only when it is needed: rebuilding it asserts that the recorded blocks and these
+        rows agree, and a run with ``block_buffer_m`` at 0 has nothing to place.
+        """
+        if self.cfg.evaluation.block_buffer_m <= 0:
+            return None
+        return E.BlockGrid.build(frame["x"], frame["y"], groups, self.cfg.evaluation.block_size_m)
+
+    def _block_groups(self, frame: pd.DataFrame) -> np.ndarray:
+        """Block ids for cross-validation: the ones the sampling stage recorded, where it did.
+
+        Recomputing them here would re-anchor the grid on whichever rows survived feature
+        dropping, so the same samples could fold two ways depending on a raster's footprint.
+        The fallback is for sample sets written before the column existed, and says so.
+        """
+        if sampling.BLOCK_COL in frame.columns:
+            return frame[sampling.BLOCK_COL].to_numpy()
+        log.warning(
+            "no %r column in the feature table, so blocks are recomputed here on the rows that "
+            "survived feature dropping - which can anchor the grid differently from the sampling "
+            "stage. Re-run `sample` to record the split once.",
+            sampling.BLOCK_COL,
+        )
+        return E.spatial_block_labels(frame["x"], frame["y"], self.cfg.evaluation.block_size_m)
 
     def run_features(self, samples: gpd.GeoDataFrame | None = None) -> pd.DataFrame:
         if samples is None:
@@ -281,7 +334,8 @@ class Pipeline:
         X = clean[spec.columns]
         y = clean[sampling.LABEL_COL].to_numpy()
         coords = clean[["x", "y"]].to_numpy(dtype="float64")
-        groups = E.spatial_block_labels(clean["x"], clean["y"], self.cfg.evaluation.block_size_m)
+        groups = self._block_groups(clean)
+        grid = self._block_grid(clean, groups)
 
         result = PipelineResult()
         models_dir = self.cfg.path("models")
@@ -306,6 +360,8 @@ class Pipeline:
                 y,
                 groups,
                 n_splits=self.cfg.evaluation.n_splits,
+                grid=grid,
+                block_buffer_m=self.cfg.evaluation.block_buffer_m,
                 threshold=self.cfg.evaluation.threshold,
                 coords=coords,
                 importance=importance_cfg.enabled,
@@ -585,7 +641,8 @@ class Pipeline:
             if not len(spec):
                 continue
             clean = self._usable_rows(development, spec)
-            groups = E.spatial_block_labels(clean["x"], clean["y"], self.cfg.evaluation.block_size_m)
+            groups = self._block_groups(clean)
+            grid = self._block_grid(clean, groups)
             X = clean[spec.columns]
             y = clean[sampling.LABEL_COL].to_numpy()
             coords = clean[["x", "y"]].to_numpy(dtype="float64")
@@ -598,6 +655,8 @@ class Pipeline:
                     y,
                     groups,
                     n_splits=self.cfg.evaluation.n_splits,
+                    grid=grid,
+                    block_buffer_m=self.cfg.evaluation.block_buffer_m,
                     threshold=self.cfg.evaluation.threshold,
                     coords=coords,
                 )

@@ -542,3 +542,34 @@ def test_a_layer_that_was_read_is_never_recorded_as_null(stem_cfg):
     assert resolved["hazards"] == str(hazards), "a layer that was read was recorded as absent"
     assert "hazards" not in digests, "an unreadable file cannot be hashed"
     assert "boundary" in digests, "the layers still present are still hashed"
+
+
+def test_training_records_the_buffer_that_separated_the_folds(featured):
+    """A reader of `metrics.json` learns what separated the halves without finding the config."""
+    import dataclasses
+
+    scene, features = featured
+    buffered = dataclasses.replace(scene, evaluation=dataclasses.replace(scene.evaluation, block_buffer_m=50.0))
+    pipe = Pipeline(buffered)
+    result = pipe.run_training(features)
+
+    for name in buffered.models.enabled:
+        block = result.metrics[name]["block_buffer"]
+        assert block["width_m"] == 50.0
+        assert block["disposition"] == "dropped from training only"
+        assert len(block["train_rows_dropped"]) == len(result.metrics[name]["folds"])
+
+    written = json.loads(buffered.path("metrics").read_text())
+    for name in buffered.models.enabled:
+        assert written["models"][name]["cv"]["block_buffer"]["width_m"] == 50.0
+
+
+def test_a_zero_width_buffer_leaves_training_exactly_as_it_was(featured):
+    """The default is off, and off means the folds are the ones every earlier run used."""
+    scene, features = featured
+    result = Pipeline(scene).run_training(features)
+
+    for name in scene.models.enabled:
+        block = result.metrics[name]["block_buffer"]
+        assert block["width_m"] == 0.0
+        assert block["train_rows_dropped"] == []

@@ -151,6 +151,13 @@ evaluation:
   # Spatially blocked cross-validation, so autocorrelated neighbours cannot straddle a fold.
   n_splits: 5
   block_size_m: 1000
+  # Dead zone between a fold and the one being scored: a training row within this distance of an
+  # edge it shares with a test block is dropped from training, and kept in the test half. Blocks
+  # are adjacent squares otherwise, so two points a metre apart across an edge train and test each
+  # other. 50 m costs 2.4-2.8 % of training rows per fold on the PLACE workspace and cuts the share
+  # of positive test points with a ground-sharing partner in training from 9.11 % to 6.63 %.
+  # It is not a measured autocorrelation range - see block_size_m's caveat in `check`.
+  block_buffer_m: 50
   # Train-dataset x test-dataset matrix over the negative sampling strategies.
   strategy_matrix: true
   # Cut-offs between very low / low / medium / high / very high risk.

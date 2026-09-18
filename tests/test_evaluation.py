@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import logging
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -364,6 +366,13 @@ def test_spatial_cross_validate_runs_with_a_bare_sklearn_estimator():
         "n_folds",
         "confusion_matrix_total",
         "pooled",
+        # every run records what separated the halves, a zero-width buffer included
+        "block_buffer",
+    }
+    assert res["block_buffer"] == {
+        "width_m": 0.0,
+        "disposition": "dropped from training only",
+        "train_rows_dropped": [],
     }
 
 
@@ -555,3 +564,179 @@ def test_risk_distribution_sums_to_one_over_valid_cells():
     dist = risk_distribution(risk_levels([np.nan, 0.05, 0.3, 0.9]))
     assert sum(dist.values()) == pytest.approx(1.0)
     assert set(dist) == set(RISK_LEVELS)
+
+
+# --------------------------------------------------------------------- fold labels
+
+
+def test_fold_labels_assign_every_row_to_the_group_kfold_fold():
+    """The recorded fold is the one cross-validation would use, not a second computation."""
+    from sklearn.model_selection import GroupKFold
+
+    from landrelease.evaluation import fold_labels
+
+    groups = np.repeat(np.arange(10), 4)  # 10 blocks, 4 points each
+    y = np.tile([0, 1, 0, 1], 10)
+    folds = fold_labels(groups, y, n_splits=5)
+
+    assert folds.shape == (40,)
+    assert set(folds.tolist()) == {0, 1, 2, 3, 4}
+    expected = np.full(40, -1)
+    for number, (_, test_idx) in enumerate(GroupKFold(n_splits=5).split(np.zeros(40), y, groups)):
+        expected[test_idx] = number
+    assert (folds == expected).all()
+    for block in np.unique(groups):
+        assert len(set(folds[groups == block].tolist())) == 1, "a block must sit in one fold"
+
+
+def test_fold_labels_mark_an_unscored_fold_instead_of_numbering_it(caplog):
+    """A fold cross-validation skips is -1: the artefact must not claim a fold never scored."""
+    from landrelease.evaluation import fold_labels
+
+    groups = np.repeat(np.arange(4), 3)
+    y = np.array([0, 0, 0] + [1, 0, 1] + [1, 1, 0] + [0, 1, 1])  # block 0 is all-negative
+    with caplog.at_level(logging.WARNING):
+        folds = fold_labels(groups, y, n_splits=4)
+
+    assert (folds[groups == 0] == -1).all(), "the single-class fold's rows are marked"
+    assert (folds[groups != 0] >= 0).all()
+    assert "single class" in caplog.text and "-1" in caplog.text
+
+
+def test_fold_labels_cap_the_split_count_at_the_number_of_blocks():
+    from landrelease.evaluation import fold_labels
+
+    groups = np.array([0, 0, 1, 1])
+    folds = fold_labels(groups, np.array([0, 1, 0, 1]), n_splits=5)
+    assert sorted(set(folds.tolist())) == [0, 1]
+
+
+# ------------------------------------------------------- the dead zone between blocks
+
+
+def _grid_scene(probe_m: float = 20.0):
+    """Four 1,000 m blocks in a row, with points at literal distances from their edges.
+
+    The grid is anchored on the minimum x and y of the rows, exactly as `spatial_block_labels`
+    anchors it, so row 0 at x = 1,000 puts the block edges at 2,000 / 3,000 / 4,000. Every point
+    sits at the same y, so no block has a neighbour above or below and only the x edges matter.
+    """
+    from landrelease.evaluation import BlockGrid
+
+    x = np.array(
+        [
+            1000.0,  # 0: block 0, on the grid's outer edge - nothing on the far side
+            2000.0 - probe_m,  # 1: block 0, probe_m from the 0|1 edge
+            2000.0 + probe_m,  # 2: block 1, the same distance on the other side of it
+            2500.0,  # 3: block 1, 500 m from either edge
+            3000.0 + probe_m,  # 4: block 2, probe_m from the 1|2 edge
+            3500.0,  # 5: block 2, 500 m from either edge
+            4000.0 - probe_m,  # 6: block 2, probe_m from the 2|3 edge
+            4500.0,  # 7: block 3, 500 m from either edge
+        ]
+    )
+    y = np.full(len(x), 500.0)
+    groups = np.array([0, 0, 1, 1, 2, 2, 2, 3])
+    return BlockGrid.build(x, y, groups, block_size_m=1000.0)
+
+
+def test_a_training_point_within_the_width_of_a_test_block_edge_leaves_training():
+    """The dead zone is one-sided: it removes training rows beside the fold being scored."""
+    grid = _grid_scene()
+
+    # block 1 is the test half; rows 1 and 4 sit 20 m from edges they share with it
+    keep = grid.training_rows(np.array([0, 1, 4, 5, 6, 7]), test_groups={1}, buffer_m=50.0)
+
+    assert keep.tolist() == [0, 5, 6, 7]
+
+
+def test_a_training_point_beside_an_edge_between_two_training_blocks_is_kept():
+    """Only an edge shared with a *test* block counts - which is what the cost measurement assumed.
+
+    The 589-691 rows per fold recorded in `validation.md` were counted as
+    `drop |= (distance < w) & neighbour_block_is_in_the_test_half`. A zone that also cut
+    training-to-training edges would remove more rows than this phase measured, so the code
+    follows the measurement rather than the other way round.
+    """
+    grid = _grid_scene()
+
+    # block 3 is the test half. Rows 1, 2 and 4 are 20 m from the 0|1 and 1|2 edges, both between
+    # training blocks; only row 6 lies beside the 2|3 edge, which block 3 is on the far side of.
+    keep = grid.training_rows(np.array([0, 1, 2, 3, 4, 5, 6]), test_groups={3}, buffer_m=50.0)
+
+    assert keep.tolist() == [0, 1, 2, 3, 4, 5]
+
+
+def test_a_point_further_in_than_the_width_stays_in_training():
+    grid = _grid_scene(probe_m=60.0)
+
+    keep = grid.training_rows(np.array([0, 1, 4, 5, 6, 7]), test_groups={1}, buffer_m=50.0)
+
+    assert keep.tolist() == [0, 1, 4, 5, 6, 7], "60 m from the edge is outside a 50 m zone"
+
+
+def test_the_width_is_exclusive_at_exactly_the_width():
+    """A point at exactly 50 m is kept: the zone is `distance < width`, as measured."""
+    grid = _grid_scene(probe_m=50.0)
+
+    assert grid.training_rows(np.array([1, 4]), test_groups={1}, buffer_m=50.0).tolist() == [1, 4]
+
+
+def test_zero_width_disables_the_dead_zone():
+    grid = _grid_scene()
+
+    keep = grid.training_rows(np.array([0, 1, 4, 5, 6, 7]), test_groups={1}, buffer_m=0.0)
+
+    assert keep.tolist() == [0, 1, 4, 5, 6, 7]
+
+
+def test_the_test_half_is_identical_with_and_without_the_buffer():
+    """Training-side only: PoD and FAR stay measured over the same points as before."""
+    from landrelease.evaluation import spatial_cross_validate
+
+    rng = np.random.default_rng(3)
+    n = 400
+    x = rng.uniform(0, 8000, n)
+    y = rng.uniform(0, 8000, n)
+    from landrelease.evaluation import BlockGrid, spatial_block_labels
+
+    groups = spatial_block_labels(x, y, 1000)
+    frame = pd.DataFrame({"a": rng.normal(size=n), "b": rng.normal(size=n)})
+    labels = (frame["a"] + rng.normal(scale=0.2, size=n) > 0).astype(int).to_numpy()
+    grid = BlockGrid.build(x, y, groups, block_size_m=1000.0)
+
+    plain = spatial_cross_validate(
+        lambda: RandomForestClassifier(n_estimators=8, random_state=0), frame, labels, groups
+    )
+    buffered = spatial_cross_validate(
+        lambda: RandomForestClassifier(n_estimators=8, random_state=0),
+        frame,
+        labels,
+        groups,
+        grid=grid,
+        block_buffer_m=50.0,
+    )
+
+    assert plain["n_splits"] == buffered["n_splits"]
+    # the counts inside the matrix move - the models differ - but the rows counted do not
+    tested = [sum(fold["confusion_matrix"].values()) for fold in plain["folds"]]
+    assert tested == [sum(fold["confusion_matrix"].values()) for fold in buffered["folds"]]
+    assert sum(plain["confusion_matrix_total"].values()) == sum(buffered["confusion_matrix_total"].values())
+    positives = plain["confusion_matrix_total"]["tp"] + plain["confusion_matrix_total"]["fn"]
+    assert positives == buffered["confusion_matrix_total"]["tp"] + buffered["confusion_matrix_total"]["fn"], (
+        "the same positives are scored, so PoD is comparable across the two runs"
+    )
+    assert buffered["block_buffer"]["width_m"] == 50.0
+    assert buffered["block_buffer"]["disposition"] == "dropped from training only"
+    assert sum(buffered["block_buffer"]["train_rows_dropped"]) > 0
+    assert plain["block_buffer"]["width_m"] == 0.0
+
+
+def test_a_block_grid_refuses_an_assignment_it_cannot_rebuild():
+    """Two blocks in one grid cell means the ids were cut on a different origin - say so."""
+    from landrelease.evaluation import BlockGrid
+
+    x = np.array([100.0, 200.0])
+    y = np.array([100.0, 100.0])
+    with pytest.raises(ValueError, match="Re-run the sampling stage"):
+        BlockGrid.build(x, y, np.array([0, 1]), block_size_m=1000.0)

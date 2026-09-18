@@ -55,6 +55,12 @@ BUFFER_COL = "buffer_m"
 #: carried onto each sampled point so the choice stays visible downstream.
 LABEL_STATE_COL = "label_state"
 
+#: Spatial block a sample falls in, and the cross-validation fold that block was assigned to.
+#: Both are written by the sampling stage so that one run's split is a fact on disk rather than
+#: a computation each consumer repeats - see :func:`landrelease.evaluation.fold_labels`.
+BLOCK_COL = "block"
+FOLD_COL = "fold"
+
 #: Value of :data:`LABEL_STATE_COL` on negatives, which derive from no hazard record, and on
 #: positives drawn from a layer that declares no state at all.
 STATE_UNDECLARED = "undeclared"

@@ -245,3 +245,78 @@ def test_empty_and_null_hazard_polygons_are_skipped():
     layer = gpd.GeoDataFrame(geometry=[Polygon(), Polygon([(0, 0), (10, 0), (10, 10), (0, 10)])], crs="EPSG:32642")
     out = sampling.sample_positives(layer, 2, np.random.default_rng(0))
     assert len(out) == 2  # only the real polygon contributed
+
+
+# --------------------------------------------------------- the recorded split (fold and block)
+
+
+def test_the_sampling_stage_records_a_fold_and_block_for_every_sample(scene):
+    """The split is a fact on disk: no consumer has to recompute which rows were tested together."""
+    from landrelease.pipeline import Pipeline
+
+    samples = Pipeline(scene).run_sampling()
+
+    assert sampling.BLOCK_COL in samples.columns and sampling.FOLD_COL in samples.columns
+    assert len(samples[sampling.BLOCK_COL]) == len(samples)
+    assert samples[sampling.BLOCK_COL].notna().all() and samples[sampling.FOLD_COL].notna().all()
+    assert samples[sampling.BLOCK_COL].min() == 0, "block ids are dense from zero"
+    for block, rows in samples.groupby(sampling.BLOCK_COL):
+        assert rows[sampling.FOLD_COL].nunique() == 1, f"block {block} is split across folds"
+
+
+def test_the_recorded_fold_is_the_one_cross_validation_would_use(scene):
+    from landrelease.evaluation import fold_labels
+    from landrelease.pipeline import Pipeline
+
+    samples = Pipeline(scene).run_sampling()
+    expected = fold_labels(
+        samples[sampling.BLOCK_COL].to_numpy(), samples[sampling.LABEL_COL], scene.evaluation.n_splits
+    )
+    assert (samples[sampling.FOLD_COL].to_numpy() == expected).all()
+
+
+def test_the_fold_and_block_columns_survive_the_parquet_round_trip(scene):
+    from landrelease.pipeline import Pipeline
+
+    written = Pipeline(scene).run_sampling()
+    read_back = sampling.load_samples(scene)
+
+    for column in (sampling.BLOCK_COL, sampling.FOLD_COL):
+        assert (read_back[column].to_numpy() == written[column].to_numpy()).all()
+    assert read_back[sampling.FOLD_COL].dtype.kind == "i", "a fold id is an integer, including -1"
+
+
+def test_the_split_is_exported_as_geojson_beside_the_samples(scene):
+    from landrelease import io
+    from landrelease.pipeline import Pipeline
+
+    samples = Pipeline(scene).run_sampling()
+    path = scene.path("splits")
+
+    assert path.exists() and path.suffix == ".geojson"
+    export = io.read_vec(path)
+    assert len(export) == len(samples)
+    assert {sampling.FOLD_COL, sampling.BLOCK_COL, sampling.LABEL_COL, "sample_id"} <= set(export.columns)
+    assert (
+        export.sort_values("sample_id")[sampling.FOLD_COL].to_numpy() == samples[sampling.FOLD_COL].to_numpy()
+    ).all()
+    assert (path.parent / "splits.crs.txt").read_text().strip() == str(samples.crs)
+
+
+def test_training_folds_on_the_recorded_blocks_rather_than_recomputing_them(scene, caplog):
+    """Re-anchoring the grid on the surviving rows would let one sample set fold two ways."""
+    import logging
+
+    from landrelease.pipeline import Pipeline
+
+    pipe = Pipeline(scene)
+    features = pipe.run_features(pipe.run_sampling())
+    assert sampling.BLOCK_COL in features.columns, "the block must reach the feature table"
+
+    groups = pipe._block_groups(features)
+    assert (groups == features[sampling.BLOCK_COL].to_numpy()).all()
+
+    with caplog.at_level(logging.WARNING):
+        fallback = pipe._block_groups(features.drop(columns=[sampling.BLOCK_COL]))
+    assert len(fallback) == len(features)
+    assert "re-run `sample`" in caplog.text.lower() or "re-run `sample`" in caplog.text

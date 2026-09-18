@@ -148,6 +148,9 @@ class PathsCfg:
     population: Path = Path("data/raw/population")
     samples: Path = Path("data/processed/samples.parquet")
     features: Path = Path("data/processed/features.parquet")
+    #: The split as GeoJSON, written beside the samples: one point per sample with its block
+    #: and fold, so a reviewer can open the partition in QGIS without reading the parquet.
+    splits: Path = Path("data/processed/splits.geojson")
     models: Path = Path("data/outputs/models")
     predictions: Path = Path("data/outputs/predictions.gpkg")
     metrics: Path = Path("data/outputs/metrics.json")
@@ -440,6 +443,21 @@ class PermutationImportanceCfg:
 class EvaluationCfg:
     n_splits: int = 5
     block_size_m: float = 1000.0
+    #: Dead zone between a fold and the one being scored, in metres. A training row closer than
+    #: this to an edge it shares with a test block is dropped **from training only**: it stays in
+    #: the test half and in `samples.parquet`, so PoD and FAR keep being measured over the same
+    #: points as a run without one. Blocks are otherwise adjacent squares, and two rows a metre
+    #: apart across an edge train and test each other.
+    #:
+    #: **The code default is 0.0 - off**, so a `Config` built from nothing keeps the behaviour every
+    #: run before this one had. The method is set in the shipped configs instead: `default.yaml` and
+    #: `ml_phase.yaml` both say 50 m, together, because a deployment comparing them has to differ in
+    #: the feature set and the model list and in nothing else. A workspace extending either needs to
+    #: set nothing; one that pins its own width keeps it. Runs recorded before the width arrived are
+    #: not comparable with runs after it.
+    #: 50 m is not a measured autocorrelation range; the proper basis is the autocorrelation range
+    #: of the features themselves (Roberts et al. 2017), as `check` says of `block_size_m`.
+    block_buffer_m: float = 0.0
     #: Run the train-strategy x test-strategy matrix of the paper (Fig. 7 and 8).
     strategy_matrix: bool = True
     study_areas: list[StudyAreaCfg] = field(default_factory=list)
@@ -458,6 +476,14 @@ class EvaluationCfg:
     def __post_init__(self) -> None:
         if self.n_splits < 2:
             raise ValueError("evaluation.n_splits must be >= 2")
+        if self.block_buffer_m < 0:
+            raise ValueError(f"evaluation.block_buffer_m must be >= 0, got {self.block_buffer_m}")
+        if self.block_buffer_m >= self.block_size_m / 2:
+            raise ValueError(
+                f"evaluation.block_buffer_m {self.block_buffer_m} leaves nothing to train on: no point in a "
+                f"{self.block_size_m} m block is further than {self.block_size_m / 2} m from an edge. Widen "
+                "evaluation.block_size_m or narrow the buffer."
+            )
         thresholds = list(self.risk_thresholds)
         if sorted(thresholds) != thresholds:
             raise ValueError("evaluation.risk_thresholds must be sorted ascending")

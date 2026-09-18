@@ -39,11 +39,22 @@ import rasterio
 from landrelease import crs as crs_mod
 from landrelease import io
 from landrelease.config import Config, LayerCfg
-from landrelease.sampling import BUFFER_COL, KIND_COL, LABEL_COL, LABEL_STATE_COL, SOURCE_COL
+from landrelease.sampling import BLOCK_COL, BUFFER_COL, FOLD_COL, KIND_COL, LABEL_COL, LABEL_STATE_COL, SOURCE_COL
 
 log = logging.getLogger(__name__)
 
-META_COLUMNS = ["sample_id", LABEL_COL, SOURCE_COL, KIND_COL, BUFFER_COL, LABEL_STATE_COL, "x", "y"]
+META_COLUMNS = [
+    "sample_id",
+    LABEL_COL,
+    SOURCE_COL,
+    KIND_COL,
+    BUFFER_COL,
+    LABEL_STATE_COL,
+    BLOCK_COL,
+    FOLD_COL,
+    "x",
+    "y",
+]
 
 #: Placeholder used when a categorical layer is missing or has no value for the nearest hub.
 UNKNOWN = "unknown"
