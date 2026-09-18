@@ -173,9 +173,9 @@ class Pipeline:
         self._crs = None  # the new scene may resolve to a different zone
         self._input_provenance_cache = None  # and the layers it just wrote are the ones to record
 
-    #: Which hazard records the areal metrics are scored against. Until A6 lands the label-state
-    #: filter does not exist, so they use every polygon - unlike training, which admits only
-    #: `sampling.positive_label_states`. Stated in the header so the two are not confused.
+    #: Which hazard records the areal metrics are scored against. Until a later step lands, the
+    #: label-state filter does not exist, so they use every polygon - unlike training, which admits
+    #: only `sampling.positive_label_states`. Stated in the header so the two are not confused.
     HAZARD_FILTER = "none: all hazard polygons, irrespective of label_state (until A6)"
 
     #: Input layers whose exact bytes decide what the model learned and where it looked. Only

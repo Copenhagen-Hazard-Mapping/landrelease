@@ -113,7 +113,7 @@ def metrics_from_counts(counts: dict[str, int]) -> dict[str, object]:
 
 
 def gate_metrics(y, pred) -> dict[str, object]:
-    """The contract's gate metrics at a fixed threshold: confusion matrix, PoD, FAR rate."""
+    """The gate metrics at a fixed threshold: confusion matrix, PoD, FAR rate."""
     counts = confusion_counts(y, pred)
     return {**metrics_from_counts(counts), "confusion_matrix": counts}
 

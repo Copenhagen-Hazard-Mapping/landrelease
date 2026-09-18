@@ -69,7 +69,7 @@ class Finding:
     """One observation about the configured data, and optionally what to do about it.
 
     ``fix`` is a separate field rather than a sentence appended to ``message`` because this
-    report is an interface contract: the dashboard has to render the action differently from
+    report is a published interface: the dashboard has to render the action differently from
     the observation, and a consumer that has to pull the action back out of prose with a
     regular expression will eventually pull out the wrong half. It is ``None`` when there is no
     single action worth naming - better absent than filled with a hedge.
@@ -663,7 +663,7 @@ def check_config(cfg: Config) -> CheckReport:
             f"{spread.n_duplicated} of {spread.n_polygons} hazard polygon(s) share a centroid "
             f"with another (identical to within {CENTROID_ROUNDING_M:g} m) - possible duplicate "
             f"records. Spacing below is measured on the {spread.n_unique} distinct location(s).",
-            fix="deduplication on record id is A4's; until then, read the spacing as being over "
+            fix="deduplication on record id is a later step; until then, read the spacing as being over "
             "distinct locations rather than over records",
         )
     if spread.median_m is not None:

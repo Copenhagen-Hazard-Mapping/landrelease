@@ -259,7 +259,7 @@ def areal_metrics(
     *,
     step_m: float,
     threshold: float,
-    hazard_filter: str = "none (label_state filter lands in A6)",
+    hazard_filter: str = "none (label_state filter lands in a later step)",
 ) -> dict[str, object]:
     """Every areal figure for one prediction grid, with the counts behind each of them.
 

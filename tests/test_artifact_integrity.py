@@ -330,6 +330,42 @@ def test_no_absolute_home_path_is_committed():
     )
 
 
+#: The commercial agreement behind this project is working material. It lives in `specs/`,
+#: which no clone receives, and naming it in a shipped file says something about a client
+#: engagement that nothing shipped needs to say. The interface sense of the same word - the
+#: JSON shape the dashboard reads - is written as "interface", because a reader outside the
+#: project cannot tell the two senses apart and this guard does not try to either.
+_AGREEMENT = re.compile(r"contract", re.IGNORECASE)  # publication-guard-pattern
+
+#: Exempt by name: the Apache-2.0 text is reproduced verbatim and carries the word twice.
+_AGREEMENT_EXEMPT_FILES = frozenset({"LICENSE"})
+
+
+def test_no_contract_reference_is_committed():  # publication-guard-pattern
+    """The word is kept out of every file a clone receives, whichever sense was meant.
+
+    `specs/` is skipped for the reason `_HOME_PATH_SCAN_SKIP` exists: it is git-ignored, so
+    nothing in it is published, and it is where the agreement is discussed. Lines of this
+    module that define or explain the pattern carry `_GUARD_EXEMPT`, as the home-path guard's
+    do - exempting the whole file would hide a real reference written into a test here.
+    """
+    offenders = []
+    for path in _scannable_files():
+        if any(path.is_relative_to(REPO / skip) for skip in _HOME_PATH_SCAN_SKIP):
+            continue
+        if path.name in _AGREEMENT_EXEMPT_FILES:
+            continue
+        for number, line in enumerate(path.read_text(errors="ignore").splitlines(), 1):
+            if _GUARD_EXEMPT in line:
+                continue
+            if _AGREEMENT.search(line):
+                offenders.append(f"{path.relative_to(REPO)}:{number}: {line.strip()[:90]}")
+    assert not offenders, (
+        "the commercial agreement must not be named in a shipped file - say 'interface' for the "
+        "JSON shape the dashboard reads, and keep its wording in `specs/`:\n  " + "\n  ".join(offenders)
+    )
+
+
 #: Place names from the corpus region. Scoped deliberately: the same names appear as *column
 #: names* in `inherited/*/mappings/` for public IOM/HDX datasets on displacement, where they
 #: are schema rather than evidence, so those are not scanned.

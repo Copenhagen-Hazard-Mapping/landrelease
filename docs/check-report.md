@@ -1,7 +1,7 @@
 # Reading the check report
 
 `landrelease check --config <run.yaml> --json report.json` writes this file. It is the
-machine-readable form of what `check` prints, and it is the contract the dashboard reads: the
+machine-readable form of what `check` prints, and it is the interface the dashboard reads: the
 interface renders these findings rather than re-deriving them, so anything shown to an analyst
 is something the pipeline computed and recorded.
 

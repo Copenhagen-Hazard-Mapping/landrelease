@@ -164,11 +164,11 @@ def test_cli_exit_code_and_json_report(scene, tmp_path, capsys):
     assert "NOT ready" in capsys.readouterr().out
 
 
-# --------------------------------------------------------------- report structure (A2 group 1)
+# ---------------------------------------------------------------------------- report structure
 
 
 def test_the_json_report_declares_its_schema_version(scene):
-    """The dashboard reads this file in I2; a version is what lets it refuse a shape it cannot read."""
+    """The dashboard reads this file; a version is what lets it refuse a shape it cannot read."""
     from landrelease.check import SCHEMA_VERSION
 
     payload = check_config(scene).to_dict()
@@ -195,7 +195,8 @@ def test_a_finding_without_a_fix_omits_the_key(scene):
 
 
 def test_a_fix_is_carried_as_its_own_field_not_appended_to_the_message():
-    """A JSON contract that needs a regex to separate action from observation is not a contract."""
+    """A JSON interface that needs a regex to separate action from observation is not one a
+    consumer can rely on."""
     from landrelease.check import CheckReport
 
     report = CheckReport()
@@ -249,13 +250,13 @@ def test_severity_order_within_one_layer():
 
 
 def test_grouping_did_not_change_the_verdict_or_the_exit_rule(scene):
-    """Group 1 rearranges; it decides nothing (D1)."""
+    """Group 1 rearranges; it decides nothing."""
     report = check_config(scene)
     assert report.ok is (not report.of(ERROR))
     assert report.render().rstrip().endswith("ready to run")
 
 
-# --------------------------------------------------------------- missing layers (A2 group 2)
+# ---------------------------------------------------------------------------- missing layers
 
 
 def _missing(key, path, *, level=ERROR, roles="", raster=False):
@@ -378,14 +379,14 @@ def test_a_double_suffixed_sidecar_is_not_a_near_miss(tmp_path):
 
 
 def test_missing_optional_layers_stay_warnings(tmp_path):
-    """Group 2 rewords; it does not re-grade (D1)."""
+    """Group 2 rewords; it does not re-grade."""
     raw = tmp_path / "data" / "raw"
     raw.mkdir(parents=True)
     findings = _missing("financial", raw / "financial", level=WARN, roles="optional")
     assert all(f.level == WARN for f in findings)
 
 
-# --------------------------------------------------------------- hazard spacing (A2 group 3)
+# ---------------------------------------------------------------------------- hazard spacing
 
 
 def _squares(centres, half=5.0):
@@ -470,8 +471,8 @@ def test_the_spacing_finding_reports_all_three_figures(scene):
         assert phrase in spacing[0]
 
 
-def test_the_duplicates_finding_is_advisory_and_names_a4(scene):
-    """A2 observes duplicates; removing them is A4's, and neither blocks a run (D1)."""
+def test_the_duplicates_finding_is_advisory_and_names_a_later_step(scene):
+    """`check` observes duplicates; removing them is a later step, and neither blocks a run."""
     hazards = io.read_vec(scene.path("hazards"))
     io.write_vec(gpd_concat(hazards), scene.path("hazards"))
 
@@ -479,7 +480,8 @@ def test_the_duplicates_finding_is_advisory_and_names_a4(scene):
     duplicates = [f for f in report.findings if "share a centroid" in f.message]
     assert len(duplicates) == 1
     assert duplicates[0].level == WARN
-    assert "A4" in duplicates[0].fix
+    assert "a later step" in duplicates[0].fix
+    assert "A4" not in duplicates[0].fix
     assert "1 m" in duplicates[0].message
     assert report.ok, "a duplicate record must not block a run"
 
@@ -497,7 +499,7 @@ def test_a_clean_layer_reports_no_duplicates(scene):
     assert not [f for f in report.findings if "share a centroid" in f.message]
 
 
-# --------------------------------------------------------- block-size advice (A2 group 4)
+# ---------------------------------------------------------------------- block-size advice
 
 
 @pytest.mark.parametrize(
@@ -562,7 +564,7 @@ def test_the_recommendation_states_its_limitation(scene):
 
 
 def test_the_recommendation_never_gates(scene):
-    """A config far from the recommendation is advised, not blocked (D1)."""
+    """A config far from the recommendation is advised, not blocked."""
     import dataclasses
 
     far = dataclasses.replace(scene, evaluation=dataclasses.replace(scene.evaluation, block_size_m=10.0))
@@ -604,7 +606,7 @@ def test_no_recommendation_without_a_nearest_neighbour(scene):
     assert any("cannot be measured" in m for m in _messages(report, INFO, "evaluation"))
 
 
-# --------------------------------------------------------- label states (A2 group 5)
+# ---------------------------------------------------------------------- label states
 
 
 def _with_label_states(scene, states):
@@ -622,7 +624,7 @@ def _with_label_states(scene, states):
 
 
 def test_an_absent_column_stays_a_warning_and_says_what_happens_today(scene):
-    """Severity is A6's decision and CHM's; this phase changes the wording only."""
+    """Severity is a later step's decision, and CHM's; only the wording is settled here."""
     report = check_config(scene)
     absent = [f for f in report.findings if "no 'label_state' column" in f.message]
     assert len(absent) == 1
@@ -671,7 +673,7 @@ def test_an_empty_string_state_is_named_not_left_blank(scene):
 
 
 def test_the_label_findings_describe_and_never_advise(scene):
-    """Whether the policy changes is A6's, and CHM's. `check` reports what it does today.
+    """Whether the policy changes is a later step's, and CHM's. `check` reports what it does today.
 
     The one thing every label finding may say about the policy is where it lives.
     """
@@ -679,7 +681,7 @@ def test_the_label_findings_describe_and_never_advise(scene):
         report = check_config(scene) if states is None else _with_label_states(scene, states)
         for finding in [f for f in report.findings if f.scope == "labels"]:
             text = f"{finding.message} {finding.fix or ''}".lower()
-            assert "as negatives" not in text, "suggesting a use for zero records is A6's call"
+            assert "as negatives" not in text, "suggesting a use for zero records is a later step's call"
             assert "should" not in text
             assert "recommend" not in text
             if finding.fix:
@@ -705,7 +707,7 @@ def test_a_mostly_unknown_corpus_is_flagged_as_learning_where_survey_happened(sc
     assert report.ok
 
 
-# --------------------------------------------------------- the shipped contract (A2 group 6)
+# ------------------------------------------------------------------- the shipped interface
 
 
 def _check_report_doc() -> str:

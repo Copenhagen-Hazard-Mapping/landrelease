@@ -245,7 +245,7 @@ def test_importances_are_measured_on_held_out_data(scene):
     assert holdout["n_train"] + holdout["n_test"] == report["n_samples"]
 
 
-# --------------------------------------------------------------------------- A1 artefacts
+# ------------------------------------------------------------------- evaluation artefacts
 
 
 def _strict(path):
@@ -302,7 +302,8 @@ def test_changing_the_threshold_between_train_and_predict_is_refused(featured):
 
 
 def test_a_bundle_without_an_operating_point_demands_a_retrain(featured):
-    """A model trained before A1 has metrics measured at an unrecorded threshold."""
+    """A model trained before the operating point was recorded has metrics measured at an unrecorded
+    threshold."""
     from landrelease.pipeline import OperatingPointError, _load_model, _model_path, _write_model
 
     scene, feats = featured
