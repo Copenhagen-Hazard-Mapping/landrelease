@@ -487,3 +487,129 @@ def test_polygon_pod_has_no_split_when_the_layer_declares_no_label_state():
 
     assert out["polygon_pod"]["by_label_state"] is None
     assert "hazard_filter" in out["polygon_pod"]["note"]
+
+
+# --------------------------------------------------------------------------- zero is not a target
+#
+# `zero` is released land - "no evidence of contamination" - so it is not a target of any areal
+# figure. Its polygons are reported apart in `zero_polygons_flagged`, and a flagged cell whose only
+# hazard ground is `zero` is a false alarm, like any other non-hazard ground.
+
+CELL_KM2 = STEP * STEP / M2_PER_KM2
+ASSESSED_KM2 = 16 * CELL_KM2
+
+
+def _flag(centres, flagged):
+    return [0.9 if c in flagged else 0.1 for c in centres]
+
+
+def test_a_flagged_zero_polygon_is_not_a_polygon_pod_target():
+    """One `positive` and one `zero` polygon, each under its own flagged cell: polygon_pod is 1 of 1."""
+    centres = _four_by_four()
+    hazards = _hazards([shapely.box(0, 0, 100, 100), shapely.box(200, 0, 300, 100)], label_states=["positive", "zero"])
+
+    out = areal_metrics(
+        _grid(centres), _flag(centres, {(50.0, 50.0), (250.0, 50.0)}), hazards, step_m=STEP, threshold=0.4
+    )
+
+    assert out["polygon_pod"]["n_polygons"] == 1
+    assert out["polygon_pod"]["n_detected"] == 1
+    assert set(out["polygon_pod"]["by_label_state"]) == {"positive"}
+
+
+def test_zero_polygons_flagged_is_reported_apart():
+    """Three `zero` polygons: one flagged, one assessed but not flagged, one outside the grid.
+
+    n_polygons 2 (inside the assessed area), n_flagged 1, value 0.5, 1 outside.
+    """
+    centres = _four_by_four()
+    hazards = _hazards(
+        [
+            shapely.box(0, 0, 100, 100),
+            shapely.box(0, 300, 100, 400),
+            shapely.box(1000, 1000, 1100, 1100),
+            shapely.box(200, 200, 300, 300),
+        ],
+        label_states=["zero", "zero", "zero", "positive"],
+    )
+
+    out = areal_metrics(_grid(centres), _flag(centres, {(50.0, 50.0)}), hazards, step_m=STEP, threshold=0.4)
+    zero = out["zero_polygons_flagged"]
+
+    assert {k: zero[k] for k in ("n_polygons", "n_flagged", "n_polygons_outside_assessed")} == {
+        "n_polygons": 2,
+        "n_flagged": 1,
+        "n_polygons_outside_assessed": 1,
+    }
+    assert zero["value"] == pytest.approx(0.5)
+    assert "not a detection" in zero["note"]
+
+
+def test_a_flagged_cell_over_zero_ground_only_is_a_false_alarm():
+    """One flagged cell over a `zero` polygon and nothing else: 0 hits, FAR 1 / 0.16 km2 = 6.25."""
+    centres = _four_by_four()
+    hazards = _hazards([shapely.box(0, 0, 100, 100)], label_states=["zero"])
+
+    out = areal_metrics(_grid(centres), _flag(centres, {(50.0, 50.0)}), hazards, step_m=STEP, threshold=0.4)
+
+    assert out["n_flagged"] == 1
+    assert out["n_flagged_hit"] == 0
+    assert out["far_per_km2"] == pytest.approx(1 / ASSESSED_KM2)
+
+
+def test_zero_ground_is_outside_every_hazard_area_figure():
+    """A `positive` and a `zero` cell, both flagged.
+
+    hazard area    positive only        = 0.01 km2 (clipped the same)
+    IoU            0.01 / (0.02 + 0.01 - 0.01) = 0.5
+    flagged share  0.01 / 0.01          = 1.0
+    FAR            1 false alarm / 0.16 = 6.25
+    """
+    centres = _four_by_four()
+    hazards = _hazards([shapely.box(0, 0, 100, 100), shapely.box(200, 0, 300, 100)], label_states=["positive", "zero"])
+
+    out = areal_metrics(
+        _grid(centres), _flag(centres, {(50.0, 50.0), (250.0, 50.0)}), hazards, step_m=STEP, threshold=0.4
+    )
+
+    assert out["hazard_area_km2"] == pytest.approx(CELL_KM2)
+    assert out["hazard_area_clipped_km2"] == pytest.approx(CELL_KM2)
+    assert out["polygon_overlap_iou"] == pytest.approx(0.5)
+    assert out["hazard_area_flagged_share"] == pytest.approx(1.0)
+    assert out["far_per_km2"] == pytest.approx(1 / ASSESSED_KM2)
+
+
+def test_a_cell_over_zero_and_positive_ground_stays_a_hit():
+    """The non-zero union still intersects the cell, so it is a hit and FAR is 0."""
+    centres = _four_by_four()
+    hazards = _hazards([shapely.box(0, 0, 100, 100), shapely.box(50, 0, 100, 100)], label_states=["zero", "positive"])
+
+    out = areal_metrics(_grid(centres), _flag(centres, {(50.0, 50.0)}), hazards, step_m=STEP, threshold=0.4)
+
+    assert out["n_flagged_hit"] == 1
+    assert out["far_per_km2"] == pytest.approx(0.0)
+
+
+def test_a_layer_without_label_state_keeps_every_polygon_as_a_target():
+    """Plain polygons: both are targets, and there is no zero figure to report."""
+    centres = _four_by_four()
+    hazards = _hazards([shapely.box(0, 0, 100, 100), shapely.box(200, 0, 300, 100)])
+
+    out = areal_metrics(
+        _grid(centres), _flag(centres, {(50.0, 50.0), (250.0, 50.0)}), hazards, step_m=STEP, threshold=0.4
+    )
+
+    assert out["polygon_pod"]["n_polygons"] == 2
+    assert out["hazard_area_km2"] == pytest.approx(2 * CELL_KM2)
+    assert out["zero_polygons_flagged"] is None
+
+
+def test_the_hazard_filter_is_one_constant_naming_label_state_and_no_roadmap_item():
+    import re
+
+    from landrelease import areal
+    from landrelease.pipeline import Pipeline
+
+    assert "label_state" in areal.HAZARD_FILTER
+    assert not re.search(r"\b[A-D][1-9]\b", areal.HAZARD_FILTER), areal.HAZARD_FILTER
+    assert Pipeline.HAZARD_FILTER is areal.HAZARD_FILTER

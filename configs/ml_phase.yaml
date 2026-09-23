@@ -4,20 +4,26 @@
 # narrowed to suit a project phase. This file differs from it in exactly two keys, and
 # tests/test_config.py asserts that remains true so the two cannot drift apart:
 #
-#   models.enabled        -> [random_forest, logistic_regression]
-#   features.feature_set  -> base
+#   models.enabled                  -> [random_forest, logistic_regression]
+#   sampling.positive_label_states  -> [positive]
 #
-# Why those two, for this corpus (101 hazard polygons, ~404 sampled rows, 42 spatial blocks
-# at block_size_m=1000, of which the largest holds 21% of the polygons):
+# Why those two:
 #
 #   * The neural models are deferred to the DL phase. Leaving them enabled costs roughly 5x
 #     the wall clock on every run and exercises code that is not yet under review. Their
 #     hyper-parameter blocks are kept below untouched, so re-enabling is a one-line edit.
-#   * 404 rows against the 18-feature expanded set - 14 numeric plus 4 categoricals that
-#     one-hot into more columns still - is not where a first model belongs. Start on the
-#     paper's 7 starred features, establish a floor with logistic regression, then let
-#     `landrelease experiment` compare base against expanded on evidence rather than by
-#     assumption. It already runs both feature sets over every enabled model.
+#     Gradient boosting (lightgbm, xgboost) is not enabled either: on the merged PLACE corpus
+#     it ran below the random forest on both feature sets.
+#   * Positives come only from records that evidence contamination. An `unknown` record
+#     attests that an area was worked, not that anything was found in it, and a record whose
+#     only information is a blank findings field supplies no positives. The default keeps
+#     admitting `unknown`, so a deployment whose layer carries no evidenced positives still runs.
+#
+# The feature set is the default's 18-feature `expanded`. This file once narrowed it to the
+# paper's 7 starred features, for a first corpus of ~404 sampled rows. On the 30,880-row merged
+# PLACE corpus `expanded` ran ahead of `base` for every model: random forest ROC AUC 0.843 ->
+# 0.856 and FAR rate 0.303 -> 0.266 at threshold 0.4, with the flagged area roughly halved at
+# the same polygon coverage. The narrowing was dropped on that evidence.
 #
 # Everything else - sampling strategy, buffers, CRS handling, block size, thresholds - is
 # deliberately identical to default.yaml, so a difference in results is attributable.
@@ -82,15 +88,15 @@ sampling:
   # drawing a positive inside it teaches the opposite of the evidence. Admitting `unknown` is
   # a weak-supervision choice - those records attest that an area was worked, not that
   # anything was found in it - and where they dominate a corpus the models are substantially
-  # learning "where has been surveyed". Say so in any write-up.
+  # learning "where has been surveyed". This method does not admit them; the default does.
   #
   # A hazard layer with no `label_state` column is unaffected; every polygon supplies positives.
-  positive_label_states: [positive, unknown]
+  positive_label_states: [positive]
 
 features:
   # base     -> the 7 starred features of Table 1
   # expanded -> all 18 features
-  feature_set: base
+  feature_set: expanded
   compute_slope: true
   # `percent` matches GDAL's `slope -p`, which is what the paper reports as "Hill Slope (%)".
   slope_units: percent

@@ -397,6 +397,37 @@ def _empty_label_states(hazards: gpd.GeoDataFrame, column: str) -> tuple[int, in
     return int(null.sum()), int(blank.sum())
 
 
+#: The merged layer's evidence and findings-count columns (`scripts/merge_hazards.py`). A layer of
+#: plain polygons carries neither, and then there is no findings field to report on.
+LABEL_EVIDENCE_COL = "label_evidence"
+FINDINGS_COUNT_COL = "source_count"
+
+
+def _report_blank_findings(
+    report: CheckReport, hazards: gpd.GeoDataFrame, declared: pd.Series, admitted: pd.Series
+) -> None:
+    """How much of the exclusion is for a blank or absent findings field alone, and how much is not.
+
+    Part 3 of the CHM decision of 2026-09-22 excludes a record whose only information is a blank
+    findings field: ``unknown``, evidence ``none``, no findings value. The configured policy may
+    exclude more than that, and a reader has to be able to tell the two sets apart.
+    """
+    if LABEL_EVIDENCE_COL not in hazards.columns or FINDINGS_COUNT_COL not in hazards.columns:
+        return
+    excluded = ~admitted
+    blank = (
+        excluded & declared.eq("unknown") & hazards[LABEL_EVIDENCE_COL].eq("none") & hazards[FINDINGS_COUNT_COL].isna()
+    )
+    n_excluded, n_blank = int(excluded.sum()), int(blank.sum())
+    report.add(
+        INFO,
+        "labels",
+        f"{n_blank} of the {n_excluded} record(s) excluded as positive evidence carry nothing but a "
+        f"blank or absent findings field (label_state 'unknown', {LABEL_EVIDENCE_COL} 'none', no "
+        f"{FINDINGS_COUNT_COL}); the other {n_excluded - n_blank} are excluded for another reason",
+    )
+
+
 def _state_is_admitted(declared: pd.Series, admitted: pd.Series, state: str) -> bool:
     """Whether records in ``state`` are admitted as positive evidence under the current policy."""
     rows = declared == state
@@ -606,6 +637,7 @@ def check_config(cfg: Config) -> CheckReport:
             f"positive_label_states={list(cfg.sampling.positive_label_states)} admits "
             f"{len(sources)}/{len(usable)} polygon(s) as positive evidence today",
         )
+        _report_blank_findings(report, usable, declared, admitted)
 
         n_null, n_blank = _empty_label_states(usable, S.LABEL_STATE_COL)
         if n_null or n_blank:

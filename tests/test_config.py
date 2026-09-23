@@ -183,7 +183,7 @@ ML_PHASE_DELTAS = {
         ["random_forest", "logistic_regression", "fnn", "gnn", "gnn_weighted"],
         ["random_forest", "logistic_regression"],
     ),
-    "features.feature_set": ("expanded", "base"),
+    "sampling.positive_label_states": (["positive", "unknown"], ["positive"]),
 }
 
 
@@ -234,17 +234,27 @@ def test_citation_version_matches_pyproject():
     )
 
 
-def test_ml_phase_config_loads_and_selects_the_paper_base_features():
+def test_ml_phase_config_loads_with_the_expanded_features_and_the_strict_policy():
     from landrelease.features import feature_spec
 
     cfg = load_config(ROOT / "configs" / "ml_phase.yaml")
     assert cfg.models.enabled == ["random_forest", "logistic_regression"]
-    assert cfg.features.feature_set == "base"
-    # the seven starred features of the paper's Table 1, and no neural model in the way
-    assert len(feature_spec(cfg, cfg.features.feature_set)) == 7
+    assert cfg.features.feature_set == "expanded"
+    assert cfg.sampling.positive_label_states == ["positive"]
+    # all 18 features of the paper's Table 1, and no neural model in the way
+    assert len(feature_spec(cfg, cfg.features.feature_set)) == 18
     assert not {"fnn", "gnn", "gnn_weighted"} & set(cfg.models.enabled)
     # the DL hyper-parameters survive, so re-enabling is one line
     assert cfg.models.get_params("gnn_weighted"), "gnn_weighted block was dropped"
+
+
+def test_the_default_config_still_admits_unknown():
+    """The divergence runs one way: the method is strict, the shipped default is not.
+
+    A deployment whose layer carries no evidenced positives must keep working on the default.
+    """
+    cfg = load_config(ROOT / "configs" / "default.yaml")
+    assert cfg.sampling.positive_label_states == ["positive", "unknown"]
 
 
 # --------------------------------------------------------------- workspaces
@@ -348,7 +358,8 @@ def test_the_shipped_workspace_template_loads_and_roots_at_itself():
     assert cfg.path("models").is_relative_to(cfg.root), "a workspace must not write outside itself"
     # the method comes from configs/ml_phase.yaml, not from the template
     assert cfg.models.enabled == ["random_forest", "logistic_regression"]
-    assert cfg.features.feature_set == "base"
+    assert cfg.features.feature_set == "expanded"
+    assert cfg.sampling.positive_label_states == ["positive"]
     assert cfg.sampling.strategy == "hybrid"
 
 

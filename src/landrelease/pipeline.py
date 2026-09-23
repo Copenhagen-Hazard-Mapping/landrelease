@@ -173,10 +173,10 @@ class Pipeline:
         self._crs = None  # the new scene may resolve to a different zone
         self._input_provenance_cache = None  # and the layers it just wrote are the ones to record
 
-    #: Which hazard records the areal metrics are scored against. Until a later step lands, the
-    #: label-state filter does not exist, so they use every polygon - unlike training, which admits
+    #: Which hazard records the areal metrics are scored against: every polygon but released land
+    #: (`label_state` zero), which `areal` applies and reports apart - unlike training, which admits
     #: only `sampling.positive_label_states`. Stated in the header so the two are not confused.
-    HAZARD_FILTER = "none: all hazard polygons, irrespective of label_state (until A6)"
+    HAZARD_FILTER = areal.HAZARD_FILTER
 
     #: Input layers whose exact bytes decide what the model learned and where it looked. Only
     #: these two are digested: hashing a country-scale raster on every artefact write is a cost
@@ -517,7 +517,7 @@ class Pipeline:
         that produced no areal metrics has to be distinguishable from a run nobody made.
         """
         payload: dict[str, Any] = {
-            "schema": "landrelease/areal_metrics/1",
+            "schema": "landrelease/areal_metrics/2",
             **self._artefact_header(run_id, threshold, thresholds),
             "model": model_name,
         }
@@ -539,7 +539,6 @@ class Pipeline:
                     hazards,
                     step_m=self.cfg.predict.grid_resolution_m,
                     threshold=threshold,
-                    hazard_filter=self.HAZARD_FILTER,
                 )
             )
             log.info(

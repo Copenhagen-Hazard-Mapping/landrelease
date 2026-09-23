@@ -66,6 +66,20 @@ def test_an_evidenced_only_policy_drops_the_weak_supervision():
     assert _states_of(got) == {"positive": 2}
 
 
+def test_the_evidenced_only_policy_is_a_superset_of_the_blank_findings_exclusion():
+    """Part 3 of the CHM decision excludes an `unknown` record with a blank findings field; `[positive]`
+    excludes that record *and* one whose findings value is 0. The two are not the same set."""
+    hazards = _hazards(["positive", "unknown", "unknown"])
+    hazards["label_evidence"] = ["finds", "none", "none"]
+    hazards["source_count"] = [2.0, np.nan, 0.0]
+
+    admitted = sampling.positive_source_mask(hazards, ["positive"])
+    got = sampling.sample_positives(hazards, 2, np.random.default_rng(0), states=["positive"])
+
+    assert admitted.tolist() == [True, False, False]
+    assert _states_of(got) == {"positive": 2}
+
+
 def test_a_layer_with_no_label_state_column_is_unaffected():
     """A deployment bringing plain polygons must behave exactly as before."""
     hazards = _hazards(["positive"] * 5).drop(columns=[sampling.LABEL_STATE_COL])
@@ -123,6 +137,29 @@ def test_the_policy_is_recorded_with_the_model_and_in_the_report(scene):
     report = pipe.run_experiments()
     assert report["sampling"]["positive_label_states"] == scene.sampling.positive_label_states
     assert report["sampling"]["label_state_counts"]
+
+
+def test_the_method_configs_strict_policy_travels_with_the_model_and_the_report(scene):
+    """Run under `configs/ml_phase.yaml`'s policy, the bundle and the experiment report both say `[positive]`."""
+    import dataclasses
+    from pathlib import Path
+
+    import joblib
+
+    from landrelease.config import load_config
+    from landrelease.pipeline import Pipeline
+
+    method = load_config(Path(__file__).resolve().parents[1] / "configs" / "ml_phase.yaml")
+    policy = method.sampling.positive_label_states
+    strict = dataclasses.replace(scene, sampling=dataclasses.replace(scene.sampling, positive_label_states=policy))
+
+    pipe = Pipeline(strict)
+    result = pipe.run_training(pipe.run_features(pipe.run_sampling()))
+    bundle = joblib.load(next(iter(result.model_paths.values())))
+    report = pipe.run_experiments()
+
+    assert bundle["positive_label_states"] == ["positive"]
+    assert report["sampling"]["positive_label_states"] == ["positive"]
 
 
 def test_check_reports_the_label_breakdown(scene):

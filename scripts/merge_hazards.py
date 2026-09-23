@@ -6,11 +6,17 @@
 
 Each organisation exports its own schema: a survey status here, a hazard class there, device counts
 or area fields elsewhere. This reads all ten, carries the deciding fields verbatim, derives one
-``label_state`` per record under the precedence rule, and writes a GeoPackage with a sidecar.
+``label_state`` per record under the precedence rule, and writes a GeoPackage with a sidecar. A
+cleared status is read per layer: only a layer that declares one, and records a count of 0 under
+it, yields ``zero`` for a clearance without finds.
 
 **It does not de-duplicate.** Organisations survey the same ground, so polygons overlap; every input
 polygon is one output record, and the overlap is measured and reported rather than resolved. The
 report carries counts and areas only. **Nothing is written without ``--out``.**
+
+The sidecar's ``sha256`` is of the GeoPackage file alone, so it is only meaningful with no ``-wal``
+beside it: a GeoPackage left in SQLite WAL mode (QGIS sets it on opening) takes writes into the
+``-wal`` file, and the main file's digest then describes a layer it does not hold.
 
 See ``specs/2026-09-14-hazards-preparation/requirements.md`` for the rule and the column names.
 """
@@ -71,7 +77,9 @@ AREA_FIELDS = (
 )
 
 #: The status value that cancels a record outright. A closed record counts as cancelled only when
-#: `Area_Cancelled` is its one non-zero area, which `_is_cancelled` decides.
+#: `Area_Cancelled` is its one non-zero area, which `_is_cancelled` decides. A completed clearance is
+#: spelled per layer, so its values are `LayerSpec.cleared_statuses`, not a constant here:
+#: `DATASET` and `UnmasPoly2019` say `Cleared` too, but record no count, and a blank is not a zero.
 CANCELLED_STATUS = "Cancelled"
 CLOSED_STATUS = "Closed"
 
@@ -101,11 +109,13 @@ class LayerSpec:
     class_field: str | None = None
     count_field: str | None = None
     area_fields: tuple[str, ...] = ()
+    cleared_statuses: tuple[str, ...] = ()
 
 
 #: The ten polygon layers: file name, organisation, then the status, type, class and count fields
-#: the rule reads, and the area fields. Recorded in `requirements.md`, "Label mapping per layer";
-#: the point layers in the same directory have no area and are not read.
+#: the rule reads, the area fields, and the status values that mean a completed clearance. Recorded
+#: in `requirements.md`, "Label mapping per layer"; the point layers in the same directory have no
+#: area and are not read.
 _LAYER_TABLE = (
     ("DATASET.geojson", "FSD", None, "suspectedHazard", "polygonType", None, ()),
     ("DATASET_clean.geojson", "FSD", "status", "suspectedHazard", "polygonType", None, ()),
@@ -114,7 +124,7 @@ _LAYER_TABLE = (
     ("DATASET.geojson", "NPA", "LandStatus", "TypeOfContamination", "LandType", None, AREA_FIELDS),
     ("DATASET.geojson", "NPA", None, None, None, None, ()),
     ("DATASET.geojson", "NPA", "PolyStatus", "Polyhaza_1", "Polyhazard", None, ()),
-    ("DATASET.geojson", "UNMAS", "StatusChan", "TypeOfHaza", None, "TotalDevic", ()),
+    ("DATASET.geojson", "UNMAS", "StatusChan", "TypeOfHaza", None, "TotalDevic", (), ("Land Cleared",)),
     ("DATASET.geojson", "UNMAS", "WorkStatus", None, None, None, ()),
     ("DATASET.geojson", "UNMAS", "hazard_sta", "hazard_dan", "Type", "total_devi", ()),
 )
@@ -159,16 +169,33 @@ def _is_cancelled(status: object, areas: Mapping[str, object] | None) -> bool:
     return cancelled > 0 and not any(other > 0 for other in others)
 
 
+def _is_zero_count(count: object) -> bool:
+    """A stored count of exactly 0. A missing or unreadable count is not a zero."""
+    count = _clean(count)
+    if count is None:
+        return False
+    try:
+        return float(count) == 0.0
+    except (TypeError, ValueError):
+        return False
+
+
 def label_for(
-    status: object, hazard_class: object, count: object, areas: Mapping[str, object] | None
+    status: object,
+    hazard_class: object,
+    count: object,
+    areas: Mapping[str, object] | None,
+    *,
+    cleared_statuses: Sequence[str] = (),
 ) -> tuple[str, str]:
     """``(label_state, label_evidence)`` for one record, by the precedence rule.
 
     In order, as `requirements.md` fixes it: a device count above zero is `positive`; else a
-    cancelled record without confirmed-hazard evidence is `zero`, and one carrying such evidence is
-    contradictory - both claims cannot hold, so `unknown`; else a CHA class or remaining CHA area is
-    `positive` whatever the status; else `unknown`. A count of 0 is never evidence on its own:
-    neither device-count layer can express a null, so a zero may mean "none found" or "never counted".
+    cancelled record, or one with a status in ``cleared_statuses`` and a stored count of 0, is
+    `zero` without confirmed-hazard evidence, and contradictory with it - both claims cannot hold,
+    so `unknown`; else a CHA class or remaining CHA area is `positive` whatever the status; else
+    `unknown`. A count of 0 is never evidence on its own: neither device-count layer can express a
+    null, so a zero may mean "none found" or "never counted", and only the cleared status carries it.
     """
     if _positive_number(count) > 0:
         return "positive", "finds"
@@ -179,6 +206,10 @@ def label_for(
         if cha_class or remaining_cha > 0:
             return "unknown", "contradictory"
         return "zero", "cancellation"
+    if _clean(status) in cleared_statuses and _is_zero_count(count):
+        if cha_class or remaining_cha > 0:
+            return "unknown", "contradictory"
+        return "zero", "cleared_no_finds"
 
     if cha_class:
         return "positive", "cha_class"
@@ -202,7 +233,7 @@ def _rows_for_layer(name: str, spec: LayerSpec, frame: gpd.GeoDataFrame) -> Iter
         status = _field(record, spec.status_field)
         hazard_class = _field(record, spec.class_field)
         count = _field(record, spec.count_field)
-        state, evidence = label_for(status, hazard_class, count, areas)
+        state, evidence = label_for(status, hazard_class, count, areas, cleared_statuses=spec.cleared_statuses)
         yield {
             "source_org": spec.org,
             "source_layer": name,

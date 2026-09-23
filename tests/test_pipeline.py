@@ -405,6 +405,14 @@ def test_the_areal_header_states_which_hazards_it_scored_against(featured):
     assert areal["hazard_filter"] == _strict(scene.path("metrics"))["hazard_filter"]
 
 
+def test_the_areal_artefact_declares_schema_version_2(featured):
+    """`zero` left the areal targets, so polygon-level figures are not comparable with `/1`."""
+    scene, feats = featured
+    Pipeline(scene).run_training(features=feats)
+    Pipeline(scene).run_predict()
+    assert _strict(scene.path("areal_metrics"))["schema"] == "landrelease/areal_metrics/2"
+
+
 def test_under_auto_the_crs_comes_from_the_hazard_layer(scene):
     """`auto` must still pick the UTM zone the hazards sit in."""
     assert scene.project.crs_metric == "auto"

@@ -178,10 +178,12 @@ def layers() -> dict[str, gpd.GeoDataFrame]:
         [
             # 0: a device count above zero, whatever the status -> positive / finds
             {"GlobalID": "u0", "StatusChan": "Land Cleared", "TypeOfHaza": "Mine", "TotalDevic": 3.0},
-            # 1: a count of 0 is never evidence on its own -> unknown / none
+            # 1: the layer's cleared status with a count of 0 -> zero / cleared_no_finds
             {"GlobalID": "u1", "StatusChan": "Land Cleared", "TypeOfHaza": "Mine", "TotalDevic": 0.0},
+            # 2: a count of 0 under a status that is not a completed clearance -> unknown / none
+            {"GlobalID": "u2", "StatusChan": "New Land Information", "TypeOfHaza": "Mine", "TotalDevic": 0.0},
         ],
-        [_rect(1500.0, 0.0, 2000.0, 2000.0), _far(6)],
+        [_rect(1500.0, 0.0, 2000.0, 2000.0), _far(6), _far(23)],
     )
     unmas_2019to2022 = _layer(
         [
@@ -271,7 +273,7 @@ EXPECTED_LABELS = {
     ],
     "DATASET.geojson": [("unknown", "none")],
     "DATASET.geojson": [("positive", "cha_class"), ("unknown", "none")],
-    "DATASET.geojson": [("positive", "finds"), ("unknown", "none")],
+    "DATASET.geojson": [("positive", "finds"), ("zero", "cleared_no_finds"), ("unknown", "none")],
     "DATASET.geojson": [("unknown", "none"), ("unknown", "none")],
     "DATASET.geojson": [
         ("positive", "finds"),
@@ -280,8 +282,8 @@ EXPECTED_LABELS = {
     ],
 }
 
-#: 26 input polygons: the row counts of the ten layers above, 2+2+3+1+8+1+2+2+2+3.
-TOTAL_ROWS = 26
+#: 27 input polygons: the row counts of the ten layers above, 2+2+3+1+8+1+2+3+2+3.
+TOTAL_ROWS = 27
 
 
 def _is_null(value) -> bool:
@@ -311,10 +313,13 @@ def test_a_device_count_above_zero_is_positive_by_finds(mh, layers):
 
 
 def test_a_zero_device_count_is_not_evidence_on_its_own(mh, layers):
-    """ "A count of 0 is therefore never evidence on its own" - neither layer can express a null."""
+    """ "A count of 0 is therefore never evidence on its own" - neither layer can express a null.
+
+    Only the layer's cleared status turns a 0 into evidence; under any other status it stays none.
+    """
     merged = mh.merge_layers(layers)
 
-    assert _labels(merged, "DATASET.geojson")[1] == ("unknown", "none")
+    assert _labels(merged, "DATASET.geojson")[2] == ("unknown", "none")
     assert _labels(merged, "DATASET.geojson")[2] == ("unknown", "none")
 
 
@@ -324,7 +329,8 @@ def test_a_cancelled_record_without_cha_evidence_is_zero_by_cancellation(mh, lay
 
     assert npa[0] == ("zero", "cancellation")
     assert npa[1] == ("zero", "cancellation")
-    assert list(merged["label_state"]).count("zero") == 2
+    zero_evidence = sorted(merged.loc[merged["label_state"] == "zero", "label_evidence"])
+    assert zero_evidence == ["cancellation", "cancellation", "cleared_no_finds"]
 
 
 def test_a_cancelled_record_carrying_cha_evidence_is_unknown_by_contradictory(mh, layers):
@@ -372,6 +378,63 @@ def test_every_row_of_every_layer_gets_the_expected_label(mh, layers):
     merged = mh.merge_layers(layers)
 
     assert {layer: _labels(merged, layer) for layer in layers} == EXPECTED_LABELS
+
+
+# --------------------------------------------------------------------------- cleared without finds
+#
+# `requirements.md` section 1, part 1 of the CHM decision of 2026-09-22: a completed clearance with
+# the findings recorded as none is `zero`. The cleared status is a per-layer vocabulary, and only a
+# stored 0 counts - a blank is not a zero.
+
+LAND_CLEARED = ("Land Cleared",)
+
+
+def test_a_cleared_status_with_a_count_of_zero_is_zero_by_cleared_no_finds(mh):
+    assert mh.label_for("Land Cleared", None, 0.0, None, cleared_statuses=LAND_CLEARED) == (
+        "zero",
+        "cleared_no_finds",
+    )
+
+
+def test_a_cleared_status_with_finds_stays_positive_by_finds(mh):
+    assert mh.label_for("Land Cleared", None, 4.0, None, cleared_statuses=LAND_CLEARED) == ("positive", "finds")
+
+
+def test_a_cleared_status_without_a_count_is_unknown_because_a_blank_is_not_a_zero(mh):
+    assert mh.label_for("Land Cleared", None, None, None, cleared_statuses=LAND_CLEARED) == ("unknown", "none")
+
+
+def test_a_count_of_zero_under_a_status_that_is_not_cleared_is_unknown(mh):
+    for status in ("New Land Information", "Ongoing clearance"):
+        assert mh.label_for(status, None, 0.0, None, cleared_statuses=LAND_CLEARED) == ("unknown", "none")
+
+
+def test_a_cleared_status_outside_the_layers_vocabulary_is_unknown(mh):
+    """`DATASET` and `UnmasPoly2019` spell it `Cleared`; neither layer declares it."""
+    assert mh.label_for("Cleared", None, 0.0, None) == ("unknown", "none")
+    assert mh.label_for("Cleared", None, 0.0, None, cleared_statuses=LAND_CLEARED) == ("unknown", "none")
+
+
+def test_a_cleared_record_carrying_cha_evidence_is_unknown_by_contradictory(mh):
+    """D1c, 2026-09-23: absence and confirmed presence cannot both hold, as for a cancelled record."""
+    areas = {"Area_Cancelled": 0.0, "Area_Remained_CHA": 2.0}
+
+    assert mh.label_for("Land Cleared", "CHA", 0.0, None, cleared_statuses=LAND_CLEARED) == (
+        "unknown",
+        "contradictory",
+    )
+    assert mh.label_for("Land Cleared", None, 0.0, areas, cleared_statuses=LAND_CLEARED) == (
+        "unknown",
+        "contradictory",
+    )
+
+
+def test_exactly_one_layer_declares_a_cleared_status(mh):
+    """A guard: a future layer cannot acquire the rule without this test changing."""
+    declared = {name: spec.cleared_statuses for name, spec in mh.LAYERS.items() if spec.cleared_statuses}
+
+    assert len(mh.LAYERS) == 10
+    assert declared == {"DATASET.geojson": ("Land Cleared",)}
 
 
 # --------------------------------------------------------------------------- the output columns
@@ -553,7 +616,7 @@ def test_the_report_counts_label_state_and_evidence_per_layer(mh, layers):
         "remaining_cha": 1,
         "none": 1,
     }
-    assert report["label_evidence"]["DATASET.geojson"] == {"finds": 1, "none": 1}
+    assert report["label_evidence"]["DATASET.geojson"] == {"finds": 1, "cleared_no_finds": 1, "none": 1}
 
 
 def test_the_report_counts_the_repeated_geokeys(mh, layers):

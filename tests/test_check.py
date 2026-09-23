@@ -707,6 +707,72 @@ def test_a_mostly_unknown_corpus_is_flagged_as_learning_where_survey_happened(sc
     assert report.ok
 
 
+def _with_findings_evidence(scene):
+    """Eight records as the merged layer carries them: state, evidence and the findings count.
+
+    Under `[positive]` six are excluded. Two are part 3 of the CHM decision - `unknown`, evidence
+    `none`, no findings value; the other four are excluded for another reason: a findings value of
+    0, a contradictory record, and two `zero` records.
+    """
+    hazards = io.read_vec(scene.path("hazards")).iloc[:8].copy()
+    assert len(hazards) == 8, "the fixture must have at least this many polygons"
+    rows = [
+        ("positive", "finds", 3.0),
+        ("positive", "cha_class", None),
+        ("unknown", "none", None),
+        ("unknown", "none", None),
+        ("unknown", "none", 0.0),
+        ("unknown", "contradictory", None),
+        ("zero", "cancellation", None),
+        ("zero", "cleared_no_finds", 0.0),
+    ]
+    hazards["label_state"] = [r[0] for r in rows]
+    hazards["label_evidence"] = [r[1] for r in rows]
+    hazards["source_count"] = [np.nan if r[2] is None else r[2] for r in rows]
+    io.write_vec(hazards, scene.path("hazards"))
+
+
+def _strict(scene):
+    import dataclasses
+
+    return dataclasses.replace(scene, sampling=dataclasses.replace(scene.sampling, positive_label_states=["positive"]))
+
+
+def _blank_findings_lines(report):
+    return [m for m in _messages(report, INFO, "labels") if "blank or absent findings" in m]
+
+
+def test_the_blank_findings_share_of_the_exclusion_is_named(scene):
+    """Part 3 of the CHM decision is a subset of what `[positive]` excludes, and the report says how much."""
+    _with_findings_evidence(scene)
+    report = check_config(_strict(scene))
+    lines = _blank_findings_lines(report)
+
+    assert len(lines) == 1
+    assert "2 of the 6 record(s) excluded as positive evidence" in lines[0]
+    assert "the other 4 are excluded for another reason" in lines[0]
+    assert report.ok
+
+
+def test_the_blank_findings_line_counts_only_excluded_records(scene):
+    """Under the default policy `unknown` is admitted, so none of the exclusion is for a blank findings field."""
+    _with_findings_evidence(scene)
+    lines = _blank_findings_lines(check_config(scene))
+
+    assert len(lines) == 1
+    assert "0 of the 2 record(s) excluded as positive evidence" in lines[0]
+    assert "the other 2 are excluded for another reason" in lines[0]
+
+
+def test_without_evidence_columns_the_blank_findings_line_is_absent(scene):
+    """A layer of plain polygons has no findings field to report on; the line is omitted, not guessed."""
+    _with_label_states(scene, ["positive", "unknown", "unknown", "zero", "positive", "positive", "zero", "unknown"])
+    report = check_config(_strict(scene))
+
+    assert _blank_findings_lines(report) == []
+    assert report.ok
+
+
 # ------------------------------------------------------------------- the shipped interface
 
 

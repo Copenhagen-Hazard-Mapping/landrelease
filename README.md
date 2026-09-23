@@ -156,7 +156,7 @@ merge key by key; lists replace wholesale.
 | file | owner | purpose |
 |---|---|---|
 | `configs/default.yaml` | ML developer | the paper-faithful reference: all five models, the 18-feature expanded set. Do not narrow it to suit a project phase. |
-| `configs/ml_phase.yaml` | ML developer | the current method: classical models only on the paper's 7 base features. Differs from the default in exactly two keys; `tests/test_config.py` asserts they do not drift apart. |
+| `configs/ml_phase.yaml` | ML developer | the current method: random forest and logistic regression on the paper's 18-feature expanded set, with positives only from records that evidence contamination (`positive_label_states: [positive]`). Differs from the default in exactly two keys; `tests/test_config.py` asserts they do not drift apart. |
 | `workspaces/<name>/configs/run.yaml` | mine-action analyst | one deployment: `extends` the method config, then declares `paths`, `evaluation.study_areas`, `evaluation.risk_thresholds`, `evaluation.threshold` and `predict.grid_resolution_m`. |
 
 `evaluation.threshold` is the probability at or above which a cell counts as *flagged*, and it
@@ -301,7 +301,7 @@ assert report.ok
 landrelease/
 ├── configs/
 │   ├── default.yaml            # paper-faithful reference method (all five models, 18 features)
-│   └── ml_phase.yaml           # current method: classical models, 7 base features
+│   └── ml_phase.yaml           # current method: classical models, strict label policy
 ├── workspaces/                 # one directory per deployment; only _template is tracked
 │   └── _template/              # copy this to start; configs/run.yaml + data/{raw,…}
 ├── data/{raw,interim,processed,outputs}   # this checkout's own scratch scene (git-ignored)

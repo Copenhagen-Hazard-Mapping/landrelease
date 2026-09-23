@@ -25,6 +25,12 @@ times the cell area.
 one that merely touches a boundary, sharing an edge with zero intersection area, is a false
 alarm. See :func:`is_hit` - the rule is one function precisely so that it can be replaced.
 
+**Released land is not a target.** A polygon whose ``label_state`` is ``zero`` records no evidence
+of contamination, so it is left out of the hazard union, of every area figure and of
+``polygon_pod``; a flagged cell over ``zero`` ground alone is a false alarm, like any other
+non-hazard ground. Those polygons are counted apart in ``zero_polygons_flagged``, because the model
+marking released land as risk is a figure a reader should see. See :data:`HAZARD_FILTER`.
+
 **Hazard geometry is repaired before it is dissolved.** Field-digitised polygons - walked
 perimeters, GPS fixes - can be topologically invalid, and a dissolve over invalid input either
 raises or quietly returns a wrong area: a bow-tie's two lobes cancel each other under the
@@ -56,6 +62,15 @@ log = logging.getLogger(__name__)
 
 #: Square metres in a square kilometre.
 M2_PER_KM2 = 1_000_000.0
+
+#: The ``label_state`` of released land, which is not a target of any areal figure.
+ZERO_STATE = "zero"
+
+#: Which hazard records the areal figures are scored against, as written into both artefacts.
+HAZARD_FILTER = (
+    "zero excluded: label_state zero is released land, not a target; its polygons are reported "
+    "apart in zero_polygons_flagged"
+)
 
 
 def require_metric_crs(crs, *, what: str = "prediction grid") -> None:
@@ -182,6 +197,18 @@ def _hazard_intersection_areas(squares: np.ndarray, hazards: gpd.GeoDataFrame) -
     return per_cell, float(shapely.area(union))
 
 
+def split_released_land(hazards: gpd.GeoDataFrame) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame | None]:
+    """``(targets, zero)``: the polygons the areal figures score, and the released land apart.
+
+    A layer that declares no ``label_state`` has no released land to set apart: every polygon is
+    a target and the second value is ``None``.
+    """
+    if LABEL_STATE_COL not in hazards.columns:
+        return hazards, None
+    released = hazards[LABEL_STATE_COL].astype(str).eq(ZERO_STATE).to_numpy()
+    return hazards[~released], hazards[released]
+
+
 def _detected_polygons(polygons: np.ndarray, squares: np.ndarray) -> np.ndarray:
     """Which polygons intersect at least one of ``squares`` with positive area.
 
@@ -200,8 +227,17 @@ def _detected_polygons(polygons: np.ndarray, squares: np.ndarray) -> np.ndarray:
     return found
 
 
+def _reached(
+    hazards: gpd.GeoDataFrame, assessed_squares: np.ndarray, flagged_squares: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Per polygon: whether it intersects the assessed area, and whether a flagged cell reaches it."""
+    polygons = hazards.geometry.to_numpy()
+    inside = _detected_polygons(polygons, assessed_squares)
+    return inside, _detected_polygons(polygons, flagged_squares) & inside
+
+
 def polygon_detection(
-    hazards: gpd.GeoDataFrame, assessed_squares: np.ndarray, flagged_squares: np.ndarray, hazard_filter: str
+    hazards: gpd.GeoDataFrame, assessed_squares: np.ndarray, flagged_squares: np.ndarray
 ) -> dict[str, object]:
     """Target-level probability of detection: the share of hazard polygons a flagged cell reaches.
 
@@ -213,9 +249,7 @@ def polygon_detection(
     been flagged, so counting it would lower the score for a reason unrelated to the model - the
     clip ``polygon_overlap_iou`` already applies.
     """
-    polygons = hazards.geometry.to_numpy()
-    inside = _detected_polygons(polygons, assessed_squares)
-    detected = _detected_polygons(polygons, flagged_squares) & inside
+    inside, detected = _reached(hazards, assessed_squares, flagged_squares)
     states = hazards[LABEL_STATE_COL].astype(str).to_numpy() if LABEL_STATE_COL in hazards.columns else None
     return {
         "value": _share(int(detected.sum()), int(inside.sum())),
@@ -228,6 +262,30 @@ def polygon_detection(
             "at least one flagged cell intersects it, whatever the share of it flagged. Computed "
             "over the polygons that intersect the assessed area, under the hazard_filter recorded "
             "in this file."
+        ),
+    }
+
+
+def zero_polygons_flagged(
+    released: gpd.GeoDataFrame | None, assessed_squares: np.ndarray, flagged_squares: np.ndarray
+) -> dict[str, object] | None:
+    """How many ``zero`` polygons a flagged cell reaches - released land marked as risk.
+
+    The same one-cell rule as :func:`polygon_detection`, over the polygons it leaves out. ``None``
+    when the layer declares no ``label_state``.
+    """
+    if released is None:
+        return None
+    inside, flagged = _reached(released, assessed_squares, flagged_squares)
+    return {
+        "value": _share(int(flagged.sum()), int(inside.sum())),
+        "n_flagged": int(flagged.sum()),
+        "n_polygons": int(inside.sum()),
+        "n_polygons_outside_assessed": int((~inside).sum()),
+        "note": (
+            "zero polygons - released land - reached by at least one flagged cell, over those that "
+            "intersect the assessed area. The model marking released land as risk: not a detection, "
+            "and not in polygon_pod."
         ),
     }
 
@@ -259,7 +317,6 @@ def areal_metrics(
     *,
     step_m: float,
     threshold: float,
-    hazard_filter: str = "none (label_state filter lands in a later step)",
 ) -> dict[str, object]:
     """Every areal figure for one prediction grid, with the counts behind each of them.
 
@@ -279,6 +336,7 @@ def areal_metrics(
         raise ValueError(f"risk has {len(risk)} values for {len(grid)} grid cells")
 
     hazards, repair = prepare_hazards(hazards)
+    hazards, released = split_released_land(hazards)
 
     assessed = np.isfinite(risk)
     flagged = assessed & (risk >= threshold)
@@ -314,11 +372,12 @@ def areal_metrics(
         "hazard_area_clipped_km2": hazard_clipped / M2_PER_KM2,
         "n_hazard_polygons": len(hazards),
         **repair,
-        "hazard_filter": hazard_filter,
+        "hazard_filter": HAZARD_FILTER,
         "far_per_km2": None,
         "polygon_overlap_iou": None,
         "hazard_area_flagged_share": None,
-        "polygon_pod": polygon_detection(hazards, squares[assessed], squares[flagged], hazard_filter),
+        "polygon_pod": polygon_detection(hazards, squares[assessed], squares[flagged]),
+        "zero_polygons_flagged": zero_polygons_flagged(released, squares[assessed], squares[flagged]),
         "unflagged_area_share": None,
         "unflagged_area_note": (
             "candidate area for cancellation, subject to non-technical survey and the "

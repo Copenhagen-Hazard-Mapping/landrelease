@@ -31,10 +31,13 @@ is not a property of the model, and changing it changes what every figure below 
 why `predict` refuses to score a model at a threshold other than the one it was measured at.
 
 **The two hazard sets are not the same set.** `positive_label_states` says which hazard records
-were allowed to supply training positives. `hazard_filter` says which ones the areal metrics were
-scored against — and **at present the areal metrics use every hazard polygon, irrespective of
-`label_state`**. So a record excluded from training because its label state was not admitted can
-still turn a flagged cell into a hit. Read the two fields as what they are: one describes the
+were allowed to supply training positives. The strict policy `[positive]` is a **superset** of the
+exclusion of records whose findings field is blank: on the merged PLACE layer it excludes 2,233
+records, of which 1,476 are `unknown` with no evidence and no findings value; `check` reports both
+counts. `hazard_filter` says which ones the areal metrics were
+scored against: **every hazard polygon except released land**, `label_state` `zero`. So an
+`unknown` record excluded from training by the strict policy can still turn a flagged cell into a
+hit, while a `zero` record never can. Read the two fields as what they are: one describes the
 training labels, the other the scoring geometry.
 
 ### Which files each input key resolved to
@@ -100,17 +103,26 @@ denominator here.
 | `n_cells`, `n_assessed`, `n_flagged` | cells in the grid; cells with a probability; cells at or above the threshold. |
 | `assessed_area_km2` | the assessed cells' own area. Cells at the edge of the boundary are not clipped: this is the ground the model actually looked at. |
 | `flagged_area_km2` | the flagged cells' area. |
-| `far_per_km2` | **false alarms per km² searched**: flagged cells that are not hits, divided by `assessed_area_km2`. This follows CWA 14747 §8.5, where the denominator is the area *searched*. False positives per km² of *flagged* area is a different quantity, is easy to confuse with this one, and is deliberately not reported. |
+| `far_per_km2` | **false alarms per km² searched**: flagged cells that are not hits, divided by `assessed_area_km2`. A flagged cell over `zero` ground alone is a false alarm: released land records no evidence of contamination, the same standing as any other non-hazard ground. This follows CWA 14747 §8.5, where the denominator is the area *searched*. False positives per km² of *flagged* area is a different quantity, is easy to confuse with this one, and is deliberately not reported. |
 | `polygon_overlap_iou` | intersection over union of the flagged area against the hazard polygons, **clipped to the assessed area**. Hazards outside the grid could never have been flagged, so counting them would lower the score for a reason unrelated to the model. `null`, with a `reason`, when no hazard falls inside the assessed area — undefined is not the same finding as zero. |
-| `hazard_area_km2`, `hazard_area_clipped_km2` | the hazard union before and after that clip, so the clip is visible. |
-| `polygon_pod` | **target-level probability of detection** (CWA 14747): the share of hazard polygons that at least one flagged cell intersects, with `n_detected`, `n_polygons` and the counts per `label_state` — `null` where the hazard layer declares none. **One flagged cell suffices**, whatever share of the polygon is flagged: this answers "would a surveyor have been sent to this area at all", not "how much of it was covered". The denominator is the polygons intersecting the assessed area, as for the IoU; `n_polygons_outside_assessed` counts the rest. Unlike the sample-level PoD in `metrics.json`, which draws the same two points from every record, each polygon counts once here regardless of size. |
+| `hazard_area_km2`, `hazard_area_clipped_km2` | the hazard union before and after that clip, so the clip is visible. **Released land is not in it**: since `landrelease/areal_metrics/2` the union excludes `zero` ground. |
+| `polygon_pod` | **target-level probability of detection** (CWA 14747): the share of hazard polygons that at least one flagged cell intersects, with `n_detected`, `n_polygons` and the counts per `label_state` — `null` where the hazard layer declares none. `zero` polygons are not targets and are not counted here; see `zero_polygons_flagged`. **One flagged cell suffices**, whatever share of the polygon is flagged: this answers "would a surveyor have been sent to this area at all", not "how much of it was covered". The denominator is the polygons intersecting the assessed area, as for the IoU; `n_polygons_outside_assessed` counts the rest. Unlike the sample-level PoD in `metrics.json`, which draws the same two points from every record, each polygon counts once here regardless of size. |
 | `hazard_area_flagged_share` | the **area view**: hazard area under flagged cells over `hazard_area_clipped_km2`. Same numerator as `polygon_overlap_iou`, but divided by the hazard alone rather than by the union, so flagging clean ground cannot lower it. |
 | `unflagged_area_share` | `1 − flagged / assessed`. See *Cancellation, not reduction*. |
-| `n_hazard_polygons` | how many polygons were scored against, after the repair step below. |
+| `zero_polygons_flagged` | **released land marked as risk**: of the `zero` polygons intersecting the assessed area (`n_polygons`), how many at least one flagged cell reaches (`n_flagged`), their share (`value`), and `n_polygons_outside_assessed`. The same one-cell rule as `polygon_pod`, over the polygons `polygon_pod` leaves out. Not a detection. `null` where the hazard layer declares no `label_state`. |
+| `n_hazard_polygons` | how many polygons were scored against, after the repair step below — released land excluded. |
 
-Both `polygon_pod` and `hazard_area_flagged_share` are computed over the hazards the run scored,
-under the `hazard_filter` this file records. When that filter is `none`, every record counts —
-including the ones whose `label_state` says the ground was found clear.
+Every hazard figure above — `polygon_pod`, `hazard_area_flagged_share`, `polygon_overlap_iou`, the
+hazard areas and the hit test behind `far_per_km2` — is computed over the hazards the run scored,
+under the `hazard_filter` this file records: every polygon except `label_state` `zero`. A layer
+that declares no `label_state` has no released land to set apart, and every polygon counts.
+
+**`landrelease/areal_metrics/1` and `/2` polygon-level figures are not comparable.** Under `/1`
+every hazard polygon was a target, so a flagged `zero` polygon counted as a detected one and a cell
+over `zero` ground as a hit; under `/2` released land is left out of the targets and reported apart.
+`polygon_pod`, its denominator, `polygon_overlap_iou`, `hazard_area_flagged_share`, `far_per_km2`,
+`hazard_area_km2` and `hazard_area_clipped_km2` all change meaning between the two; compare only
+figures carrying the same `schema`.
 
 ### Hit or false alarm
 
