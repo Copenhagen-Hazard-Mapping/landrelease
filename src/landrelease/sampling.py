@@ -21,9 +21,17 @@ Negatives have no ground truth, so they are drawn with one of three strategies:
     The paper's best trade-off: hard negatives at every buffer size, plus a slice of random
     negatives so the model also sees the parts of the country with no records at all.
 
+Under ``hybrid`` one stratum the paper does not have is added, not substituted:
+
+``zero_land``
+    Negatives on released land. A hazard record whose ``label_state`` is ``zero`` states the
+    absence of contamination, so the cell centres of a grid at the hard-negative spacing inside
+    it are negatives, except within the exclusion buffer of any non-zero record - capped at
+    ``zero_land_fraction`` of the strategy's own negatives, drawn with the project seed.
+
 Each negative records the strategy that produced it (``source`` = ``random`` /
-``hard_50`` / ...), which is what lets :mod:`landrelease.evaluation` reproduce the paper's
-train-dataset x test-dataset matrix.
+``hard_50`` / ``zero_land`` / ...), which is what lets :mod:`landrelease.evaluation` reproduce
+the paper's train-dataset x test-dataset matrix, with ``zero_land`` as a stratum of its own.
 
 All geometry is assumed to already be in the metric CRS resolved from the config.
 """
@@ -62,12 +70,18 @@ BLOCK_COL = "block"
 FOLD_COL = "fold"
 
 #: Value of :data:`LABEL_STATE_COL` on negatives, which derive from no hazard record, and on
-#: positives drawn from a layer that declares no state at all.
+#: positives drawn from a layer that declares no state at all. ``zero_land`` negatives derive
+#: from a ``zero`` record and carry that state instead.
 STATE_UNDECLARED = "undeclared"
+
+#: The ``label_state`` of released land: no evidence of contamination.
+STATE_ZERO = "zero"
 
 POSITIVE = "positive"
 RANDOM = "random"
 HARD = "hard"
+HYBRID = "hybrid"
+ZERO_LAND = "zero_land"
 
 
 def hard_source(buffer_m: float) -> str:
@@ -322,6 +336,64 @@ def sample_hard_negatives_at(
     return _to_gdf(points, label=0, source=hard_source(buffer_m), kind=HARD, buffer_m=buffer_m, crs=crs)
 
 
+def _grid_centres(part: BaseGeometry, spacing_m: float) -> tuple[np.ndarray, np.ndarray]:
+    """Centres of the ``spacing_m`` grid cells over one polygon's bounds, the grid anchored at 0."""
+    minx, miny, maxx, maxy = part.bounds
+    xs = (np.arange(np.floor(minx / spacing_m), np.ceil(maxx / spacing_m)) + 0.5) * spacing_m
+    ys = (np.arange(np.floor(miny / spacing_m), np.ceil(maxy / spacing_m)) + 0.5) * spacing_m
+    gx, gy = np.meshgrid(xs, ys, indexing="ij")
+    return gx.ravel(), gy.ravel()
+
+
+def sample_zero_land(
+    hazards: gpd.GeoDataFrame,
+    boundary: gpd.GeoDataFrame,
+    exclusion_buffer_m: float,
+    spacing_m: float,
+    n_max: int | None = None,
+    rng: np.random.Generator | None = None,
+) -> gpd.GeoDataFrame:
+    """Negatives on released land: the grid-cell centres inside ``zero`` polygons, up to ``n_max``.
+
+    The grid is laid per polygon part rather than over the union's bounds, which for records
+    spread across a country would be a country-sized grid. Points within ``exclusion_buffer_m``
+    of any non-zero record are dropped - whatever the positive policy admits, those records do
+    not say the ground is clear - and so are points outside the study area. Above ``n_max`` that
+    many are drawn with ``rng``; at or below it every point is kept, in grid order.
+    """
+    released = (hazard_label_states(hazards) == STATE_ZERO).to_numpy()
+    region = _union(hazards[released]).intersection(_union(boundary)) if released.any() else None
+    if region is None or region.is_empty:
+        return _to_gdf([], label=0, source=ZERO_LAND, kind=ZERO_LAND, buffer_m=np.nan, crs=hazards.crs)
+    others = hazards[~released]
+    forbidden = _union(others).buffer(exclusion_buffer_m) if len(others) else None
+    points: list[Point] = []
+    for part in shapely.get_parts(region):
+        xs, ys = _grid_centres(part, spacing_m)
+        keep = _keep_valid(xs, ys, part, forbidden)
+        points.extend(Point(x, y) for x, y in zip(xs[keep], ys[keep]))
+    if n_max is not None and len(points) > n_max:
+        points = _capped(points, n_max, rng)
+    return _to_gdf(
+        points,
+        label=0,
+        source=ZERO_LAND,
+        kind=ZERO_LAND,
+        buffer_m=np.nan,
+        crs=hazards.crs,
+        label_states=[STATE_ZERO] * len(points),
+    )
+
+
+def _capped(points: list[Point], n_max: int, rng: np.random.Generator | None) -> list[Point]:
+    """``n_max`` of ``points``, drawn without replacement; a cap without a generator is refused."""
+    if rng is None:
+        raise ValueError("a zero_land cap needs the stage's random generator, so the draw follows the seed")
+    xs = np.array([p.x for p in points])
+    ys = np.array([p.y for p in points])
+    return _draw_without_replacement(xs, ys, n_max, rng)
+
+
 def _draw_without_replacement(xs: np.ndarray, ys: np.ndarray, n: int, rng: np.random.Generator) -> list[Point]:
     """Pick ``min(n, len(xs))`` distinct candidates - a repeat would duplicate a feature row."""
     if len(xs) == 0 or n <= 0:
@@ -503,6 +575,13 @@ def build_samples(cfg: Config) -> gpd.GeoDataFrame:
         )
     if n_random > 0:
         frames.append(sample_random_negatives(boundary, exclusion, n_random, rng))
+    if strategy == HYBRID:  # released land is added to the hybrid set, not taken from its quota
+        n_zero_land = round(n_neg * cfg.sampling.zero_land_fraction)
+        frames.append(
+            sample_zero_land(
+                hazards, boundary, cfg.sampling.exclusion_buffer_m, cfg.sampling.ring_spacing_m, n_zero_land, rng
+            )
+        )
 
     samples = gpd.GeoDataFrame(pd.concat(frames, ignore_index=True), geometry="geometry", crs=crs)
     samples["x"] = samples.geometry.x
@@ -511,6 +590,8 @@ def build_samples(cfg: Config) -> gpd.GeoDataFrame:
 
     n_pos = int((samples[LABEL_COL] == 1).sum())
     n_actual_neg = int((samples[LABEL_COL] == 0).sum())
+    # The quota covers the strategy's own negatives; released land comes on top of it.
+    n_quota_neg = int(((samples[LABEL_COL] == 0) & (samples[SOURCE_COL] != ZERO_LAND)).sum())
     log.info(
         "sampled %d positives / %d negatives (%s) in %s",
         n_pos,
@@ -518,8 +599,8 @@ def build_samples(cfg: Config) -> gpd.GeoDataFrame:
         samples.loc[samples[LABEL_COL] == 0, SOURCE_COL].value_counts().to_dict(),
         crs,
     )
-    if n_neg and n_actual_neg < n_neg:
-        log.warning("negative sampling short by %d point(s); dataset is not perfectly balanced", n_neg - n_actual_neg)
+    if n_neg and n_quota_neg < n_neg:
+        log.warning("negative sampling short by %d point(s); dataset is not perfectly balanced", n_neg - n_quota_neg)
     return samples
 
 

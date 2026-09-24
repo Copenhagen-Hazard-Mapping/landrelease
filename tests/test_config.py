@@ -94,6 +94,8 @@ def test_short_form_feature_block_still_works(tmp_path):
     [
         {"sampling": {"strategy": "nonsense"}},
         {"sampling": {"random_fraction": 2.0}},
+        {"sampling": {"zero_land_fraction": 2.0}},
+        {"sampling": {"zero_land_fraction": -0.1}},
         {"sampling": {"hard_mode": "nonsense"}},
         {"sampling": {"hard_buffers_m": [0]}},
         {"sampling": {"positives_per_polygon": 0}},
@@ -112,6 +114,15 @@ def test_short_form_feature_block_still_works(tmp_path):
 def test_invalid_config_values_are_rejected(tmp_path, block):
     with pytest.raises(ValueError):
         Config.from_dict(block, root=tmp_path)
+
+
+def test_zero_land_fraction_is_read_from_both_configs_and_named_when_refused(tmp_path):
+    """Same value in both files, so `ML_PHASE_DELTAS` does not name it: 0.0, the stratum off."""
+    for name in ("default.yaml", "ml_phase.yaml"):
+        assert load_config(ROOT / "configs" / name).sampling.zero_land_fraction == 0.0, name
+    assert Config.from_dict({}, root=tmp_path).sampling.zero_land_fraction == 0.0, "the code default"
+    with pytest.raises(ValueError, match="sampling.zero_land_fraction must be in"):
+        Config.from_dict({"sampling": {"zero_land_fraction": 1.5}}, root=tmp_path)
 
 
 def test_the_operating_threshold_must_be_one_of_the_risk_band_cutoffs(tmp_path):

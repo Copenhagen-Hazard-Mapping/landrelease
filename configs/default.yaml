@@ -54,6 +54,10 @@ sampling:
   ring_spacing_m: 50
   # Share of negatives drawn randomly across the whole study area when strategy == hybrid.
   random_fraction: 0.25
+  # Cap on the negatives drawn inside released land (`label_state: zero`) when strategy ==
+  # hybrid, as a share of the negatives above. 0.0 is off: on the one corpus measured, the points
+  # came from two polygons that every cross-validation fold also trained on. Built and tested.
+  zero_land_fraction: 0.0
   # Negatives are never sampled closer than this to a hazard.
   exclusion_buffer_m: 25
   # Which hazard records may supply positive samples, by their `label_state` column (written

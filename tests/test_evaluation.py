@@ -438,6 +438,23 @@ def test_dataset_masks_cover_every_strategy_and_always_include_the_positives():
     assert set(frame.loc[masks["hard_50"] & negatives, "source"]) == {"hard_50"}
 
 
+def test_zero_land_is_its_own_stratum_and_part_of_hybrid():
+    """Positives, one random, one hard_50, one zero_land: zero_land has its own mask and joins hybrid only."""
+    frame = pd.DataFrame(
+        {
+            "label": [1, 0, 0, 0],
+            "source": ["positive", "random", "hard_50", "zero_land"],
+            "kind": ["positive", "random", "hard", "zero_land"],
+        }
+    )
+    masks = dataset_masks(frame)
+
+    assert masks["zero_land"].tolist() == [True, False, False, True]
+    assert masks["hybrid"].tolist() == [True, True, True, True]
+    assert masks["random"].tolist() == [True, True, False, False]
+    assert masks["hard_50"].tolist() == [True, False, True, False]
+
+
 def test_dataset_masks_requires_the_source_column():
     with pytest.raises(KeyError, match="source"):
         dataset_masks(pd.DataFrame({"label": [0, 1]}))

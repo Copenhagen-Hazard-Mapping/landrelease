@@ -44,7 +44,7 @@ from sklearn.metrics import (
 )
 from sklearn.model_selection import GroupKFold
 
-from landrelease.sampling import HARD, KIND_COL, LABEL_COL, POSITIVE, RANDOM, SOURCE_COL
+from landrelease.sampling import HARD, KIND_COL, LABEL_COL, POSITIVE, RANDOM, SOURCE_COL, ZERO_LAND
 
 log = logging.getLogger(__name__)
 
@@ -523,8 +523,8 @@ def dataset_masks(features: pd.DataFrame) -> dict[str, np.ndarray]:
 
     Every dataset carries *all* the positives - they are the same confirmed hazardous areas
     in each case - and differs only in which negatives it admits. Returned names are
-    ``random``, one per hard buffer (``hard_50``, ...), ``hard_mixed`` (every buffer) and
-    ``hybrid`` (hard buffers plus random).
+    ``random``, one per hard buffer (``hard_50``, ...), ``hard_mixed`` (every buffer),
+    ``zero_land`` (negatives on released land) and ``hybrid`` (every negative drawn).
     """
     if SOURCE_COL not in features.columns:
         raise KeyError(f"features frame has no {SOURCE_COL!r} column; re-run the sampling stage")
@@ -542,6 +542,8 @@ def dataset_masks(features: pd.DataFrame) -> dict[str, np.ndarray]:
         masks[name] = is_pos | (source == name)
     if len(hard_sources) > 1:
         masks["hard_mixed"] = is_pos | (kind == HARD)
+    if (source == ZERO_LAND).any():
+        masks[ZERO_LAND] = is_pos | (source == ZERO_LAND)
     if hard_sources and (source == RANDOM).any():
         masks["hybrid"] = np.ones(len(features), dtype=bool)
     return masks

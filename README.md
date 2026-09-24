@@ -33,6 +33,8 @@ raw layers ──▶ sampling ──▶ feature generation ──▶ model train
 3. Sample **negative** points with `random`, `hard` or `hybrid` strategies. Hard negatives sit
    at a fixed distance (50 / 500 / 5000 m) from a hazard, on the reasoning that ground close to
    a confirmed hazardous area was far more likely surveyed — and found clear — than remote ground.
+   Under `hybrid`, released land (`label_state: zero`) adds negatives inside it, stratum `zero_land`,
+   capped at `zero_land_fraction` of the other negatives — 0.0, off, in both shipped configs.
 4. Generate the paper's feature table: distance-to-layer, nearest-hub type, carried attributes,
    raster samples and terrain slope.
 5. Train Random Forest, Logistic Regression, a feedforward network and a graph convolutional

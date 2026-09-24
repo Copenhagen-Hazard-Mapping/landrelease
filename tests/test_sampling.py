@@ -320,3 +320,188 @@ def test_training_folds_on_the_recorded_blocks_rather_than_recomputing_them(scen
         fallback = pipe._block_groups(features.drop(columns=[sampling.BLOCK_COL]))
     assert len(fallback) == len(features)
     assert "re-run `sample`" in caplog.text.lower() or "re-run `sample`" in caplog.text
+
+
+# ---------------------------------------------------------------------- negatives on released land
+#
+# A `zero` polygon is released land: it records no evidence of contamination, so it supplies
+# negatives of its own - stratum `zero_land` - on a regular grid at the hard-negative spacing,
+# never within the exclusion buffer of any non-zero polygon. They are added to the hybrid set,
+# not substituted for any of it.
+
+
+def _zero_layer(polygons, states, crs="EPSG:32638"):
+    import geopandas as gpd
+
+    return gpd.GeoDataFrame({sampling.LABEL_STATE_COL: list(states)}, geometry=list(polygons), crs=crs)
+
+
+def _study(crs="EPSG:32638", half=10_000):
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    return gpd.GeoDataFrame(geometry=[box(-half, -half, half, half)], crs=crs)
+
+
+def _xy(frame):
+    return sorted(zip(frame.geometry.x.round(6), frame.geometry.y.round(6)))
+
+
+def test_zero_land_negatives_sit_on_the_grid_inside_a_zero_polygon():
+    """A 200 m x 100 m `zero` polygon at a 50 m spacing: the eight cell centres, and nothing else."""
+    from shapely.geometry import box
+
+    hazards = _zero_layer([box(0, 0, 200, 100)], ["zero"])
+    got = sampling.sample_zero_land(hazards, _study(), 25.0, 50.0)
+
+    assert _xy(got) == [(x, y) for x in (25.0, 75.0, 125.0, 175.0) for y in (25.0, 75.0)]
+    assert set(got[sampling.LABEL_COL]) == {0}
+    assert set(got[sampling.SOURCE_COL]) == {sampling.ZERO_LAND}
+    assert set(got[sampling.KIND_COL]) == {sampling.ZERO_LAND}
+    assert set(got[sampling.LABEL_STATE_COL]) == {"zero"}
+    assert got[sampling.BUFFER_COL].isna().all()
+    assert sampling.ZERO_LAND == "zero_land"
+
+
+def test_zero_land_keeps_the_exclusion_buffer_of_any_non_zero_polygon():
+    """An `unknown` neighbour from x = 140: x = 175 falls inside it, x = 125 within 25 m of it.
+
+    The four points at x = 25 and 75 remain. The neighbour's state does not matter - any
+    non-zero polygon is excluded ground, whatever the positive policy admits.
+    """
+    from shapely.geometry import box
+
+    hazards = _zero_layer([box(0, 0, 200, 100), box(140, 0, 400, 100)], ["zero", "unknown"])
+    got = sampling.sample_zero_land(hazards, _study(), 25.0, 50.0)
+
+    assert _xy(got) == [(25.0, 25.0), (25.0, 75.0), (75.0, 25.0), (75.0, 75.0)]
+
+
+def test_zero_land_stays_inside_the_study_area():
+    from shapely.geometry import box
+
+    hazards = _zero_layer([box(0, 0, 200, 100)], ["zero"])
+    got = sampling.sample_zero_land(hazards, _study(half=100), 25.0, 50.0)
+
+    assert _xy(got) == [(25.0, 25.0), (25.0, 75.0), (75.0, 25.0), (75.0, 75.0)]
+
+
+def test_a_layer_without_zero_records_supplies_no_zero_land():
+    from shapely.geometry import box
+
+    plain = _zero_layer([box(0, 0, 200, 100)], ["positive"]).drop(columns=[sampling.LABEL_STATE_COL])
+    positive = _zero_layer([box(0, 0, 200, 100)], ["positive"])
+
+    assert len(sampling.sample_zero_land(plain, _study(), 25.0, 50.0)) == 0
+    assert len(sampling.sample_zero_land(positive, _study(), 25.0, 50.0)) == 0
+
+
+def _with_a_zero_polygon(scene):
+    """Mark the scene's first hazard polygon `zero` and the rest `positive`; return that polygon."""
+    hazards = io.read_vec(scene.path("hazards"))
+    hazards[sampling.LABEL_STATE_COL] = ["zero"] + ["positive"] * (len(hazards) - 1)
+    io.write_vec(hazards, scene.path("hazards"))
+    return hazards
+
+
+def _zero_land_on(cfg, fraction=0.25):
+    """The config with the stratum switched on: the code default and both YAML files say 0.0."""
+    return dataclasses.replace(cfg, sampling=dataclasses.replace(cfg.sampling, zero_land_fraction=fraction))
+
+
+def test_hybrid_adds_zero_land_on_top_of_the_negatives_it_already_draws(scene):
+    hazards = _with_a_zero_polygon(scene)
+    samples = sampling.build_samples(_zero_land_on(scene))
+
+    zero_land = samples[samples[sampling.SOURCE_COL] == sampling.ZERO_LAND]
+    others = samples[(samples[sampling.LABEL_COL] == 0) & (samples[sampling.SOURCE_COL] != sampling.ZERO_LAND)]
+    n_pos = int((samples[sampling.LABEL_COL] == 1).sum())
+    released = hazards.to_crs(samples.crs).geometry.iloc[0]
+
+    assert len(zero_land) > 0
+    assert zero_land.geometry.within(released).all()
+    assert len(others) == n_pos * scene.sampling.negatives_per_positive, "added, not substituted"
+
+
+def test_only_hybrid_draws_zero_land(scene):
+    _with_a_zero_polygon(scene)
+    on = _zero_land_on(scene)
+    for strategy in ("random", "hard"):
+        cfg = dataclasses.replace(on, sampling=dataclasses.replace(on.sampling, strategy=strategy))
+        samples = sampling.build_samples(cfg)
+        assert sampling.ZERO_LAND not in set(samples[sampling.SOURCE_COL]), strategy
+
+
+# ---------------------------------------------------------------------- the zero_land cap
+#
+# Amendment of 2026-09-23: `zero_land` is capped at `sampling.zero_land_fraction` of the quota
+# negatives, drawn at random from the grid points with the project seed above the cap, all kept
+# below it.
+
+GRID_8 = [(x, y) for x in (25.0, 75.0, 125.0, 175.0) for y in (25.0, 75.0)]
+
+
+def _released_200_by_100():
+    from shapely.geometry import box
+
+    return _zero_layer([box(0, 0, 200, 100)], ["zero"])
+
+
+def test_the_cap_draws_that_many_distinct_grid_points():
+    got = sampling.sample_zero_land(_released_200_by_100(), _study(), 25.0, 50.0, 3, np.random.default_rng(7))
+
+    assert len(got) == 3
+    assert set(_xy(got)) <= set(GRID_8)
+    assert len(set(_xy(got))) == 3
+
+
+def test_the_capped_draw_is_reproducible_under_the_seed():
+    first = sampling.sample_zero_land(_released_200_by_100(), _study(), 25.0, 50.0, 3, np.random.default_rng(7))
+    again = sampling.sample_zero_land(_released_200_by_100(), _study(), 25.0, 50.0, 3, np.random.default_rng(7))
+
+    assert _xy(first) == _xy(again)
+
+
+def test_below_the_cap_every_grid_point_is_kept_in_grid_order():
+    for cap in (8, 50):
+        got = sampling.sample_zero_land(_released_200_by_100(), _study(), 25.0, 50.0, cap, np.random.default_rng(7))
+        assert list(zip(got.geometry.x, got.geometry.y)) == GRID_8, cap
+
+
+def test_a_cap_of_zero_draws_none():
+    got = sampling.sample_zero_land(_released_200_by_100(), _study(), 25.0, 50.0, 0, np.random.default_rng(7))
+    assert len(got) == 0
+
+
+def test_build_samples_caps_zero_land_at_the_configured_fraction_of_the_quota(scene):
+    hazards = _with_a_zero_polygon(scene)
+    scene = _zero_land_on(scene)
+    samples = sampling.build_samples(scene)
+
+    n_pos = int((samples[sampling.LABEL_COL] == 1).sum())
+    n_neg = n_pos * scene.sampling.negatives_per_positive
+    boundary = io.read_vec(scene.path("boundary"), crs=samples.crs)
+    grid = sampling.sample_zero_land(
+        hazards.to_crs(samples.crs), boundary, scene.sampling.exclusion_buffer_m, scene.sampling.ring_spacing_m
+    )
+    cap = round(n_neg * scene.sampling.zero_land_fraction)
+    zero_land = samples[samples[sampling.SOURCE_COL] == sampling.ZERO_LAND]
+    quota = samples[(samples[sampling.LABEL_COL] == 0) & (samples[sampling.SOURCE_COL] != sampling.ZERO_LAND)]
+
+    assert cap > 0, "a cap of 0 draws nothing, and this test would prove nothing"
+    assert len(grid) > cap, "the scene must make the cap bind, or this test proves nothing"
+    assert len(zero_land) == cap
+    assert set(_xy(zero_land)) <= set(_xy(grid))
+    assert len(quota) == n_neg, "added, not substituted"
+
+
+def test_the_cap_leaves_the_quota_negatives_untouched(scene):
+    """The cap draws after the random negatives, so changing it moves no other sample."""
+    _with_a_zero_polygon(scene)
+    runs = []
+    for fraction in (0.25, 1.0):
+        cfg = dataclasses.replace(scene, sampling=dataclasses.replace(scene.sampling, zero_land_fraction=fraction))
+        samples = sampling.build_samples(cfg)
+        runs.append(_xy(samples[samples[sampling.SOURCE_COL] != sampling.ZERO_LAND]))
+
+    assert runs[0] == runs[1]

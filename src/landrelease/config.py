@@ -255,6 +255,12 @@ def resolve_stem(path: Path) -> Path | None:
     )
 
 
+def _require_fraction(key: str, value: float) -> None:
+    """Refuse a ``sampling`` share outside ``[0, 1]``, naming the key."""
+    if not 0.0 <= value <= 1.0:
+        raise ValueError(f"sampling.{key} must be in [0, 1]")
+
+
 @dataclass(frozen=True)
 class SamplingCfg:
     """Point sampling settings.
@@ -278,6 +284,14 @@ class SamplingCfg:
     #: Chainage spacing (metres) of candidate points along an offset line in ``ring_line`` mode.
     ring_spacing_m: float = 50.0
     random_fraction: float = 0.25
+    #: Cap on the ``zero_land`` negatives drawn inside released land under ``hybrid``, as a share
+    #: of the strategy's own negatives.
+    #:
+    #: **The code default is 0.0 - off**, as in both shipped configs, so a `Config` built from
+    #: nothing samples as every run before the stratum did. The mechanism is built and tested; on
+    #: the one corpus measured its points came from two polygons that every cross-validation fold
+    #: also trained on. A value above 0 is not a measured figure.
+    zero_land_fraction: float = 0.0
     exclusion_buffer_m: float = 25.0
     #: Which hazard records may supply positive samples, by their ``label_state`` column.
     #:
@@ -301,8 +315,8 @@ class SamplingCfg:
             raise ValueError(f"sampling.strategy must be one of {sorted(allowed)}, got {self.strategy!r}")
         if self.hard_mode not in {"ring_line", "annulus"}:
             raise ValueError(f"sampling.hard_mode must be 'ring_line' or 'annulus', got {self.hard_mode!r}")
-        if not 0.0 <= self.random_fraction <= 1.0:
-            raise ValueError("sampling.random_fraction must be in [0, 1]")
+        _require_fraction("random_fraction", self.random_fraction)
+        _require_fraction("zero_land_fraction", self.zero_land_fraction)
         if self.positives_per_polygon < 1:
             raise ValueError("sampling.positives_per_polygon must be >= 1")
         if self.negatives_per_positive < 0:

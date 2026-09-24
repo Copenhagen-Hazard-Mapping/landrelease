@@ -545,6 +545,35 @@ def test_zero_polygons_flagged_is_reported_apart():
     assert "not a detection" in zero["note"]
 
 
+def test_zero_area_flagged_share_weighs_released_land_by_area_not_by_polygon():
+    """A large unflagged `zero` polygon and a small flagged one: half the polygons, 1/19 of the area.
+
+    Large box(0, 0, 200, 200), 40,000 m2, no cell flagged. Small box(300, 300, 350, 350), 2,500 m2,
+    recorded twice, under the flagged cell at (350, 350). A third, box(350, 0, 450, 100), half
+    outside the grid: 5,000 m2 clipped, unflagged. A flagged `positive` elsewhere counts for nothing.
+    Area: 2,500 / (40,000 + 2,500 + 5,000) = 1/19 - the duplicate dissolved, the overhang clipped.
+    Polygons: 2 of 4 reached, 0.5.
+    """
+    centres = _four_by_four()
+    hazards = _hazards(
+        [
+            shapely.box(0, 0, 200, 200),
+            shapely.box(300, 300, 350, 350),
+            shapely.box(300, 300, 350, 350),
+            shapely.box(350, 0, 450, 100),
+            shapely.box(200, 200, 300, 300),
+        ],
+        label_states=["zero", "zero", "zero", "zero", "positive"],
+    )
+
+    out = areal_metrics(
+        _grid(centres), _flag(centres, {(350.0, 350.0), (250.0, 250.0)}), hazards, step_m=STEP, threshold=0.4
+    )
+
+    assert out["zero_polygons_flagged"]["value"] == pytest.approx(0.5)
+    assert out["zero_area_flagged_share"] == pytest.approx(1 / 19)
+
+
 def test_a_flagged_cell_over_zero_ground_only_is_a_false_alarm():
     """One flagged cell over a `zero` polygon and nothing else: 0 hits, FAR 1 / 0.16 km2 = 6.25."""
     centres = _four_by_four()
@@ -602,6 +631,7 @@ def test_a_layer_without_label_state_keeps_every_polygon_as_a_target():
     assert out["polygon_pod"]["n_polygons"] == 2
     assert out["hazard_area_km2"] == pytest.approx(2 * CELL_KM2)
     assert out["zero_polygons_flagged"] is None
+    assert out["zero_area_flagged_share"] is None
 
 
 def test_the_hazard_filter_is_one_constant_naming_label_state_and_no_roadmap_item():

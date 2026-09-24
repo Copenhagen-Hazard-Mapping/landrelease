@@ -29,7 +29,9 @@ alarm. See :func:`is_hit` - the rule is one function precisely so that it can be
 of contamination, so it is left out of the hazard union, of every area figure and of
 ``polygon_pod``; a flagged cell over ``zero`` ground alone is a false alarm, like any other
 non-hazard ground. Those polygons are counted apart in ``zero_polygons_flagged``, because the model
-marking released land as risk is a figure a reader should see. See :data:`HAZARD_FILTER`.
+marking released land as risk is a figure a reader should see, and their area in
+``zero_area_flagged_share``, because a count lets many small polygons outweigh a few large ones.
+See :data:`HAZARD_FILTER`.
 
 **Hazard geometry is repaired before it is dissolved.** Field-digitised polygons - walked
 perimeters, GPS fixes - can be topologically invalid, and a dissolve over invalid input either
@@ -290,6 +292,23 @@ def zero_polygons_flagged(
     }
 
 
+def zero_area_flagged_share(
+    released: gpd.GeoDataFrame | None, assessed_squares: np.ndarray, flagged_in_assessed: np.ndarray
+) -> float | None:
+    """Of the ``zero`` ground inside the assessed cells, the share under a flagged cell.
+
+    The area view of :func:`zero_polygons_flagged`, measured the way ``hazard_area_flagged_share``
+    is: the released polygons dissolved, clipped to the assessed cells. A polygon count lets many
+    small polygons outweigh a few large ones; this cannot. ``None`` when the layer declares no
+    ``label_state`` or no ``zero`` ground lies inside the assessed area.
+    """
+    if released is None:
+        return None
+    overlap, _ = _hazard_intersection_areas(assessed_squares, released)
+    clipped = float(overlap.sum())
+    return float(overlap[flagged_in_assessed].sum()) / clipped if clipped > 0.0 else None
+
+
 def _share(numerator: int, denominator: int) -> float | None:
     """The ratio, or ``None`` when nothing was scored - undefined is not zero."""
     return numerator / denominator if denominator else None
@@ -378,6 +397,7 @@ def areal_metrics(
         "hazard_area_flagged_share": None,
         "polygon_pod": polygon_detection(hazards, squares[assessed], squares[flagged]),
         "zero_polygons_flagged": zero_polygons_flagged(released, squares[assessed], squares[flagged]),
+        "zero_area_flagged_share": zero_area_flagged_share(released, squares[assessed], flagged[assessed]),
         "unflagged_area_share": None,
         "unflagged_area_note": (
             "candidate area for cancellation, subject to non-technical survey and the "

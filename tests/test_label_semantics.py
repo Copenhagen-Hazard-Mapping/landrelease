@@ -12,6 +12,8 @@ which is the failure these tests exist to prevent.
 
 from __future__ import annotations
 
+import dataclasses
+
 import geopandas as gpd
 import numpy as np
 import pytest
@@ -112,15 +114,40 @@ def test_label_state_reaches_the_feature_table(featured):
 
 
 def test_an_excluded_polygon_still_shapes_the_negatives(scene):
-    """'Not usable as a positive' is not the same claim as 'ordinary ground'."""
+    """'Not usable as a positive' is not the same claim as 'ordinary ground'.
+
+    An `unknown` record the strict policy excludes supplies nothing at all: no positive, and no
+    negative of any stratum inside it.
+    """
+    import dataclasses
+
+    hazards = io.read_vec(scene.path("hazards"))
+    hazards[sampling.LABEL_STATE_COL] = ["unknown"] + ["positive"] * (len(hazards) - 1)
+    io.write_vec(hazards, scene.path("hazards"))
+    strict = dataclasses.replace(
+        scene, sampling=dataclasses.replace(scene.sampling, positive_label_states=["positive"])
+    )
+
+    samples = sampling.build_samples(strict)
+    excluded = hazards.to_crs(samples.crs).geometry.iloc[0]
+    inside = samples.geometry.within(excluded)
+    assert not inside.any(), "no sample may be drawn inside an excluded hazard polygon"
+
+
+def test_released_land_supplies_only_zero_land_negatives(scene):
+    """A `zero` record is released land: the random and hard strata still avoid it, and the only
+    samples inside it are `zero_land` negatives."""
     hazards = io.read_vec(scene.path("hazards"))
     hazards[sampling.LABEL_STATE_COL] = ["zero"] + ["positive"] * (len(hazards) - 1)
     io.write_vec(hazards, scene.path("hazards"))
 
-    samples = sampling.build_samples(scene)
-    excluded = hazards.to_crs(samples.crs).geometry.iloc[0]
-    inside = samples.geometry.within(excluded)
-    assert not inside.any(), "no sample may be drawn inside an excluded hazard polygon"
+    on = dataclasses.replace(scene, sampling=dataclasses.replace(scene.sampling, zero_land_fraction=0.25))
+    samples = sampling.build_samples(on)
+    released = hazards.to_crs(samples.crs).geometry.iloc[0]
+    inside = samples[samples.geometry.within(released)]
+    assert len(inside) > 0
+    assert set(inside[sampling.SOURCE_COL]) == {sampling.ZERO_LAND}
+    assert set(inside[sampling.LABEL_COL]) == {0}
 
 
 def test_the_policy_is_recorded_with_the_model_and_in_the_report(scene):
