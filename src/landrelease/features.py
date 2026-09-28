@@ -39,7 +39,16 @@ import rasterio
 from landrelease import crs as crs_mod
 from landrelease import io
 from landrelease.config import Config, LayerCfg
-from landrelease.sampling import BLOCK_COL, BUFFER_COL, FOLD_COL, KIND_COL, LABEL_COL, LABEL_STATE_COL, SOURCE_COL
+from landrelease.sampling import (
+    BLOCK_COL,
+    BUFFER_COL,
+    FOLD_COL,
+    GROUP_COL,
+    KIND_COL,
+    LABEL_COL,
+    LABEL_STATE_COL,
+    SOURCE_COL,
+)
 
 log = logging.getLogger(__name__)
 
@@ -51,6 +60,7 @@ META_COLUMNS = [
     BUFFER_COL,
     LABEL_STATE_COL,
     BLOCK_COL,
+    GROUP_COL,
     FOLD_COL,
     "x",
     "y",

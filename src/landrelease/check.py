@@ -446,7 +446,7 @@ def _check_vector(report: CheckReport, cfg: Config, key: str, spec: dict[str, An
             key,
             path,
             level=ERROR if spec["required"] else WARN,
-            roles=roles if spec["required"] else f"optional; {roles} will be dropped",
+            roles=roles if spec["required"] else f"optional; {roles} - its feature columns will carry no information",
             raster=False,
         )
         return None
@@ -514,6 +514,56 @@ def _check_raster(report: CheckReport, cfg: Config, key: str, required: bool) ->
                 report.add(WARN, key, "every sampled pixel is nodata; this feature will be entirely NaN")
     except Exception as exc:  # noqa: BLE001
         report.add(ERROR, key, f"unreadable ({type(exc).__name__}): {path}")
+
+
+def _empty_columns(cfg: Config, spec: F.FeatureSpec) -> tuple[dict[str, str], list[tuple[str, str]]]:
+    """The selected columns an absent optional input leaves empty, and the inputs responsible.
+
+    Returns ``({column: what it will hold}, [(kind, name)])``. A missing layer's distance and value
+    columns have no observed value, its nearest-hub type is the placeholder on every row; a missing
+    raster's column has no observed value. Only what the config and the file system say - no stage
+    is run, so a present layer whose values are all empty is not seen here.
+    """
+    empty: dict[str, str] = {}
+    missing: list[tuple[str, str]] = []
+    for layer in cfg.features.layers:
+        numeric, categorical = F._layer_columns(layer)
+        selected = [c for c in numeric + categorical if c in spec.columns]
+        if not layer.optional or not selected or cfg.path(layer.path_key).exists():
+            continue
+        missing.append(("layer", layer.name))
+        empty.update({c: "no observed value" for c in numeric if c in selected})
+        empty.update({c: f"{F.UNKNOWN!r} on every row" for c in categorical if c in selected})
+    for raster in cfg.features.rasters:
+        if raster.optional and raster.name in spec.columns and not cfg.path(raster.path_key).exists():
+            missing.append(("raster", raster.name))
+            empty[raster.name] = "no observed value"
+    return empty, missing
+
+
+def _report_empty_columns(report: CheckReport, cfg: Config, spec: F.FeatureSpec) -> None:
+    """One warning naming every selected column that will carry no information, if any will."""
+    empty, missing = _empty_columns(cfg, spec)
+    if not empty:
+        return
+    parts = [f"{c} ({empty[c]})" for c in spec.columns if c in empty]
+    listed = parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
+    kinds = {kind for kind, _ in missing}
+    noun = kinds.pop() if len(kinds) == 1 else "input"
+    names = ", ".join(repr(name) for _, name in missing)
+    source = (
+        f"optional {noun} {names} was not found" if len(missing) == 1 else f"optional {noun}s {names} were not found"
+    )
+    informative = len(spec) - len(parts)
+    report.add(
+        WARN,
+        "config",
+        f"feature set {cfg.features.feature_set!r}: {len(parts)} of {len(spec)} column(s) will carry no "
+        f"information on this deployment - {listed} - because {source}; they stay in the set and reach "
+        f"the model. {informative} column(s) carry information.",
+        fix=f"provide the missing {noun}(s), or keep them out deliberately and read every "
+        f"{cfg.features.feature_set!r} figure as measured on {informative} column(s)",
+    )
 
 
 # --------------------------------------------------------------------------- report
@@ -590,6 +640,7 @@ def check_config(cfg: Config) -> CheckReport:
     # ------------------------------------------------------------------ what the run implies
     spec = F.feature_spec(cfg, cfg.features.feature_set)
     report.add(INFO, "config", f"feature set {cfg.features.feature_set!r}: {len(spec)} column(s) -> {spec.columns}")
+    _report_empty_columns(report, cfg, spec)
     report.add(INFO, "config", f"models enabled: {cfg.models.enabled}")
 
     # ------------------------------------------------------------------ label semantics

@@ -49,7 +49,7 @@ from shapely.geometry import Point
 from shapely.geometry.base import BaseGeometry
 
 from landrelease import crs as crs_mod
-from landrelease import io
+from landrelease import io, records
 from landrelease.config import Config
 
 log = logging.getLogger(__name__)
@@ -68,6 +68,22 @@ LABEL_STATE_COL = "label_state"
 #: a computation each consumer repeats - see :func:`landrelease.evaluation.fold_labels`.
 BLOCK_COL = "block"
 FOLD_COL = "fold"
+
+#: The hazard records each point belongs to, as a list of record ids - what cross-validation groups
+#: on beside the block. A positive names its record; a hard negative on a ring of at most
+#: :data:`KEYED_HARD_MAX_M` its nearest record(s); a ``zero_land`` point the ``zero`` records it
+#: falls inside; every other negative an empty list. See :mod:`landrelease.records`.
+RECORDS_COL = "records"
+
+#: Hard negatives this close to a hazard sit on its ground for cross-validation's purpose - the
+#: contiguity the 50 m block buffer addresses - and are keyed to their nearest record. Wider rings
+#: are keyed to their block alone: a tie at 5 km would link records kilometres apart.
+KEYED_HARD_MAX_M = 50.0
+
+#: Cross-validation group: the connected component over blocks and the records in
+#: :data:`RECORDS_COL`, written beside :data:`BLOCK_COL`, which keeps meaning the block. The fold is
+#: assigned per group. See :func:`landrelease.records.record_groups`.
+GROUP_COL = "group"
 
 #: Value of :data:`LABEL_STATE_COL` on negatives, which derive from no hazard record, and on
 #: positives drawn from a layer that declares no state at all. ``zero_land`` negatives derive
@@ -248,9 +264,11 @@ def sample_positives(
 
     points: list[Point] = []
     states_out: list[str] = []
+    keys_out: list[list[str]] = []
     empty = 0
     short = 0
-    for geom, state in zip(hazards.geometry[eligible], declared[eligible]):
+    ids = records.record_ids(hazards)[np.asarray(eligible)]
+    for geom, state, record in zip(hazards.geometry[eligible], declared[eligible], ids):
         if geom is None or geom.is_empty or geom.area <= 0:
             empty += 1
             continue
@@ -261,12 +279,20 @@ def sample_positives(
             short += 1
         points.extend(got)
         states_out.extend([state] * len(got))
+        keys_out.extend([[record] for _ in got])
     if empty:
         log.warning("%d hazard polygon(s) had no area and were skipped", empty)
     if short:
         log.warning("%d hazard polygon(s) yielded fewer than %d points", short, per_polygon)
     return _to_gdf(
-        points, label=1, source=POSITIVE, kind=POSITIVE, buffer_m=np.nan, crs=hazards.crs, label_states=states_out
+        points,
+        label=1,
+        source=POSITIVE,
+        kind=POSITIVE,
+        buffer_m=np.nan,
+        crs=hazards.crs,
+        label_states=states_out,
+        record_keys=keys_out,
     )
 
 
@@ -382,6 +408,7 @@ def sample_zero_land(
         buffer_m=np.nan,
         crs=hazards.crs,
         label_states=[STATE_ZERO] * len(points),
+        record_keys=records.containing_records(np.asarray(points, dtype=object), hazards[released]),
     )
 
 
@@ -490,7 +517,23 @@ def sample_hard_negatives(
     if not non_empty:
         return _to_gdf([], 0, HARD, HARD, np.nan, crs=hazards.crs)
     out = pd.concat(non_empty, ignore_index=True)
-    return gpd.GeoDataFrame(out, geometry="geometry", crs=hazards.crs).iloc[:n].reset_index(drop=True)
+    out = gpd.GeoDataFrame(out, geometry="geometry", crs=hazards.crs).iloc[:n].reset_index(drop=True)
+    return _key_near_rings(out, hazards)
+
+
+def _key_near_rings(hard: gpd.GeoDataFrame, hazards: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
+    """Key the hard negatives within :data:`KEYED_HARD_MAX_M` to their nearest record(s), ties kept.
+
+    Searched over the whole ``hazards`` layer the rings were offset from, so the nearest record
+    may be one that supplies no positives. Wider rings keep the empty list ``_to_gdf`` gave them.
+    """
+    near = np.flatnonzero(hard[BUFFER_COL].to_numpy() <= KEYED_HARD_MAX_M)
+    keys = records.nearest_records(hard.geometry.to_numpy()[near], hazards)
+    column = list(hard[RECORDS_COL])
+    for row, key in zip(near.tolist(), keys):
+        column[row] = key
+    hard[RECORDS_COL] = pd.Series(column, index=hard.index, dtype=object)
+    return hard
 
 
 def _split_counts(total: int, parts: int) -> list[int]:
@@ -514,11 +557,15 @@ def _to_gdf(
     buffer_m: float,
     crs,
     label_states: Sequence[str] | None = None,
+    record_keys: Sequence[list[str]] | None = None,
 ) -> gpd.GeoDataFrame:
     n = len(points)
     states = list(label_states) if label_states is not None else [STATE_UNDECLARED] * n
     if len(states) != n:  # pragma: no cover - defensive
         raise ValueError(f"label_states has {len(states)} entries for {n} point(s)")
+    keys = [list(k) for k in record_keys] if record_keys is not None else [[] for _ in range(n)]
+    if len(keys) != n:  # pragma: no cover - defensive
+        raise ValueError(f"record_keys has {len(keys)} entries for {n} point(s)")
     return gpd.GeoDataFrame(
         {
             LABEL_COL: np.full(n, label, dtype=int),
@@ -526,6 +573,7 @@ def _to_gdf(
             KIND_COL: np.full(n, kind, dtype=object),
             BUFFER_COL: np.full(n, float(buffer_m), dtype="float64"),
             LABEL_STATE_COL: np.array(states, dtype=object),
+            RECORDS_COL: pd.Series(keys, dtype=object),
         },
         geometry=list(points),
         crs=crs,
@@ -535,11 +583,22 @@ def _to_gdf(
 # --------------------------------------------------------------------------- stage
 
 
-def build_samples(cfg: Config) -> gpd.GeoDataFrame:
-    """Run the full sampling stage and return labelled points with ``x``/``y`` columns."""
+def _read_hazards(cfg: Config) -> gpd.GeoDataFrame:
+    """The hazard layer in the metric CRS the config resolves, as every sampling step reads it."""
     hazards_native = io.read_vec(cfg.path("hazards"))
     crs = crs_mod.resolve(cfg.project.crs_metric, hazards_native, strict=cfg.project.strict_crs)
-    hazards = hazards_native.to_crs(crs) if hazards_native.crs is not None else hazards_native.set_crs(crs)
+    return hazards_native.to_crs(crs) if hazards_native.crs is not None else hazards_native.set_crs(crs)
+
+
+def hazard_record_overlaps(cfg: Config) -> list[tuple[str, str]]:
+    """The pairs of hazard records whose polygons overlap, keyed as :data:`RECORDS_COL` keys them."""
+    return records.overlapping_record_pairs(_read_hazards(cfg))
+
+
+def build_samples(cfg: Config) -> gpd.GeoDataFrame:
+    """Run the full sampling stage and return labelled points with ``x``/``y`` columns."""
+    hazards = _read_hazards(cfg)
+    crs = hazards.crs
     boundary = io.read_vec(cfg.path("boundary"), crs=crs)
     rng = np.random.default_rng(cfg.project.seed)
 

@@ -846,3 +846,40 @@ def test_the_readme_links_the_document():
 
     readme = (Path(__file__).resolve().parents[1] / "README.md").read_text()
     assert "docs/check-report.md" in readme
+
+
+# ------------------------------------------------------------ feature columns with no information
+
+
+def test_columns_of_missing_optional_layers_are_named_as_carrying_no_information(scene):
+    """Without `health` and `conflicts`, four of the 18 `expanded` columns are empty: three
+    distances or values with no observed value, one nearest-hub type that is `unknown` everywhere."""
+    scene.path("health").unlink()
+    scene.path("conflicts").unlink()
+    report = check_config(scene)
+
+    empty = [m for m in _messages(report, WARN, "config") if "carry no information" in m]
+    assert empty == [
+        (
+            "feature set 'expanded': 4 of 18 column(s) will carry no information on this deployment - "
+            "dist_health (no observed value), dist_conflicts (no observed value), conflict_deaths (no "
+            "observed value) and cat_health ('unknown' on every row) - because optional layers "
+            "'health', 'conflicts' were not found; they stay in the set and reach the model. 14 column(s) "
+            "carry information."
+        )
+    ]
+
+
+def test_no_empty_column_finding_when_every_optional_layer_is_present(scene):
+    report = check_config(scene)
+
+    assert not [m for m in _messages(report, WARN, "config") if "carry no information" in m]
+
+
+def test_a_missing_optional_layer_says_its_columns_carry_no_information_not_that_they_are_dropped(scene):
+    """The columns stay in the feature set and reach the model; nothing drops them."""
+    scene.path("health").unlink()
+    messages = _messages(check_config(scene), WARN, "health")
+
+    assert any("its feature columns will carry no information" in m for m in messages)
+    assert not any("will be dropped" in m for m in messages)

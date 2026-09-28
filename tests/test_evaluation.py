@@ -360,6 +360,7 @@ def test_spatial_cross_validate_runs_with_a_bare_sklearn_estimator():
     assert set(res) == {
         "n_splits",
         "n_groups",
+        "largest_group_rows",
         "folds",
         "mean",
         "std",

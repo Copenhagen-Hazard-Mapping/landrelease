@@ -30,7 +30,7 @@ import numpy as np
 import pandas as pd
 import shapely
 
-from landrelease import areal, io, sampling, synthetic
+from landrelease import areal, io, records, sampling, synthetic
 from landrelease import crs as crs_mod
 from landrelease import evaluation as E
 from landrelease import features as F
@@ -268,13 +268,18 @@ class Pipeline:
         sampling.KIND_COL,
         sampling.LABEL_STATE_COL,
         sampling.BLOCK_COL,
+        sampling.GROUP_COL,
         sampling.FOLD_COL,
     )
 
     def run_sampling(self) -> gpd.GeoDataFrame:
         samples = sampling.build_samples(self.cfg)
-        groups = E.spatial_block_labels(samples["x"], samples["y"], self.cfg.evaluation.block_size_m)
-        samples[sampling.BLOCK_COL] = groups
+        blocks = E.spatial_block_labels(samples["x"], samples["y"], self.cfg.evaluation.block_size_m)
+        groups = records.record_groups(blocks, samples[sampling.RECORDS_COL], sampling.hazard_record_overlaps(self.cfg))
+        records.refuse_oversized_groups(groups)
+        log.info("split: %d block(s) in %d cross-validation group(s)", len(np.unique(blocks)), len(np.unique(groups)))
+        samples[sampling.BLOCK_COL] = blocks
+        samples[sampling.GROUP_COL] = groups
         samples[sampling.FOLD_COL] = E.fold_labels(groups, samples[sampling.LABEL_COL], self.cfg.evaluation.n_splits)
         sampling.save_samples(samples, self.cfg)
         self._write_split(samples)
@@ -301,13 +306,31 @@ class Pipeline:
         return E.BlockGrid.build(frame["x"], frame["y"], groups, self.cfg.evaluation.block_size_m)
 
     def _block_groups(self, frame: pd.DataFrame) -> np.ndarray:
-        """Block ids for cross-validation: the ones the sampling stage recorded, where it did.
+        """Cross-validation groups: the ones the sampling stage recorded, refused if one is too large.
 
-        Recomputing them here would re-anchor the grid on whichever rows survived feature
-        dropping, so the same samples could fold two ways depending on a raster's footprint.
-        The fallback is for sample sets written before the column existed, and says so.
+        Checked here as well as at sampling, so a sample set written before the size limit existed
+        is not trained on unchecked. See :func:`landrelease.records.refuse_oversized_groups`.
         """
+        groups = self._recorded_groups(frame)
+        records.refuse_oversized_groups(groups)
+        return groups
+
+    def _recorded_groups(self, frame: pd.DataFrame) -> np.ndarray:
+        """The groups the sampling stage recorded - falling back to its blocks, then to new blocks.
+
+        Recomputing here would re-anchor the grid on whichever rows survived feature dropping, so
+        the same samples could fold two ways depending on a raster's footprint. Each fallback is
+        for sample sets written before a column existed, and says so.
+        """
+        if sampling.GROUP_COL in frame.columns:
+            return frame[sampling.GROUP_COL].to_numpy()
         if sampling.BLOCK_COL in frame.columns:
+            log.warning(
+                "no %r column in the feature table: these samples were written before record grouping, "
+                "so they fold on blocks alone and one hazard record can fall on both sides of a split. "
+                "Re-run `sample` to record the groups.",
+                sampling.GROUP_COL,
+            )
             return frame[sampling.BLOCK_COL].to_numpy()
         log.warning(
             "no %r column in the feature table, so blocks are recomputed here on the rows that "

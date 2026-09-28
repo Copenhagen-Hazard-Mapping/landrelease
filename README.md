@@ -241,6 +241,11 @@ paper's two sets.
 | `base` | 7 | distance to buildings / roads / waterways / border, elevation, population density, hill slope |
 | `expanded` | 18 | the above plus distance to financial, education, airport, health and controlled-area features, their nearest-hub types, and the distance to and death toll of the nearest recorded conflict |
 
+The size is what a set declares, not what carries information. A column whose source layer a
+deployment does not have stays in the set: a distance with no observed value, a nearest-hub type
+that is the placeholder `unknown` on every row. Without a controlled-area layer — `control_areas`
+is optional — **16 of the 18 `expanded` columns carry information**.
+
 ## Models
 
 | Config name | Model |

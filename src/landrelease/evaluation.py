@@ -399,6 +399,8 @@ def spatial_cross_validate(
     result: dict[str, object] = {
         "n_splits": n_splits,
         "n_groups": int(n_groups),
+        # The group the split could least divide: it sits whole in one fold's test half.
+        "largest_group_rows": int(np.unique(groups, return_counts=True)[1].max()),
         "folds": fold_metrics,
         "mean": _aggregate(fold_metrics, np.mean),
         "std": _aggregate(fold_metrics, np.std),

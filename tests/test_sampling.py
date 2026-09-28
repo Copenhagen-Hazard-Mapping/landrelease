@@ -270,7 +270,7 @@ def test_the_recorded_fold_is_the_one_cross_validation_would_use(scene):
 
     samples = Pipeline(scene).run_sampling()
     expected = fold_labels(
-        samples[sampling.BLOCK_COL].to_numpy(), samples[sampling.LABEL_COL], scene.evaluation.n_splits
+        samples[sampling.GROUP_COL].to_numpy(), samples[sampling.LABEL_COL], scene.evaluation.n_splits
     )
     assert (samples[sampling.FOLD_COL].to_numpy() == expected).all()
 
@@ -281,7 +281,7 @@ def test_the_fold_and_block_columns_survive_the_parquet_round_trip(scene):
     written = Pipeline(scene).run_sampling()
     read_back = sampling.load_samples(scene)
 
-    for column in (sampling.BLOCK_COL, sampling.FOLD_COL):
+    for column in (sampling.BLOCK_COL, sampling.GROUP_COL, sampling.FOLD_COL):
         assert (read_back[column].to_numpy() == written[column].to_numpy()).all()
     assert read_back[sampling.FOLD_COL].dtype.kind == "i", "a fold id is an integer, including -1"
 
@@ -296,7 +296,9 @@ def test_the_split_is_exported_as_geojson_beside_the_samples(scene):
     assert path.exists() and path.suffix == ".geojson"
     export = io.read_vec(path)
     assert len(export) == len(samples)
-    assert {sampling.FOLD_COL, sampling.BLOCK_COL, sampling.LABEL_COL, "sample_id"} <= set(export.columns)
+    assert {sampling.FOLD_COL, sampling.BLOCK_COL, sampling.GROUP_COL, sampling.LABEL_COL, "sample_id"} <= set(
+        export.columns
+    )
     assert (
         export.sort_values("sample_id")[sampling.FOLD_COL].to_numpy() == samples[sampling.FOLD_COL].to_numpy()
     ).all()
@@ -312,12 +314,19 @@ def test_training_folds_on_the_recorded_blocks_rather_than_recomputing_them(scen
     pipe = Pipeline(scene)
     features = pipe.run_features(pipe.run_sampling())
     assert sampling.BLOCK_COL in features.columns, "the block must reach the feature table"
+    assert sampling.GROUP_COL in features.columns, "the group must reach the feature table"
 
     groups = pipe._block_groups(features)
-    assert (groups == features[sampling.BLOCK_COL].to_numpy()).all()
+    assert (groups == features[sampling.GROUP_COL].to_numpy()).all()
 
     with caplog.at_level(logging.WARNING):
-        fallback = pipe._block_groups(features.drop(columns=[sampling.BLOCK_COL]))
+        blocks_only = pipe._block_groups(features.drop(columns=[sampling.GROUP_COL]))
+    assert (blocks_only == features[sampling.BLOCK_COL].to_numpy()).all()
+    assert "before record grouping" in caplog.text
+    caplog.clear()
+
+    with caplog.at_level(logging.WARNING):
+        fallback = pipe._block_groups(features.drop(columns=[sampling.GROUP_COL, sampling.BLOCK_COL]))
     assert len(fallback) == len(features)
     assert "re-run `sample`" in caplog.text.lower() or "re-run `sample`" in caplog.text
 
