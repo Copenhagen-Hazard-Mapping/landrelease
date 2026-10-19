@@ -30,7 +30,7 @@ import numpy as np
 import pandas as pd
 import shapely
 
-from landrelease import areal, io, oof, oof_io, records, sampling, synthetic
+from landrelease import areal, io, oof, oof_io, oof_metrics, records, sampling, synthetic
 from landrelease import crs as crs_mod
 from landrelease import evaluation as E
 from landrelease import features as F
@@ -60,6 +60,14 @@ FAR_UPPER_BOUND = (
     "Both false-alarm figures are an upper bound. Negative labels are not ground truth: ground "
     "outside a recorded hazard polygon may be uncharted contamination rather than clear land, so "
     "a counted false alarm may be a true detection nobody has surveyed yet."
+)
+
+
+#: What `areal_metrics.json` measures, stated in the file. The out-of-fold figures are in `oof_metrics.json`.
+AREAL_BASIS = (
+    "in-sample: the final model, fitted on every sample, scored against the hazard layer that "
+    "supplied its positives - inside known hazards it reflects the training labels, so no figure "
+    "here is a detection rate"
 )
 
 
@@ -529,7 +537,11 @@ class Pipeline:
         io.write_vec(out, path)
         log.info("risk distribution %s", json.dumps(E.risk_distribution(codes)))
         self._write_areal_metrics(grid, risk, run_id, threshold, thresholds, model_name)
-        oof_io.write_oof_surface(self.cfg, run_id, grid, feats)
+        surface = oof_io.write_oof_surface(self.cfg, run_id, grid, feats)
+        if surface is not None:
+            body = oof_metrics.report(surface, step_m=self.cfg.predict.grid_resolution_m, threshold=threshold)
+            header = self._artefact_header(run_id, threshold, thresholds)
+            self._write_json({"schema": oof_metrics.SCHEMA, **header, **body}, self.cfg.path("oof_metrics"))
         return path
 
     def _write_areal_metrics(
@@ -551,6 +563,7 @@ class Pipeline:
             "schema": "landrelease/areal_metrics/2",
             **self._artefact_header(run_id, threshold, thresholds),
             "model": model_name,
+            "basis": AREAL_BASIS,
         }
         hazards_path = self.cfg.path("hazards")
         if not hazards_path.exists():

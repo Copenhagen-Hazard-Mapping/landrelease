@@ -190,12 +190,12 @@ def test_overlapping_hazard_records_are_dissolved_before_they_are_counted():
 # --------------------------------------------------------------------------- unflagged share
 
 
-def test_unflagged_area_share_and_its_cancellation_wording():
+def test_unflagged_area_share_and_its_not_prioritised_wording():
     grid = _grid(_row_of_cells(4))
     out = areal_metrics(grid, [0.9, 0.1, 0.1, 0.1], _hazards([]), step_m=STEP, threshold=0.4)
     assert out["unflagged_area_share"] == pytest.approx(0.75)
     note = out["unflagged_area_note"].lower()
-    assert "cancellation" in note and "reduced land" in note
+    assert "share of area not prioritised" in note and "reduced land" in note
     assert "07.11" in out["unflagged_area_note"]
 
 

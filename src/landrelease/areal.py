@@ -44,8 +44,9 @@ uncharted contamination rather than clear land, so a counted false alarm may be 
 detection nobody has surveyed yet.
 
 References: CWA 14747:2003 §8.5 (adopted by IMAS as T&E Protocol 07.05) for PoD and per-area
-FAR; IMAS 07.11 for why the unflagged share is candidate area for *cancellation* and never
-"reduced land".
+FAR; IMAS 07.11 for why the unflagged share is only the share of area not prioritised: a
+cancellation decision rests on survey evidence, which a score is not, and "reduced land" is the
+output of a technical survey.
 """
 
 from __future__ import annotations
@@ -67,6 +68,14 @@ M2_PER_KM2 = 1_000_000.0
 
 #: The ``label_state`` of released land, which is not a target of any areal figure.
 ZERO_STATE = "zero"
+
+#: What ``unflagged_area_share`` is, written beside it in every artefact that carries it.
+UNFLAGGED_NOTE = (
+    "share of area not prioritised: assessed ground the model did not flag at this cut-off. Low "
+    "risk is not cleared. A cancellation decision rests on survey evidence (IMAS 07.11), which a "
+    "model score is not. Not 'reduced land': reduction is the output of a technical survey, which "
+    "a desk assessment is not."
+)
 
 #: Which hazard records the areal figures are scored against, as written into both artefacts.
 HAZARD_FILTER = (
@@ -424,11 +433,7 @@ def areal_metrics(
         "zero_polygons_flagged": zero_polygons_flagged(released, squares[assessed], squares[flagged]),
         "zero_area_flagged_share": zero_area_flagged_share(released, squares[assessed], flagged[assessed]),
         "unflagged_area_share": None,
-        "unflagged_area_note": (
-            "candidate area for cancellation, subject to non-technical survey and the "
-            "all-reasonable-effort standard (IMAS 07.11). Not 'reduced land': reduction is "
-            "the output of a technical survey, which a desk assessment is not."
-        ),
+        "unflagged_area_note": UNFLAGGED_NOTE,
     }
 
     if assessed_area <= 0.0:

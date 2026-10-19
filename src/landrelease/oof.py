@@ -51,7 +51,7 @@ class FoldModelError(RuntimeError):
     """Raised when fold models or a fold assignment do not belong to the run being scored."""
 
 
-OOF_COLUMNS = ["run_id", "model", "fold", "sample_id", "label", "label_state", "kind", "probability"]
+OOF_COLUMNS = ["run_id", "model", "fold", "sample_id", "label", "label_state", "kind", "x", "y", "probability"]
 
 #: What a fold bundle copies from its final model's bundle: enough to load, check and score it.
 #: Not the metrics, the importances or the label counts - those describe the final model.
@@ -94,6 +94,9 @@ def _fold_rows(fit: FoldFit, frame: pd.DataFrame, model_name: str, run_id: str) 
             "label": rows[LABEL_COL].to_numpy(dtype=np.int64),
             "label_state": _text_column(rows, LABEL_STATE_COL),
             "kind": _text_column(rows, KIND_COL),
+            # Where the sample lies, so the cell it falls in can be found from this file alone.
+            "x": rows["x"].to_numpy(dtype="float64"),
+            "y": rows["y"].to_numpy(dtype="float64"),
             "probability": np.asarray(fit.probability, dtype="float64"),
         }
     )

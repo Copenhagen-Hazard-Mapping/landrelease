@@ -35,7 +35,8 @@ def _blocked_data(n: int = 240, seed: int = 0):
 
 
 def _frame(X, y):
-    return X.assign(sample_id=np.arange(len(y)), label=y, label_state="positive", kind="positive")
+    """A training table: every one carries the sample's coordinates beside its features."""
+    return X.assign(sample_id=np.arange(len(y)), label=y, label_state="positive", kind="positive", x=0.0, y=0.0)
 
 
 # --------------------------------------------------------------------------- fold mechanics
@@ -92,7 +93,7 @@ def test_every_scored_row_appears_once_per_model():
     frame = oof.oof_frame(run, _frame(X, y), "random_forest", "run-1")
     assert sorted(frame["sample_id"]) == list(range(len(y)))
     assert set(frame.columns) == {
-        "run_id", "model", "fold", "sample_id", "label", "label_state", "kind", "probability"
+        "run_id", "model", "fold", "sample_id", "label", "label_state", "kind", "x", "y", "probability"
     }  # fmt: skip
 
 
@@ -115,7 +116,7 @@ def test_training_writes_the_out_of_fold_probabilities_under_the_run_id(trained)
     assert set(frame["run_id"]) == {metrics["run_id"]}
     assert set(frame["model"]) == set(scene.models.enabled)
     assert set(frame.columns) == {
-        "run_id", "model", "fold", "sample_id", "label", "label_state", "kind", "probability"
+        "run_id", "model", "fold", "sample_id", "label", "label_state", "kind", "x", "y", "probability"
     }  # fmt: skip
     for name in scene.models.enabled:
         rows = frame[frame["model"] == name]

@@ -1,15 +1,16 @@
 # Reading the metrics artefacts
 
-Two files carry the numbers this pipeline reports, and this page defines every field in both.
+Three files carry the numbers this pipeline reports, and this page defines every field in them.
 It is meant to be enough on its own: nothing here assumes access to the project's planning
 material.
 
 | file | written by | holds |
 |---|---|---|
 | `data/outputs/metrics.json` | `landrelease train` | sample-level metrics per model, from spatially blocked cross-validation |
-| `data/outputs/areal_metrics.json` | `landrelease predict` | metrics that need the prediction grid and the hazard polygons |
+| `data/outputs/areal_metrics.json` | `landrelease predict` | metrics that need the prediction grid and the hazard polygons — **in-sample** |
+| `data/outputs/oof_metrics.json` | `landrelease predict` | the same questions asked **out of fold**: every cell and every sample scored by a model that never saw its ground |
 
-Both carry the same header, and the two files from one run agree on it field for field.
+All three carry the same header, and the files from one run agree on it field for field.
 
 ## The header
 
@@ -95,12 +96,18 @@ close together are correlated, so whole blocks of ground stay inside one fold.
 
 ## `areal_metrics.json` — on the grid
 
+**These figures are in-sample.** They score the final model, fitted on every sample, against the
+hazard layer that supplied its positives: inside known hazards the map reflects the training
+labels, so no figure here is a detection rate. The out-of-fold figures are in `oof_metrics.json`,
+below; `basis` says which a file is.
+
 The prediction grid is a lattice of square cells. A cell whose features could not be built has no
 probability: it was **not assessed**, it can never be flagged, and it is outside every
 denominator here.
 
 | field | definition |
 |---|---|
+| `basis` | `"in-sample: ..."` — what the file measures, in words. |
 | `status` | `"ok"`, or `"skipped"` with a `reason` when the workspace has no hazard layer to score against. The file is always written, so a run with no areal metrics is distinguishable from a run nobody made. |
 | `n_cells`, `n_assessed`, `n_flagged` | cells in the grid; cells with a probability; cells at or above the threshold. |
 | `assessed_area_km2` | the assessed cells' own area. Cells at the edge of the boundary are not clipped: this is the ground the model actually looked at. |
@@ -110,7 +117,7 @@ denominator here.
 | `hazard_area_km2`, `hazard_area_clipped_km2` | the hazard union before and after that clip, so the clip is visible. **Released land is not in it**: since `landrelease/areal_metrics/2` the union excludes `zero` ground. |
 | `polygon_pod` | **target-level probability of detection** (CWA 14747): the share of hazard polygons that at least one flagged cell intersects, with `n_detected`, `n_polygons` and the counts per `label_state` — `null` where the hazard layer declares none. `zero` polygons are not targets and are not counted here; see `zero_polygons_flagged`. **One flagged cell suffices**, whatever share of the polygon is flagged: this answers "would a surveyor have been sent to this area at all", not "how much of it was covered". The denominator is the polygons intersecting the assessed area, as for the IoU; `n_polygons_outside_assessed` counts the rest. Unlike the sample-level PoD in `metrics.json`, which draws the same two points from every record, each polygon counts once here regardless of size. |
 | `hazard_area_flagged_share` | the **area view**: hazard area under flagged cells over `hazard_area_clipped_km2`. Same numerator as `polygon_overlap_iou`, but divided by the hazard alone rather than by the union, so flagging clean ground cannot lower it. |
-| `unflagged_area_share` | `1 − flagged / assessed`. See *Cancellation, not reduction*. |
+| `unflagged_area_share` | `1 − flagged / assessed`: the **share of area not prioritised**. See *Not prioritised, not cancelled, not reduced*. |
 | `zero_polygons_flagged` | **released land marked as risk**: of the `zero` polygons intersecting the assessed area (`n_polygons`), how many at least one flagged cell reaches (`n_flagged`), their share (`value`), and `n_polygons_outside_assessed`. The same one-cell rule as `polygon_pod`, over the polygons `polygon_pod` leaves out. Not a detection. `null` where the hazard layer declares no `label_state`. **It counts polygons, not ground**: where released land is many small polygons beside a few large ones, the small ones decide it, and it does not measure how much released land is flagged. Read `zero_area_flagged_share` for that. |
 | `zero_area_flagged_share` | **the area view of released land marked as risk**: `zero` area under flagged cells over the `zero` area inside the assessed cells, the `zero` polygons dissolved first so overlapping records count once — the same measure as `hazard_area_flagged_share`, over the ground that one leaves out. `null` where the hazard layer declares no `label_state`, or no `zero` ground lies inside the assessed area. Added within `landrelease/areal_metrics/2`: a file without the key predates it. |
 | `n_hazard_polygons` | how many polygons were scored against, after the repair step below — released land excluded. |
@@ -157,15 +164,80 @@ rest are repaired, and anything still invalid stops the run.
 | `n_hazard_empty_dropped` | records with no geometry, or an empty one. |
 | `n_hazard_made_valid` | records that had to be repaired. **If this is not zero, the metrics describe the repaired geometry**, which is the right thing to measure but worth knowing. |
 
-### Cancellation, not reduction
+### Not prioritised, not cancelled, not reduced
 
-`unflagged_area_share` is the share of assessed ground the model did not flag. Read it as
-**candidate area for cancellation**, subject to non-technical survey and the all-reasonable-effort
-standard.
+`unflagged_area_share` is the share of assessed ground the model did not flag: the **share of area
+not prioritised** at that cut-off, and nothing more. Low risk is not cleared. A cancellation
+decision rests on survey evidence (IMAS 07.11), which a model score is not.
 
 It is deliberately not called "reduced land". Under IMAS 07.11, reduction is the output of a
-**technical survey**, which is intrusive. This is a desk assessment: it can support cancellation,
-and it can support nothing at all on its own.
+**technical survey**, which is intrusive. This is a desk assessment: it prioritises ground for
+survey, and decides nothing on its own.
+
+## `oof_metrics.json` — out of fold
+
+The questions `areal_metrics.json` asks, asked of ground the model never saw. Cross-validation
+fits one model per fold; each **sample** is scored by the fold model that held it out, and each
+**grid cell** by exactly one fold model, chosen in this order: the fold that held out the hazard
+records under the cell (`record`); where those records sit in several folds, the fold of the one
+with the largest share of the cell (`mixed`); otherwise the fold of the cell's own block of samples
+(`block`); otherwise the fold of the nearest block holding samples (`nearest`). A rule that lands
+on a fold that was never scored leaves the cell **unassessed**: every remaining model trained on
+that ground. Graph models get no out-of-fold surface.
+
+Cells are ranked by score, ties by position. An **area budget** flags exactly that share of the
+assessed cells, rounded half up — counted, so ties cannot move the area. The threshold row flags
+every cell at or above the operating threshold.
+
+| field | definition |
+|---|---|
+| `schema` | `landrelease/oof_metrics/1`. |
+| `basis` | `"out-of-fold: ..."` — what the file measures, in words. |
+| `budgets` | the area budgets, as shares of the assessed area: 1, 2, 5 and 10 %. |
+| `n_cells` | cells in the prediction grid. |
+| `rule_counts` | per rule — `record`, `mixed`, `block`, `nearest` — the `cells` it decided, how many it left `unassessed`, and their `hazard_area_m2` (target ground in those cells). |
+| `lift_note` | what `lift` is, and that it is provisional. |
+| `unflagged_area_note` | what `unflagged_area_share` is — see *Not prioritised, not cancelled, not reduced*. |
+| `not_computed` | enabled models with no out-of-fold surface: graph models. |
+| `models` | per tabular model, the three blocks below. |
+| `threshold_free` | per model, over every held-out sample: the scores that need no cut-off. |
+| `roc_auc` | ROC AUC over all out-of-fold samples pooled — beside, not instead of, the fold means in `metrics.json`. `null` when one class is missing. |
+| `pr_auc` | PR AUC over the same samples, estimated as average precision. **It moves with the positive share**, and the sampled share is not the prevalence on the ground. |
+| `positive_share` | the share of positives among those samples — the PR AUC of a model that ranks at random. |
+| `n_samples` | the out-of-fold samples behind the three figures. |
+| `table` | per model, one row per budget and one at the threshold, with the columns below. |
+| `row` | `"budget"` or `"threshold"`. |
+| `area_budget` | the row's budget; `null` on the threshold row. |
+| `threshold` | the operating threshold on the threshold row; `null` on a budget row. |
+| `cut_off` | the lowest score flagged on a budget row; the threshold on the threshold row. |
+| `area_share` | flagged cells over assessed cells. |
+| `n_flagged` | flagged cells. Like every field from here to `unflagged_area_share`, it is the `areal_metrics.json` field of the same name, computed by the same code on the row's flagged cells over the out-of-fold surface. |
+| `flagged_area_km2` | the flagged cells' area. |
+| `far_per_km2` | false alarms per km² searched — an upper bound. |
+| `polygon_overlap_iou` | flagged area against the hazard union, clipped to the assessed area. |
+| `hazard_area_flagged_share` | target hazard ground under flagged cells over the target ground inside the assessed cells. |
+| `polygon_pod` | target-level probability of detection, with `by_label_state`: a polygon counts once one flagged cell touches it. |
+| `zero_polygons_flagged` | released land reached by a flagged cell — not a detection. |
+| `unflagged_area_share` | the **share of area not prioritised** at the row's budget. The partner's acceptance criteria call this "area reduction"; in this file that term means the share of area not prioritised at the budget, and nothing more. |
+| `pod` | sample level: held-out positives whose own out-of-fold probability is at or above the row's cut-off, over all held-out positives. |
+| `pod_ci95` | the Wilson 95 % interval on `pod`. |
+| `far_rate` | sample level: held-out negatives at or above the cut-off, over all held-out negatives — an upper bound. |
+| `positive_area_covered_share` | `positive` hazard ground under flagged cells, over the `positive` ground inside the assessed cells. |
+| `lift` | `positive_area_covered_share / area_share`. **A provisional efficiency measure**: 1.0 is what flagging at random captures. Its definition awaits the partner. |
+| `mixed_excluded` | the row again with the `mixed` cells — and the samples lying in them — left out of the ground and the samples. The cells whose fold model trained on part of their ground are the only ones out of fold by majority, not wholly. |
+| `n_cells_excluded` | the `mixed` cells left out. |
+| `curve` | per model, the captured shares at every 0.5 % of the assessed area, at the budgets and at the threshold, as parallel lists. |
+| `area_share` | see the table: flagged over assessed, at each point. |
+| `cut_off` | the lowest score flagged at each point. |
+| `points_captured` | the share of positive sample points whose cell is flagged. |
+| `polygons_touched` | per `label_state`, the share of its records with at least one flagged cell — the one-cell rule of `polygon_pod`, over the records touching an assessed cell. |
+| `hazard_area_covered` | per union — `targets` (every record but released land), and each `label_state` — the share of its ground inside the assessed cells that lies under flagged cells. |
+
+Three files beside it hold what these figures are computed from, so they can be recomputed without
+refitting: `oof_predictions.parquet` (one row per model and held-out sample: `fold`, `label`,
+`label_state`, `kind`, `x`, `y`, `probability`), `oof_surface.parquet` (one row per model and
+cell: `rule`, `fold`, `score`) and `hazard_cells.parquet` (which records lie under which cell, and
+how much ground of each union).
 
 ## The upper bound
 

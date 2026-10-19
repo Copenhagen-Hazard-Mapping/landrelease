@@ -630,9 +630,46 @@ def test_no_artefact_field_claims_the_land_was_reduced(scene):
             for item in payload:
                 yield from keys(item, prefix)
 
-    for artefact in ("metrics", "areal_metrics"):
+    for artefact in ("metrics", "areal_metrics", "oof_metrics"):
         found = [k for k in keys(json.loads(scene.path(artefact).read_text())) if "reduc" in k.lower()]
         assert not found, (
-            f"{artefact}.json has fields claiming reduction: {found}. A desk assessment can "
-            f"support cancellation, not reduction (IMAS 07.11)."
+            f"{artefact}.json has fields claiming reduction: {found}. A desk assessment prioritises "
+            f"ground for survey; reduction is the output of a technical survey (IMAS 07.11)."
         )
+
+
+#: Model output presented as grounds for cancellation. Cancellation is a land-release decision taken
+#: on survey evidence (IMAS 07.11); a score is not such evidence, and low risk is not cleared. Markdown
+#: emphasis between the words is allowed for, so `for **cancellation**` is caught too. A record's own
+#: `Cancelled` status, or `cancellation` as a label_evidence value, does not match.
+_CANCELLATION_CLAIM = re.compile(  # publication-guard-pattern
+    r"\b(?:for|support(?:s|ing)?)\s+[*_`]*cancellation",  # publication-guard-pattern
+    re.IGNORECASE,
+)  # publication-guard-pattern
+
+
+def _cancellation_claims(text: str) -> list[str]:
+    return [
+        line.strip() for line in text.splitlines() if _GUARD_EXEMPT not in line and _CANCELLATION_CLAIM.search(line)
+    ]
+
+
+def test_the_cancellation_guard_catches_a_claim_and_passes_a_record_status():
+    assert _cancellation_claims("Read it as candidate area for **cancellation**.")
+    assert _cancellation_claims("a desk assessment can support cancellation")
+    assert _cancellation_claims("unflagged ground supporting cancellation")
+    assert not _cancellation_claims('status "Cancelled" -> zero / cancellation')
+    assert not _cancellation_claims("a cancelled record whose only non-zero area is Area_Cancelled")
+
+
+def test_no_shipped_text_presents_model_output_as_grounds_for_cancellation():
+    offenders = [
+        f"{path.relative_to(REPO)}: {line}"
+        for path in _shipped_text()
+        if path != Path(__file__).resolve()
+        for line in _cancellation_claims(path.read_text(encoding="utf-8", errors="ignore"))
+    ]
+    assert not offenders, (
+        "model output presented as grounds for cancellation - a cancellation decision rests on "
+        "survey evidence, not on a score:\n  " + "\n  ".join(offenders)
+    )

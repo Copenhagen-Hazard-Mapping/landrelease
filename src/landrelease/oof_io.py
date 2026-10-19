@@ -20,14 +20,10 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 
-from landrelease import areal, io, oof, records
+from landrelease import areal, io, oof, oof_metrics, records
 from landrelease.config import Config
 from landrelease.evaluation import CrossValidation
-from landrelease.sampling import BLOCK_COL, LABEL_STATE_COL, RECORDS_COL
-
-#: The label written on the union rows of ``hazard_cells.parquet`` for the scored targets: every
-#: hazard record but released land, as the areal metrics score them.
-TARGETS = "targets"
+from landrelease.sampling import BLOCK_COL, RECORDS_COL
 
 log = logging.getLogger(__name__)
 
@@ -129,13 +125,16 @@ def write_out_of_fold(
 # --------------------------------------------------------------------------- the surface, at predict
 
 
-def write_oof_surface(cfg: Config, run_id: str, grid: gpd.GeoDataFrame, feats: pd.DataFrame) -> Path | None:
+def write_oof_surface(
+    cfg: Config, run_id: str, grid: gpd.GeoDataFrame, feats: pd.DataFrame
+) -> oof_metrics.OofSurface | None:
     """Score every grid cell with the one fold model the rule gives it, for every tabular model.
 
     ``grid`` and ``feats`` are the prediction grid and its feature table, row for row. Writes
     ``oof_surface.parquet`` (``cell_id``, ``model``, ``rule``, ``fold``, ``score``; ``score`` is NaN
-    where the cell is unassessed or has no usable feature) and ``hazard_cells.parquet``. A run
-    trained before fold models existed has no assignment: nothing is written, and the log says so.
+    where the cell is unassessed or has no usable feature) and ``hazard_cells.parquet``, and returns
+    what the metrics read. A run trained before fold models existed has no assignment: nothing is
+    written, and the log says so.
     """
     path = cfg.path("models") / oof.FOLDS_DIR / oof.ASSIGNMENT_NAME
     if not path.exists():
@@ -145,21 +144,27 @@ def write_oof_surface(cfg: Config, run_id: str, grid: gpd.GeoDataFrame, feats: p
     _require_run(assignment.get("run_id"), run_id, path.name)
 
     squares = areal.cell_squares(grid, cfg.predict.grid_resolution_m)
-    touches, hazard_cells, target_area = _hazard_cells(cfg, grid, squares)
-    cells = oof.assign_cells(grid["x"].to_numpy(), grid["y"].to_numpy(), assignment, touches)
-    for rule, counts in oof.rule_counts(cells, target_area).items():
+    hazards, hazard_cells = _hazard_cells(cfg, grid, squares)
+    cells = oof.assign_cells(grid["x"].to_numpy(), grid["y"].to_numpy(), assignment, hazard_cells.touches)
+    for rule, counts in oof.rule_counts(cells, hazard_cells.overlaps[oof_metrics.TARGETS]).items():
         log.info("out-of-fold rule %-7s %s", rule, json.dumps(counts))
 
-    surfaces = [
-        surface
-        for name in cfg.models.enabled
-        if (surface := _model_surface(cfg, name, run_id, assignment, grid, cells, feats)) is not None
-    ]
-    _write_parquet(hazard_cells, cfg.path("hazard_cells"))
-    if not surfaces:
+    scores: dict[str, np.ndarray] = {}
+    not_computed: list[str] = []
+    for name in cfg.models.enabled:
+        score = _model_scores(cfg, name, run_id, assignment, cells, feats)
+        if score is None:
+            not_computed.append(name)
+        else:
+            scores[name] = score
+    _write_parquet(_hazard_rows(grid["cell_id"].to_numpy(), hazard_cells), cfg.path("hazard_cells"))
+    if not scores:
         log.warning("no tabular model among %s, so no out-of-fold surface", list(cfg.models.enabled))
         return None
-    return _write_parquet(pd.concat(surfaces, ignore_index=True), cfg.path("oof_surface"))
+    _write_parquet(_surface_rows(grid["cell_id"].to_numpy(), cells, scores), cfg.path("oof_surface"))
+    samples_path = cfg.path("oof_predictions")
+    samples = pd.read_parquet(samples_path) if samples_path.exists() else pd.DataFrame(columns=oof.OOF_COLUMNS)
+    return oof_metrics.OofSurface(grid, hazards, hazard_cells, cells, scores, samples, not_computed)
 
 
 def _require_run(found: object, expected: str, what: str) -> None:
@@ -172,65 +177,77 @@ def _require_run(found: object, expected: str, what: str) -> None:
 
 def _hazard_cells(
     cfg: Config, grid: gpd.GeoDataFrame, squares: np.ndarray
-) -> tuple[pd.DataFrame, pd.DataFrame, np.ndarray]:
-    """``(touches, hazard_cells rows, per-cell target area)`` - all empty without a hazard layer.
+) -> tuple[gpd.GeoDataFrame, oof_metrics.HazardCells]:
+    """The hazards as scored, and their incidence over the cells - empty without a hazard layer.
 
-    The record rows say which records lie under a cell and how much of each; the union rows say
-    how much hazard ground per state, overlaps counted once. Record ids are taken before repair,
-    so a record keeps the id it was sampled under even when an empty geometry is dropped.
+    Record ids are taken before repair, so a record keeps the id it was sampled under even when an
+    empty geometry is dropped.
     """
-    columns = ["cell_id", "layer", "record_id", "label_state", "overlap_m2"]
-    touches = pd.DataFrame({"cell": np.zeros(0, dtype=np.int64), "record_id": [], "area_m2": []})
     hazards_path = cfg.path("hazards")
     if not hazards_path.exists():
-        return touches, pd.DataFrame(columns=columns), np.zeros(len(grid))
+        hazards = gpd.GeoDataFrame(geometry=[], crs=grid.crs)
+        return hazards, oof_metrics.hazard_cells(squares, hazards, np.zeros(0, dtype=object))
     raw = io.read_vec(hazards_path, crs=str(grid.crs))
     hazards, _ = areal.prepare_hazards(raw.assign(_record_id=records.record_ids(raw)))
-    cell_idx, hazard_idx, area = areal.hazard_incidence(squares, hazards)
-    ids = hazards["_record_id"].to_numpy(dtype=object)[hazard_idx]
-    states = hazards[LABEL_STATE_COL].astype(str).to_numpy(dtype=object) if LABEL_STATE_COL in hazards else None
-    touches = pd.DataFrame({"cell": cell_idx, "record_id": ids, "area_m2": area})
-    cell_ids = grid["cell_id"].to_numpy()
+    return hazards, oof_metrics.hazard_cells(squares, hazards, hazards["_record_id"].to_numpy(dtype=object))
+
+
+def _hazard_rows(cell_ids: np.ndarray, cells: oof_metrics.HazardCells) -> pd.DataFrame:
+    """``hazard_cells.parquet``: ``record`` rows per touching record, ``union`` rows per union label."""
+    touches = cells.touches
     rows = [
         pd.DataFrame(
             {
-                "cell_id": cell_ids[cell_idx],
+                "cell_id": cell_ids[touches["cell"].to_numpy(dtype=np.int64)],
                 "layer": "record",
-                "record_id": ids,
-                "label_state": None if states is None else states[hazard_idx],
-                "overlap_m2": area,
+                "record_id": touches["record_id"].to_numpy(dtype=object),
+                "label_state": touches["label_state"].to_numpy(dtype=object),
+                "overlap_m2": touches["area_m2"].to_numpy(dtype="float64"),
             }
         )
     ]
-    targets, _ = areal.split_released_land(hazards)
-    unions = {TARGETS: targets} | ({} if states is None else {s: hazards[states == s] for s in sorted(set(states))})
-    overlaps = {label: areal.hazard_overlap(squares, subset) for label, subset in unions.items()}
-    rows += [_union_rows(cell_ids, label, overlap) for label, overlap in overlaps.items()]
-    return touches, pd.concat(rows, ignore_index=True)[columns], overlaps[TARGETS]
+    for label, overlap in cells.overlaps.items():
+        touched = np.flatnonzero(overlap > 0.0)
+        rows.append(
+            pd.DataFrame(
+                {
+                    "cell_id": cell_ids[touched],
+                    "layer": "union",
+                    "record_id": None,
+                    "label_state": label,
+                    "overlap_m2": overlap[touched],
+                }
+            )
+        )
+    return pd.concat(rows, ignore_index=True)
 
 
-def _union_rows(cell_ids: np.ndarray, label: str, overlap: np.ndarray) -> pd.DataFrame:
-    touched = np.flatnonzero(overlap > 0.0)
-    return pd.DataFrame(
-        {
-            "cell_id": cell_ids[touched],
-            "layer": "union",
-            "record_id": None,
-            "label_state": label,
-            "overlap_m2": overlap[touched],
-        }
+def _surface_rows(cell_ids: np.ndarray, cells: pd.DataFrame, scores: dict[str, np.ndarray]) -> pd.DataFrame:
+    return pd.concat(
+        [
+            pd.DataFrame(
+                {
+                    "cell_id": cell_ids,
+                    "model": name,
+                    "rule": cells["rule"].to_numpy(),
+                    "fold": cells["fold"].to_numpy(),
+                    "score": score,
+                }
+            )
+            for name, score in scores.items()
+        ],
+        ignore_index=True,
     )
 
 
-def _model_surface(
+def _model_scores(
     cfg: Config,
     name: str,
     run_id: str,
     assignment: dict[str, Any],
-    grid: gpd.GeoDataFrame,
     cells: pd.DataFrame,
     feats: pd.DataFrame,
-) -> pd.DataFrame | None:
+) -> np.ndarray | None:
     """One model's out-of-fold score per cell, or ``None`` for a graph model (no surface, by decision)."""
     bundles = _fold_bundles(cfg.path("models"), name, run_id, assignment)
     if not bundles:
@@ -238,7 +255,7 @@ def _model_surface(
     if getattr(next(iter(bundles.values()))["model"], "requires_coords", False):
         log.info("%s is a graph model: no out-of-fold surface (decided 2026-10-19)", name)
         return None
-    score = np.full(len(grid), np.nan)
+    score = np.full(len(cells), np.nan)
     fold = cells["fold"].to_numpy()
     chunk = max(int(cfg.predict.chunk_size), 1)
     for number, bundle in bundles.items():
@@ -247,15 +264,7 @@ def _model_surface(
         for start in range(0, len(idx), chunk):
             part = idx[start : start + chunk]
             score[part] = bundle["model"].positive_proba(feats.iloc[part][columns])
-    return pd.DataFrame(
-        {
-            "cell_id": grid["cell_id"].to_numpy(),
-            "model": name,
-            "rule": cells["rule"].to_numpy(),
-            "fold": cells["fold"].to_numpy(),
-            "score": score,
-        }
-    )
+    return score
 
 
 def _fold_bundles(models_dir: Path, name: str, run_id: str, assignment: dict[str, Any]) -> dict[int, dict[str, Any]]:
