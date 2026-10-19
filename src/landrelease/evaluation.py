@@ -310,14 +310,64 @@ def positive_proba(model, X, coords=None) -> np.ndarray | None:
 
 
 def _score(model, X, y, coords=None, threshold: float = 0.5) -> dict[str, float]:
+    return _score_with_probability(model, X, y, coords, threshold)[0]
+
+
+def _score_with_probability(
+    model, X, y, coords=None, threshold: float = 0.5
+) -> tuple[dict[str, float], np.ndarray | None]:
+    """The metrics, and the probability vector they were thresholded from - the same vector."""
     prob = positive_proba(model, X, coords)
     if prob is None:  # pragma: no cover - every estimator in the registry has predict_proba
         pred = model.predict(X)
-        return clf_metrics(y, pred)
-    return clf_metrics(y, (prob >= threshold).astype(int), prob)
+        return clf_metrics(y, pred), None
+    return clf_metrics(y, (prob >= threshold).astype(int), prob), prob
 
 
 # --------------------------------------------------------------------------- cross-validation
+
+
+@dataclass(frozen=True)
+class FoldFit:
+    """One scored fold: what it held out, the model fitted without it, and how that model scored it."""
+
+    #: The fold's position in ``GroupKFold.split`` - the number :func:`fold_labels` records.
+    fold: int
+    test_idx: np.ndarray
+    model: object
+    #: The probability of class 1 per test row: the vector the fold's metrics were thresholded from.
+    probability: np.ndarray | None
+    metrics: dict[str, object]
+    #: Training rows the dead zone removed, or ``None`` when no zone was configured.
+    train_rows_dropped: int | None
+    importance: dict[str, float] | None
+
+
+@dataclass(frozen=True)
+class PermutationSettings:
+    metric: str
+    n_repeats: int
+    seed: int
+
+
+@dataclass(frozen=True)
+class CrossValidation:
+    """Every fold of one cross-validation: the scored ones with their models, and the skipped ones.
+
+    Kept apart from the summary :func:`summarise_folds` makes of it, because the summary is what
+    ``metrics.json`` holds and the fitted models and probabilities are what out-of-fold evaluation
+    needs - written elsewhere, never into that artefact.
+    """
+
+    n_splits: int
+    n_groups: int
+    largest_group_rows: int
+    threshold: float
+    block_buffer_m: float
+    importance: PermutationSettings | None
+    fits: list[FoldFit]
+    #: ``(fold, test_idx)`` of each fold that was never scored: single-class, before or after the zone.
+    skipped: list[tuple[int, np.ndarray]]
 
 
 def spatial_cross_validate(
@@ -355,52 +405,122 @@ def spatial_cross_validate(
     column on the rows a model was trained on measures memorisation rather than reliance. The
     result carries how it was produced - scorer, repeats, seed, and which rows - because an
     importance number means nothing without them.
+
+    The composition of :func:`fit_folds` and :func:`summarise_folds`; a caller that also needs
+    the fitted fold models calls the two itself.
+    """
+    return summarise_folds(
+        fit_folds(
+            model_factory,
+            X,
+            y,
+            groups,
+            n_splits=n_splits,
+            threshold=threshold,
+            coords=coords,
+            importance=importance,
+            importance_repeats=importance_repeats,
+            importance_metric=importance_metric,
+            seed=seed,
+            grid=grid,
+            block_buffer_m=block_buffer_m,
+        )
+    )
+
+
+def fit_folds(
+    model_factory: Callable[[], object],
+    X,
+    y,
+    groups: np.ndarray,
+    n_splits: int = 5,
+    threshold: float = 0.5,
+    coords: np.ndarray | None = None,
+    importance: bool = False,
+    importance_repeats: int = 5,
+    importance_metric: str = "roc_auc",
+    seed: int = 0,
+    grid: BlockGrid | None = None,
+    block_buffer_m: float = 0.0,
+) -> CrossValidation:
+    """Fit and score every fold of the split :func:`spatial_cross_validate` describes, keeping the models.
+
+    The arguments are :func:`spatial_cross_validate`'s. Folds are numbered by their position in
+    ``GroupKFold.split``, as :func:`fold_labels` numbers them, skipped folds included.
     """
     y = np.asarray(y)
+    groups = np.asarray(groups)
     coords = None if coords is None else np.asarray(coords, dtype="float64")
     n_groups = len(np.unique(groups))
     n_splits = max(2, min(int(n_splits), n_groups))
+    settings = PermutationSettings(importance_metric, importance_repeats, seed) if importance else None
 
-    fold_metrics: list[dict[str, float]] = []
-    fold_importances: list[dict[str, float]] = []
+    fits: list[FoldFit] = []
+    skipped: list[tuple[int, np.ndarray]] = []
     gkf = GroupKFold(n_splits=n_splits)
-    dropped_per_fold: list[int] = []
-    for train_idx, test_idx in gkf.split(np.zeros(len(y)), y, groups):
-        if len(np.unique(y[train_idx])) < 2 or len(np.unique(y[test_idx])) < 2:
+    for number, (train_idx, test_idx) in enumerate(gkf.split(np.zeros(len(y)), y, groups)):
+        kept = _training_rows(train_idx, test_idx, y, groups, grid, block_buffer_m)
+        if kept is None:
+            skipped.append((number, test_idx))
             continue
-        if grid is not None and block_buffer_m > 0:
-            kept = grid.training_rows(train_idx, set(np.unique(groups[test_idx]).tolist()), block_buffer_m)
-            dropped_per_fold.append(len(train_idx) - len(kept))
-            train_idx = kept
-            if len(np.unique(y[train_idx])) < 2:
-                log.warning(
-                    "the %g m block buffer left fold's training half single-class; fold skipped", block_buffer_m
-                )
-                dropped_per_fold.pop()
-                continue
-        model = model_factory()  # a fresh, unfitted estimator per fold
-        test_coords = None if coords is None else coords[test_idx]
-        _fit(model, _take(X, train_idx), y[train_idx], None if coords is None else coords[train_idx])
-        fold_metrics.append(_score(model, _take(X, test_idx), y[test_idx], test_coords, threshold))
-        if importance and isinstance(X, pd.DataFrame):
-            drops = permutation_importance(
-                model,
-                _take(X, test_idx),
-                y[test_idx],
-                test_coords,
-                n_repeats=importance_repeats,
-                seed=seed,
-                metric=importance_metric,
-            )
-            if drops:
-                fold_importances.append(drops)
+        dropped = len(train_idx) - len(kept) if grid is not None and block_buffer_m > 0 else None
+        fits.append(_fit_fold(model_factory, X, y, coords, (number, kept, test_idx, dropped), threshold, settings))
 
+    return CrossValidation(
+        n_splits=n_splits,
+        n_groups=int(n_groups),
+        largest_group_rows=int(np.unique(groups, return_counts=True)[1].max()),
+        threshold=float(threshold),
+        block_buffer_m=float(block_buffer_m),
+        importance=settings,
+        fits=fits,
+        skipped=skipped,
+    )
+
+
+def _training_rows(train_idx, test_idx, y, groups, grid: BlockGrid | None, block_buffer_m: float) -> np.ndarray | None:
+    """The fold's training rows after the dead zone, or ``None`` when the fold cannot be scored."""
+    if len(np.unique(y[train_idx])) < 2 or len(np.unique(y[test_idx])) < 2:
+        return None
+    if grid is None or block_buffer_m <= 0:
+        return train_idx
+    kept = grid.training_rows(train_idx, set(np.unique(groups[test_idx]).tolist()), block_buffer_m)
+    if len(np.unique(y[kept])) < 2:
+        log.warning("the %g m block buffer left fold's training half single-class; fold skipped", block_buffer_m)
+        return None
+    return kept
+
+
+def _fit_fold(model_factory, X, y, coords, split, threshold, settings) -> FoldFit:
+    """Fit one fold on ``split`` = ``(fold number, training rows, test rows, rows the zone dropped)``."""
+    number, train_idx, test_idx, dropped = split
+    model = model_factory()  # a fresh, unfitted estimator per fold
+    test_coords = None if coords is None else coords[test_idx]
+    _fit(model, _take(X, train_idx), y[train_idx], None if coords is None else coords[train_idx])
+    metrics, probability = _score_with_probability(model, _take(X, test_idx), y[test_idx], test_coords, threshold)
+    drops = None
+    if settings is not None and isinstance(X, pd.DataFrame):
+        drops = permutation_importance(
+            model,
+            _take(X, test_idx),
+            y[test_idx],
+            test_coords,
+            n_repeats=settings.n_repeats,
+            seed=settings.seed,
+            metric=settings.metric,
+        )
+    return FoldFit(number, test_idx, model, probability, metrics, dropped, drops or None)
+
+
+def summarise_folds(run: CrossValidation) -> dict[str, object]:
+    """What ``metrics.json`` records of a cross-validation - the dict :func:`spatial_cross_validate` returns."""
+    fold_metrics = [fit.metrics for fit in run.fits]
     totals = _pool_counts(fold_metrics)
     result: dict[str, object] = {
-        "n_splits": n_splits,
-        "n_groups": int(n_groups),
+        "n_splits": run.n_splits,
+        "n_groups": run.n_groups,
         # The group the split could least divide: it sits whole in one fold's test half.
-        "largest_group_rows": int(np.unique(groups, return_counts=True)[1].max()),
+        "largest_group_rows": run.largest_group_rows,
         "folds": fold_metrics,
         "mean": _aggregate(fold_metrics, np.mean),
         "std": _aggregate(fold_metrics, np.std),
@@ -412,9 +532,9 @@ def spatial_cross_validate(
         # What separated the halves, beside the blocks themselves. Recorded on every run, zero
         # width included, so a reader of one artefact never has to find the config to know.
         "block_buffer": {
-            "width_m": float(block_buffer_m),
+            "width_m": run.block_buffer_m,
             "disposition": "dropped from training only",
-            "train_rows_dropped": dropped_per_fold,
+            "train_rows_dropped": [fit.train_rows_dropped for fit in run.fits if fit.train_rows_dropped is not None],
         },
         # Recomputed from the pooled counts, never averaged from the folds. A mean of ratios
         # is not the ratio of the sums: a fold holding three positives and a fold holding
@@ -422,13 +542,13 @@ def spatial_cross_validate(
         # this dataset" means to anyone reading it.
         "pooled": metrics_from_counts(totals),
     }
-    if importance:
+    if run.importance is not None:
         result["importance"] = _permutation_block(
-            fold_importances,
-            metric=importance_metric,
-            n_repeats=importance_repeats,
-            seed=seed,
-            threshold=threshold,
+            [fit.importance for fit in run.fits if fit.importance],
+            metric=run.importance.metric,
+            n_repeats=run.importance.n_repeats,
+            seed=run.importance.seed,
+            threshold=run.threshold,
         )
     return result
 

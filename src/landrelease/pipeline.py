@@ -30,7 +30,7 @@ import numpy as np
 import pandas as pd
 import shapely
 
-from landrelease import areal, io, records, sampling, synthetic
+from landrelease import areal, io, oof, oof_io, records, sampling, synthetic
 from landrelease import crs as crs_mod
 from landrelease import evaluation as E
 from landrelease import features as F
@@ -352,6 +352,7 @@ class Pipeline:
             features = F.load_features(self.cfg)
         feature_set = feature_set or self.cfg.features.feature_set
         spec = F.feature_spec(self.cfg, feature_set)
+        features = oof_io.with_record_keys(features, self.cfg.path("samples"))
         clean = self._usable_rows(features, spec)
 
         X = clean[spec.columns]
@@ -366,6 +367,8 @@ class Pipeline:
 
         importance_cfg = self.cfg.evaluation.permutation_importance
         impurity: dict[str, Any] = {}
+        held_out: list[pd.DataFrame] = []
+        runs: dict[str, E.CrossValidation] = {}
         for name in self.cfg.models.enabled:
             log.info("training %s on %d samples (%s feature set, %d columns)", name, len(clean), feature_set, len(spec))
             if importance_cfg.enabled and build_model(self.cfg, name, feature_set).requires_coords:
@@ -377,7 +380,7 @@ class Pipeline:
                     len(spec),
                     importance_cfg.n_repeats * len(spec),
                 )
-            cv = E.spatial_cross_validate(
+            runs[name] = E.fit_folds(
                 lambda n=name: build_model(self.cfg, n, feature_set),
                 X,
                 y,
@@ -391,6 +394,7 @@ class Pipeline:
                 importance_repeats=importance_cfg.n_repeats,
                 seed=self.cfg.project.seed,
             )
+            cv = E.summarise_folds(runs[name])
             model = build_model(self.cfg, name, feature_set)  # final model, trained on everything
             model.fit(X, y, coords=coords)
             bundle = {
@@ -426,6 +430,8 @@ class Pipeline:
             }
             path = _write_model(bundle, _model_path(models_dir, name))
             result.model_paths[name] = path
+            oof_io.write_fold_models(self.cfg.path("models"), runs[name], bundle)
+            held_out.append(oof.oof_frame(runs[name], clean, name, self.run_id))
             result.metrics[name] = cv
             impurity[name] = bundle["impurity_importance"]
             log.info("[%s] spatial-CV mean: %s", name, json.dumps(cv.get("mean", {}), sort_keys=True))
@@ -449,6 +455,7 @@ class Pipeline:
             },
         }
         self._write_json(envelope, self.cfg.path("metrics"))
+        oof_io.write_out_of_fold(self.cfg, self.run_id, features, clean, runs, held_out)
         return result
 
     def _operating_point(self, bundle: dict[str, Any], model_name: str) -> tuple[str, float, list[float]]:

@@ -156,6 +156,13 @@ class PathsCfg:
     metrics: Path = Path("data/outputs/metrics.json")
     #: Areal metrics, written by `predict`: they need the grid, so they cannot come from `train`.
     areal_metrics: Path = Path("data/outputs/areal_metrics.json")
+    #: Out-of-fold evaluation: per-sample probabilities from `train`; the grid surface, the
+    #: hazard-cell incidence and the metrics from `predict`; the heat-map rasters' folder.
+    oof_predictions: Path = Path("data/outputs/oof_predictions.parquet")
+    oof_surface: Path = Path("data/outputs/oof_surface.parquet")
+    hazard_cells: Path = Path("data/outputs/hazard_cells.parquet")
+    oof_metrics: Path = Path("data/outputs/oof_metrics.json")
+    heatmap: Path = Path("data/outputs/heatmap")
     experiments: Path = Path("data/outputs/experiments.json")
     report: Path = Path("data/outputs/report.json")
     #: Append-only record of every held-out study-area evaluation. A holdout is spent by
