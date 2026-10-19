@@ -45,6 +45,7 @@ def build_parser() -> argparse.ArgumentParser:
         ("sample", "sample labelled points"),
         ("features", "build the feature matrix"),
         ("run-all", "sample -> features -> train -> predict"),
+        ("audit", "recompute every number in oof_metrics.json from the artefacts; non-zero exit on a difference"),
     ]:
         p = sub.add_parser(name, help=help_text)
         add_common(p)
@@ -147,6 +148,17 @@ def _print_metrics(metrics: dict, cfg) -> None:
             )
 
 
+def _run_audit(cfg) -> int:
+    """Print what the audit checked and every difference; non-zero exit when any number disagrees."""
+    from landrelease.audit import run
+
+    result = run(cfg)
+    for difference in result.differences:
+        print(f"DIFFERENT  {difference}")
+    print(f"audit: {len(result.checked)} value(s) checked, {len(result.differences)} different")
+    return 1 if result.differences else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     logging.basicConfig(
@@ -160,8 +172,8 @@ def main(argv: list[str] | None = None) -> int:
     log.info("config %s -> workspace root %s", Path(args.config).resolve(), cfg.root)
     command = args.command
 
-    if command == "check":
-        return _run_check(cfg, getattr(args, "json_out", None))
+    if command in ("check", "audit"):  # neither runs a stage, so neither needs a Pipeline
+        return _run_check(cfg, getattr(args, "json_out", None)) if command == "check" else _run_audit(cfg)
 
     pipe = Pipeline(cfg)
 

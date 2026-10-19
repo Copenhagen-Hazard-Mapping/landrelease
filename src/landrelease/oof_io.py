@@ -193,8 +193,13 @@ def _hazard_cells(
 
 
 def _hazard_rows(cell_ids: np.ndarray, cells: oof_metrics.HazardCells) -> pd.DataFrame:
-    """``hazard_cells.parquet``: ``record`` rows per touching record, ``union`` rows per union label."""
+    """``hazard_cells.parquet``: ``record`` rows per touching record, ``union`` rows per union label.
+
+    A record touching no cell gets one ``untouched`` row (``cell_id`` -1, no overlap), so the file
+    names every record the areal figures count - those outside the grid included.
+    """
     touches = cells.touches
+    untouched = cells.records[~cells.records["record_id"].isin(set(touches["record_id"]))]
     rows = [
         pd.DataFrame(
             {
@@ -206,6 +211,17 @@ def _hazard_rows(cell_ids: np.ndarray, cells: oof_metrics.HazardCells) -> pd.Dat
             }
         )
     ]
+    rows.append(
+        pd.DataFrame(
+            {
+                "cell_id": np.full(len(untouched), -1, dtype=cell_ids.dtype),
+                "layer": "untouched",
+                "record_id": untouched["record_id"].to_numpy(dtype=object),
+                "label_state": untouched["label_state"].to_numpy(dtype=object),
+                "overlap_m2": np.zeros(len(untouched)),
+            }
+        )
+    )
     for label, overlap in cells.overlaps.items():
         touched = np.flatnonzero(overlap > 0.0)
         rows.append(

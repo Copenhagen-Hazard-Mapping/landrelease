@@ -236,8 +236,14 @@ every cell at or above the operating threshold.
 Three files beside it hold what these figures are computed from, so they can be recomputed without
 refitting: `oof_predictions.parquet` (one row per model and held-out sample: `fold`, `label`,
 `label_state`, `kind`, `x`, `y`, `probability`), `oof_surface.parquet` (one row per model and
-cell: `rule`, `fold`, `score`) and `hazard_cells.parquet` (which records lie under which cell, and
-how much ground of each union).
+cell: `rule`, `fold`, `score`) and `hazard_cells.parquet` (which records lie under which cell —
+`record` rows; how much ground of each union — `union` rows; and every record touching no cell —
+`untouched` rows, `cell_id` -1, so the polygons outside the grid are counted too).
+
+**`landrelease audit --config <run.yaml>` recomputes every number in this file** from those three
+files and the cell points of `predictions.gpkg`, with code of its own that shares nothing with the
+code that wrote them, and exits non-zero on any difference. Counts must match exactly; a float may
+differ by at most one unit in the sixth decimal, the precision the file is written to.
 
 ## The upper bound
 

@@ -85,11 +85,14 @@ class HazardCells:
 
     ``touches`` has one row per (``cell`` position, ``record_id``, ``label_state``, ``area_m2``)
     with positive area. ``overlaps`` maps a union label - :data:`TARGETS` and each ``label_state`` -
-    to the per-cell intersection with that union, overlapping records counted once.
+    to the per-cell intersection with that union, overlapping records counted once. ``records``
+    lists every record scored, ``record_id`` and ``label_state``, those touching no cell included:
+    a polygon outside the grid still counts in ``n_polygons_outside_assessed``.
     """
 
     touches: pd.DataFrame
     overlaps: dict[str, np.ndarray]
+    records: pd.DataFrame
 
 
 @dataclass(frozen=True)
@@ -123,7 +126,9 @@ def hazard_cells(squares: np.ndarray, hazards: gpd.GeoDataFrame, record_ids: np.
     )
     targets, _ = areal.split_released_land(hazards)
     unions = {TARGETS: targets} | ({} if states is None else {s: hazards[states == s] for s in sorted(set(states))})
-    return HazardCells(touches, {label: areal.hazard_overlap(squares, subset) for label, subset in unions.items()})
+    records = pd.DataFrame({"record_id": np.asarray(record_ids, dtype=object), "label_state": states})
+    overlaps = {label: areal.hazard_overlap(squares, subset) for label, subset in unions.items()}
+    return HazardCells(touches, overlaps, records)
 
 
 # --------------------------------------------------------------------------- ranking
