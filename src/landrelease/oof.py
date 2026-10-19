@@ -12,12 +12,13 @@ probabilities were turned into metrics and dropped. This module keeps them, in t
   later stage can check it belongs to the run it is asked to score;
 * :func:`fold_assignment` - which fold held out which block and which hazard record, with the
   block grid's anchor, so the prediction grid can be scored by the fold model that never saw a
-  cell's ground.
+  cell's ground;
+* :func:`assign_cells` - that choice, made for every grid cell: exactly one fold model per cell,
+  or none.
 
 Like :mod:`landrelease.evaluation` and :mod:`landrelease.areal`, it holds pure functions: no I/O
-and no ``Config``. What it deliberately does not do: write files (:mod:`landrelease.oof_io`), or
-decide which model scores a grid cell - that rule needs the grid and the hazard layer, and is
-applied at prediction time.
+and no ``Config``. What it deliberately does not do: read or write files, or score anything
+(:mod:`landrelease.oof_io`).
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from scipy.spatial import cKDTree
 
 from landrelease.evaluation import CrossValidation, FoldFit
 from landrelease.sampling import KIND_COL, LABEL_COL, LABEL_STATE_COL, RECORDS_COL
@@ -39,6 +41,15 @@ ASSIGNMENT_SCHEMA = "landrelease/oof_assignment/1"
 
 #: The fold recorded for a row, block or record of a fold that was never scored.
 SKIPPED_FOLD = -1
+
+#: The rules that choose a cell's fold, in order of precedence (owner, 2026-10-19).
+RECORD, MIXED, BLOCK, NEAREST = "record", "mixed", "block", "nearest"
+RULES = (RECORD, MIXED, BLOCK, NEAREST)
+
+
+class FoldModelError(RuntimeError):
+    """Raised when fold models or a fold assignment do not belong to the run being scored."""
+
 
 OOF_COLUMNS = ["run_id", "model", "fold", "sample_id", "label", "label_state", "kind", "probability"]
 
@@ -162,3 +173,96 @@ def _one_fold_each(pairs: Iterable[tuple[Hashable, int]], what: str) -> dict[Has
                 f"so no single fold model can be said to have never seen it"
             )
     return out
+
+
+# --------------------------------------------------------------------------- the cell-to-fold rule
+
+
+def assign_cells(x: np.ndarray, y: np.ndarray, assignment: dict[str, Any], touches: pd.DataFrame) -> pd.DataFrame:
+    """The rule that decided each cell's fold, and that fold - :data:`SKIPPED_FOLD` when unassessed.
+
+    In order of precedence (owner, 2026-10-19):
+
+    1. ``record`` - the cell touches sampled hazard records, all held out by one fold;
+    2. ``mixed`` - they were held out by several folds: the fold of the record with the largest
+       intersection in the cell, ties by record id;
+    3. ``block`` - otherwise the fold of the cell's own block, when that block holds samples;
+    4. ``nearest`` - otherwise the fold of the nearest block holding samples, by distance between
+       block centres, ties by the block's position in ``assignment["blocks"]``.
+
+    A rule that lands on a skipped fold leaves the cell unassessed: every remaining model trained
+    on that ground. ``touches`` holds one row per (``cell`` position, ``record_id``, ``area_m2``)
+    with positive area; records the assignment does not list were never sampled and are ignored.
+    """
+    rule = np.full(len(x), "", dtype=object)
+    fold = np.full(len(x), SKIPPED_FOLD, dtype=np.int64)
+    cells, cell_rules, cell_folds = _record_folds(touches, assignment.get("records") or {})
+    rule[cells], fold[cells] = cell_rules, cell_folds
+
+    size = float(assignment["block_size_m"])
+    ax, ay = (float(v) for v in assignment["anchor"])
+    bx = np.floor((np.asarray(x, dtype="float64") - ax) / size).astype(np.int64)
+    by = np.floor((np.asarray(y, dtype="float64") - ay) / size).astype(np.int64)
+    blocks = np.asarray(assignment["blocks"], dtype=np.int64).reshape(-1, 3)
+
+    rest = np.flatnonzero(rule == "")
+    position = _block_position(bx[rest], by[rest], blocks)
+    found = position >= 0
+    rule[rest[found]], fold[rest[found]] = BLOCK, blocks[position[found], 2]
+
+    rest = rest[~found]
+    rule[rest], fold[rest] = NEAREST, _nearest_block_fold(bx[rest], by[rest], blocks)
+    return pd.DataFrame({"rule": rule, "fold": fold})
+
+
+def _record_folds(touches: pd.DataFrame, records: dict[str, int]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Cells decided by rules 1 and 2: their positions, rule names and folds."""
+    keyed = touches.assign(fold=touches["record_id"].astype(str).map(records)).dropna(subset=["fold"])
+    if keyed.empty:
+        return np.zeros(0, dtype=np.int64), np.zeros(0, dtype=object), np.zeros(0, dtype=np.int64)
+    keyed = keyed.astype({"fold": np.int64})
+    n_folds = keyed.groupby("cell")["fold"].nunique()
+    top = keyed.sort_values(["cell", "area_m2", "record_id"], ascending=[True, False, True]).drop_duplicates("cell")
+    cells = top["cell"].to_numpy(dtype=np.int64)
+    rules = np.where(n_folds.loc[cells].to_numpy() > 1, MIXED, RECORD).astype(object)
+    return cells, rules, top["fold"].to_numpy(dtype=np.int64)
+
+
+def _block_position(bx: np.ndarray, by: np.ndarray, blocks: np.ndarray) -> np.ndarray:
+    """Position of each ``(bx, by)`` in ``blocks``, or -1 where no block holding samples is there."""
+    if len(bx) == 0 or len(blocks) == 0:
+        return np.full(len(bx), -1, dtype=np.int64)
+    lo_x, lo_y = min(bx.min(), blocks[:, 0].min()), min(by.min(), blocks[:, 1].min())
+    span = max(by.max(), blocks[:, 1].max()) - lo_y + 1
+    keys = pd.Index((blocks[:, 0] - lo_x) * span + (blocks[:, 1] - lo_y))
+    return keys.get_indexer((bx - lo_x) * span + (by - lo_y)).astype(np.int64)
+
+
+def _nearest_block_fold(bx: np.ndarray, by: np.ndarray, blocks: np.ndarray) -> np.ndarray:
+    """Fold of the nearest block holding samples, ties by block position; one query per distinct block."""
+    if len(bx) == 0 or len(blocks) == 0:
+        return np.full(len(bx), SKIPPED_FOLD, dtype=np.int64)
+    distinct, inverse = np.unique(np.column_stack([bx, by]), axis=0, return_inverse=True)
+    points = distinct.astype("float64")
+    tree = cKDTree(blocks[:, :2].astype("float64"))
+    nearest, _ = tree.query(points, k=1)
+    # Block indices are integers, so two different distances differ by far more than this margin,
+    # and every block at exactly the nearest distance comes back - the tie the rule breaks by position.
+    tied = tree.query_ball_point(points, r=nearest + 1e-9)
+    chosen = np.fromiter((min(candidates) for candidates in tied), dtype=np.int64, count=len(distinct))
+    return blocks[chosen, 2][inverse.reshape(-1)]
+
+
+def rule_counts(cells: pd.DataFrame, hazard_area_m2: np.ndarray) -> dict[str, dict[str, Any]]:
+    """Per rule: the cells it decided, how many it left unassessed, and their hazard area."""
+    rules = cells["rule"].to_numpy()
+    unassessed = cells["fold"].to_numpy() == SKIPPED_FOLD
+    area = np.asarray(hazard_area_m2, dtype="float64")
+    return {
+        rule: {
+            "cells": int((rules == rule).sum()),
+            "unassessed": int(((rules == rule) & unassessed).sum()),
+            "hazard_area_m2": float(area[rules == rule].sum()),
+        }
+        for rule in RULES
+    }

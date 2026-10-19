@@ -529,6 +529,7 @@ class Pipeline:
         io.write_vec(out, path)
         log.info("risk distribution %s", json.dumps(E.risk_distribution(codes)))
         self._write_areal_metrics(grid, risk, run_id, threshold, thresholds, model_name)
+        oof_io.write_oof_surface(self.cfg, run_id, grid, feats)
         return path
 
     def _write_areal_metrics(

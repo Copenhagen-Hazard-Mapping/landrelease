@@ -199,6 +199,31 @@ def _hazard_intersection_areas(squares: np.ndarray, hazards: gpd.GeoDataFrame) -
     return per_cell, float(shapely.area(union))
 
 
+def hazard_overlap(squares: np.ndarray, hazards: gpd.GeoDataFrame) -> np.ndarray:
+    """Per-cell intersection area with the dissolved union of ``hazards`` - overlaps counted once."""
+    return _hazard_intersection_areas(squares, hazards)[0]
+
+
+def hazard_incidence(squares: np.ndarray, hazards: gpd.GeoDataFrame) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """``(cell index, hazard row position, intersection area)`` for every pair that touches.
+
+    Touching is the :func:`is_hit` rule: an intersection of positive area. A cell sharing only an
+    edge or a corner with a polygon holds none of its ground and is no pair. Unlike
+    :func:`hazard_overlap`, nothing is dissolved: overlapping records each get their own pair,
+    because the question here is *which* records lie under a cell, not how much hazard ground.
+    """
+    empty = (np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64), np.zeros(0, dtype="float64"))
+    if len(squares) == 0 or len(hazards) == 0:
+        return empty
+    polygons = np.asarray(hazards["geometry"].to_numpy())
+    cell_idx, polygon_idx = shapely.STRtree(polygons).query(squares, predicate="intersects")
+    if len(cell_idx) == 0:
+        return empty
+    area = shapely.area(shapely.intersection(squares[cell_idx], polygons[polygon_idx]))
+    touch = is_hit(area)
+    return cell_idx[touch].astype(np.int64), polygon_idx[touch].astype(np.int64), area[touch]
+
+
 def split_released_land(hazards: gpd.GeoDataFrame) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame | None]:
     """``(targets, zero)``: the polygons the areal figures score, and the released land apart.
 
