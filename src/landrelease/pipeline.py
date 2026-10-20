@@ -967,6 +967,16 @@ class Pipeline:
     def _prediction_grid(self) -> gpd.GeoDataFrame:
         return self._grid_in(self._prediction_area())
 
+    def prediction_lattice(self) -> heatmap.Lattice:
+        """The prediction grid as a raster: one pixel per cell of `_prediction_grid`, centred on its point.
+
+        For rasters built to be sampled at those cells (`scripts/fetch_rasters.py`): written on this
+        lattice, a cell reads the value of its own square, and a training sample that of the square
+        containing it. The axes are `heatmap.grid_axes`, as for the cells and the heat maps.
+        """
+        step = self.cfg.predict.grid_resolution_m
+        return heatmap.Lattice(*heatmap.grid_axes(self._prediction_area().bounds, step), step, self.crs)
+
     def _prediction_area(self) -> shapely.Geometry:
         boundary = io.read_vec(self.cfg.path("boundary"), crs=self.crs)
         return (
