@@ -2,7 +2,7 @@
 # Copyright 2026 Copenhagen Hazard Mapping and GeoLambda GmbH
 # SPDX-License-Identifier: Apache-2.0
 
-"""Fetch the two open rasters a deployment needs: elevation and population.
+"""Fetch the open rasters a deployment needs: elevation and population; land cover and NDVI.
 
 Every other input layer is supplied with a deployment. These two are not, because they are
 large, open, and identical for everyone working in the same place: a digital elevation model,
@@ -14,15 +14,21 @@ endpoints; a session has no business doing that, and the sandbox is not where it
 operator runs it. Every test in the suite exercises this module through stubs and small local
 rasters, and none of them touches the network.
 
+Land-cover class shares and NDVI percentiles (``--rasters lulc,ndvi``) are written on the
+prediction grid itself and described by a second sidecar, ``rs.provenance.json``, so fetching them
+never rewrites the record of the elevation and population rasters.
+
 See ``docs/rasters-provenance.md`` for the sidecar this writes.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import hashlib
 import http.client
+import itertools
 import json
 import logging
 import math
@@ -30,7 +36,9 @@ import re
 import sys
 import tempfile
 import urllib.error
+import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -45,8 +53,9 @@ import shapely
 from rasterio.enums import Resampling
 from rasterio.warp import calculate_default_transform, reproject, transform_bounds
 
-from landrelease import io
+from landrelease import grid_aggregate, io
 from landrelease.config import Config, load_config
+from landrelease.heatmap import Lattice
 
 log = logging.getLogger(__name__)
 
@@ -1141,6 +1150,465 @@ def build_population(
     return written, entry, coverage
 
 
+# --------------------------------------------------------------------------- remote-sensing rasters
+#
+# Land-cover class shares and NDVI percentiles, written on the prediction lattice itself
+# (`Pipeline.prediction_lattice`), so a cell reads the value of its own square. Both sources are
+# public buckets read anonymously and by window: no tile is downloaded, and memory is bounded by
+# one block of lattice cells (`landrelease.grid_aggregate`), never by the country's 10 m mosaic.
+
+CLASSIC_RASTERS = ("elevation", "population")
+RS_RASTERS = ("lulc", "ndvi")
+RS_NODATA = -9999.0
+RS_DIR_NAME = "rs"
+RS_SIDECAR_NAME = "rs.provenance.json"
+#: Lattice cells per block side: 32 km at 250 m, a land-cover window of about 3,200 x 3,200 bytes.
+RS_BLOCK_CELLS = 128
+RS_LICENCE = "CC BY 4.0"
+_S3_ENV = {
+    "AWS_NO_SIGN_REQUEST": "YES",
+    "GDAL_DISABLE_READDIR_ON_OPEN": "EMPTY_DIR",
+    # one HTTP request for neighbouring tiles of a window: 0.8 s instead of 1.4 s per block (measured)
+    "GDAL_HTTP_MERGE_CONSECUTIVE_RANGES": "YES",
+}
+_S3_NS = {"s3": "http://s3.amazonaws.com/doc/2006-03-01/"}
+
+LULC_BUCKET = "io-10m-annual-lulc"
+LULC_REGION = "us-west-2"
+LULC_PIXEL_M = 10.0
+LULC_NODATA = 0
+LULC_SOURCE = "Impact Observatory, Microsoft and Esri"
+LULC_PRODUCT = "10m Annual Land Use Land Cover (9-class)"
+LULC_CITATION = (
+    "Karra, Kontgis, et al. “Global land use/land cover with Sentinel-2 and deep learning.” "
+    "IGARSS 2021-2021 IEEE International Geoscience and Remote Sensing Symposium. IEEE, 2021."
+)
+#: The provider's class values and the feature slug each becomes. 0 (No Data) and 10 (Clouds) are
+#: never a class: they are in neither the numerator nor the denominator of a share.
+LULC_CLASSES = {
+    1: "water",
+    2: "trees",
+    4: "flooded_vegetation",
+    5: "crops",
+    7: "built_area",
+    8: "bare_ground",
+    9: "snow_ice",
+    11: "rangeland",
+}
+#: Latitude bands of the tile keys, 8 degrees each from 80 S; X runs to 84 N.
+_BANDS = "CDEFGHJKLMNPQRSTUVWX"
+
+NDVI_BUCKET = "esa-worldcover-s2"
+NDVI_REGION = "eu-central-1"
+#: The provider's grid index, in the sibling bucket `esa-worldcover`, read over HTTPS with a bbox filter.
+NDVI_INDEX_URL = "/vsicurl/https://esa-worldcover.s3.eu-central-1.amazonaws.com/esa_worldcover_grid_composites.fgb"
+NDVI_SOURCE = "ESA WorldCover project, VITO"
+NDVI_PRODUCT = "ESA WorldCover Sentinel-2 yearly NDVI percentiles composite"
+#: Feature suffix to band, as the tiles' `bands` tag states: "Band 1: NDVI-p90, Band2: NDVI-p50, Band 3: NDVI-p10".
+NDVI_BANDS = {"p10": 3, "p50": 2, "p90": 1}
+NDVI_SCALE = 0.008
+NDVI_OFFSET = -1.0
+NDVI_NODATA = 255
+NDVI_MIN_COVERAGE = 0.99
+NDVI_ATTRIBUTION = (
+    "© ESA WorldCover project {year} / Contains modified Copernicus Sentinel data ({year}) "
+    "processed by ESA WorldCover consortium"
+)
+NDVI_CITATIONS = {
+    2020: (
+        "VITO. (2026). ESA WorldCover Sentinel-2 yearly NDVI percentiles composite 2020, 10 meter COG "
+        "format. Flemish Institute for Technological Research. https://doi.org/10.71570/rnbr-y286"
+    )
+}
+
+
+def _zone(lon: float) -> int:
+    return min(math.floor((lon + 180.0) / 6.0) + 1, 60)
+
+
+def _band(lat: float) -> int:
+    return min(max(math.floor((lat + 80.0) / 8.0), 0), len(_BANDS) - 1)
+
+
+def _wgs84_area(boundary: gpd.GeoDataFrame) -> shapely.Geometry:
+    return shapely.union_all(boundary.to_crs("EPSG:4326").geometry.values)
+
+
+def lulc_footprint(key: str) -> tuple[float, float, float, float]:
+    """The nominal box of a land-cover tile key, ``(west, south, east, north)`` in degrees."""
+    zone, band = int(key[:2]), _BANDS.index(key[2])
+    west, south = -180.0 + 6.0 * (zone - 1), -80.0 + 8.0 * band
+    north = 84.0 if key[2] == "X" else south + 8.0
+    return west, south, west + 6.0, north
+
+
+def lulc_keys(boundary: gpd.GeoDataFrame, year: int) -> list[str]:
+    """The land-cover tiles - one per UTM zone and latitude band - whose nominal box meets the boundary."""
+    area = _wgs84_area(boundary)
+    west, south, east, north = area.bounds
+    candidates = itertools.product(range(_zone(west), _zone(east) + 1), range(_band(south), _band(north) + 1))
+    keys = [f"{zone:02d}{_BANDS[band]}_{year}.tif" for zone, band in candidates]
+    return sorted(key for key in keys if area.intersects(shapely.box(*lulc_footprint(key))))
+
+
+def ndvi_keys(
+    boundary: gpd.GeoDataFrame, year: int, read_index: Callable[[tuple[float, ...]], gpd.GeoDataFrame]
+) -> list[str]:
+    """The NDVI tiles of the provider's grid index that meet the boundary, as keys in the bucket."""
+    area = _wgs84_area(boundary)
+    index = read_index(tuple(float(v) for v in area.bounds)).to_crs("EPSG:4326")
+    column = f"s2_ndvi_{year}"
+    if column not in index.columns:
+        raise ValueError(f"the NDVI grid index has no column {column!r}: no composite for {year}")
+    hit = index[index.intersects(area)]
+    absent = hit.loc[hit[column].isna(), "tile"].tolist()
+    if absent:
+        raise MissingTilesError(f"the NDVI grid index has no {year} composite for tile(s) {', '.join(absent)}")
+    prefix = f"s3://{NDVI_BUCKET}/"
+    return sorted(str(key).removeprefix(prefix) for key in hit[column])
+
+
+def s3_listing(bucket: str, region: str, prefix: str, fetch: Callable[[str], bytes] = read_url) -> dict[str, dict]:
+    """Every object under ``prefix`` as ``{key: {"size", "etag"}}``, by anonymous ListObjectsV2 pages."""
+    found: dict[str, dict] = {}
+    token: str | None = None
+    while True:
+        query = {"list-type": "2", "prefix": prefix} | ({"continuation-token": token} if token else {})
+        url = f"https://{bucket}.s3.{region}.amazonaws.com/?{urllib.parse.urlencode(query)}"
+        try:
+            root = ET.fromstring(fetch(url))
+        except ET.ParseError as exc:
+            raise RuntimeError(f"could not read the listing of s3://{bucket}/{prefix}: {exc}") from exc
+        for item in root.iterfind("s3:Contents", _S3_NS):
+            etag = (item.findtext("s3:ETag", "", _S3_NS) or "").strip('"')
+            found[item.findtext("s3:Key", "", _S3_NS)] = {
+                "size": int(item.findtext("s3:Size", "0", _S3_NS)),
+                "etag": etag,
+            }
+        token = root.findtext("s3:NextContinuationToken", None, _S3_NS)
+        if root.findtext("s3:IsTruncated", "false", _S3_NS) != "true" or not token:
+            return found
+
+
+def confirm_keys(keys: Sequence[str], listing: Callable[[str], dict[str, dict]]) -> dict[str, dict]:
+    """Size and ETag of every key, each listed under its own name; a key absent from the bucket is refused by name.
+
+    One small listing per key rather than one per row of tiles: a listing of a whole row runs to
+    hundreds of kilobytes, and a response cut short in transit fails the run before it starts.
+    """
+    found: dict[str, dict] = {}
+    for key in keys:
+        found |= listing(key)
+    missing = [key for key in keys if key not in found]
+    if missing:
+        raise MissingTilesError(
+            f"{len(missing)} tile(s) the boundary needs are not in the bucket: {', '.join(missing)}"
+        )
+    return {key: found[key] for key in keys}
+
+
+def lulc_listing(prefix: str) -> dict[str, dict]:
+    return s3_listing(LULC_BUCKET, LULC_REGION, prefix)
+
+
+def ndvi_listing(prefix: str) -> dict[str, dict]:
+    return s3_listing(NDVI_BUCKET, NDVI_REGION, prefix)
+
+
+def open_lulc_tile(key: str) -> rasterio.io.DatasetReader:
+    return rasterio.open(f"/vsis3/{LULC_BUCKET}/{key}")
+
+
+def open_ndvi_tile(key: str) -> rasterio.io.DatasetReader:
+    return rasterio.open(f"/vsis3/{NDVI_BUCKET}/{key}")
+
+
+def read_ndvi_index(bbox: tuple[float, ...]) -> gpd.GeoDataFrame:
+    return gpd.read_file(NDVI_INDEX_URL, bbox=bbox)
+
+
+def _check_lulc_tile(key: str, src: rasterio.io.DatasetReader) -> None:
+    """A land-cover tile is one uint8 band, nodata 0, in the UTM zone its key names."""
+    zone, north = int(key[:2]), key[2] >= "N"
+    epsg = (32600 if north else 32700) + zone
+    if src.count != 1 or src.dtypes[0] != "uint8" or src.nodata != LULC_NODATA or src.crs.to_epsg() != epsg:
+        raise TileIntegrityError(
+            f"{key}: expected 1 uint8 band, nodata {LULC_NODATA}, EPSG:{epsg}; found {src.count} "
+            f"{src.dtypes[0]} band(s), nodata {src.nodata}, {src.crs}"
+        )
+
+
+def _check_ndvi_tile(key: str, src: rasterio.io.DatasetReader) -> None:
+    """An NDVI tile is three uint8 bands, nodata 255, scaled 0.008 and offset -1 - as the tags were read."""
+    scaled = np.allclose(src.scales, NDVI_SCALE) and np.allclose(src.offsets, NDVI_OFFSET)
+    if src.count != 3 or set(src.dtypes) != {"uint8"} or set(src.nodatavals) != {NDVI_NODATA} or not scaled:
+        raise TileIntegrityError(
+            f"{key}: expected 3 uint8 bands, nodata {NDVI_NODATA}, scale {NDVI_SCALE}, offset {NDVI_OFFSET}; "
+            f"found {src.count} {src.dtypes} band(s), nodata {src.nodatavals}, scale {src.scales}, offset {src.offsets}"
+        )
+
+
+def _inside_mask(lattice: Lattice, boundary: gpd.GeoDataFrame) -> np.ndarray:
+    """Lattice cells whose centre lies inside the (buffered) boundary."""
+    shape = (len(lattice.ys), len(lattice.xs))
+    geometry = boundary.to_crs(lattice.crs).geometry
+    return rasterio.features.geometry_mask(geometry, shape, lattice.transform, invert=True)
+
+
+def _cells(block: grid_aggregate.Block) -> tuple[slice, slice]:
+    return slice(block.row_off, block.row_off + block.height), slice(block.col_off, block.col_off + block.width)
+
+
+def _live_blocks(lattice: Lattice, inside: np.ndarray, label: str) -> Iterator[grid_aggregate.Block]:
+    """Blocks holding at least one cell inside the boundary, logged every tenth; cells of the others stay nodata."""
+    live = [block for block in grid_aggregate.blocks(lattice, RS_BLOCK_CELLS) if inside[_cells(block)].any()]
+    tenth = max(len(live) // 10, 1)
+    for i, block in enumerate(live, start=1):
+        yield block
+        if i % tenth == 0 or i == len(live):
+            log.info("%s: %d of %d blocks", label, i, len(live))
+
+
+def _aggregate_lulc(
+    tiles: Sequence[rasterio.io.DatasetReader],
+    footprints: Sequence[tuple[float, ...]],
+    lattice: Lattice,
+    inside: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """``(shares, observed fraction)`` on the lattice; NaN outside the blocks that were computed."""
+    classes = list(LULC_CLASSES)
+    capacity = (lattice.step / LULC_PIXEL_M) ** 2
+    shares = np.full((len(classes), len(lattice.ys), len(lattice.xs)), np.nan, dtype="float32")
+    observed = np.full(shares.shape[1:], np.nan, dtype="float32")
+    for block in _live_blocks(lattice, inside, "land cover"):
+        counts = grid_aggregate.block_class_counts(tiles, classes, block, footprints=footprints)
+        share, seen = grid_aggregate.shares(counts)
+        try:
+            grid_aggregate.check_single_cover(seen, capacity)
+        except grid_aggregate.SingleCoverError as exc:
+            raise grid_aggregate.SingleCoverError(
+                f"{exc} (block at lattice row {block.row_off}, column {block.col_off})"
+            ) from exc
+        rows, cols = _cells(block)
+        shares[:, rows, cols] = share
+        observed[rows, cols] = seen / capacity
+    return shares, observed
+
+
+def _aggregate_ndvi(
+    tiles: Sequence[rasterio.io.DatasetReader], lattice: Lattice, inside: np.ndarray
+) -> tuple[np.ndarray, dict[str, object]]:
+    """The three percentiles on the lattice, and the full-resolution valid share of the boundary's cells."""
+    means = np.full((len(NDVI_BANDS), len(lattice.ys), len(lattice.xs)), np.nan, dtype="float32")
+    valid = capacity = 0.0
+    res = tiles[0].res
+    for block in _live_blocks(lattice, inside, "NDVI"):
+        result = grid_aggregate.block_area_means(tiles, list(NDVI_BANDS.values()), block, NDVI_SCALE, NDVI_OFFSET)
+        rows, cols = _cells(block)
+        here = inside[rows, cols]
+        valid += float(result.valid_all[here].sum())
+        capacity += float(grid_aggregate.block_capacity(tiles[0].crs, res, block)[here].sum())
+        means[:, rows, cols] = result.mean
+    coverage = {
+        "valid_share": valid / capacity if capacity else 0.0,
+        "threshold": NDVI_MIN_COVERAGE,
+        "measured": (
+            "full resolution; source pixels valid in all three bands, over lattice cells inside the buffered boundary"
+        ),
+    }
+    return means, coverage
+
+
+def _write_on_lattice(path: Path, array: np.ndarray, lattice: Lattice, tags: dict[str, str]) -> Path:
+    data = np.where(np.isnan(array), RS_NODATA, array)
+    write_geotiff(path, Reprojected(array=data, transform=lattice.transform, crs=lattice.crs), RS_NODATA)
+    with rasterio.open(path, "r+") as dst:
+        dst.update_tags(**tags)
+    return path
+
+
+def _open_all(stack: contextlib.ExitStack, keys: Sequence[str], open_tile: Callable, check: Callable) -> list:
+    tiles = [stack.enter_context(open_tile(key)) for key in keys]
+    for key, tile in zip(keys, tiles, strict=True):
+        check(key, tile)
+    return tiles
+
+
+def build_lulc(
+    extent: Extent,
+    lattice: Lattice,
+    year: int,
+    out_dir: Path,
+    listing: Callable[[str], dict[str, dict]] | None = None,
+    open_tile: Callable[[str], rasterio.io.DatasetReader] | None = None,
+) -> tuple[list[Path], dict[str, object]]:
+    """Class shares of the land cover on the lattice: one raster per class, and the observed fraction."""
+    keys = lulc_keys(extent.boundary, year)
+    found = confirm_keys(keys, listing or lulc_listing)
+    inside = _inside_mask(lattice, extent.boundary)
+    with rasterio.Env(**_S3_ENV, AWS_REGION=LULC_REGION), contextlib.ExitStack() as stack:
+        tiles = _open_all(stack, keys, open_tile or open_lulc_tile, _check_lulc_tile)
+        shares, observed = _aggregate_lulc(tiles, [lulc_footprint(key) for key in keys], lattice, inside)
+    tags = {"source": LULC_SOURCE, "product": LULC_PRODUCT, "source_year": str(year), "licence": RS_LICENCE}
+    written = [
+        _write_on_lattice(out_dir / f"lulc{year}_{slug}.tif", shares[i], lattice, tags | {"class_value": str(value)})
+        for i, (value, slug) in enumerate(LULC_CLASSES.items())
+    ]
+    written.append(_write_on_lattice(out_dir / f"lulc{year}_observed.tif", observed, lattice, tags))
+    seen = float(np.mean(np.nan_to_num(observed[inside]) > 0)) if inside.any() else 0.0
+    return written, _lulc_entry(year, found, written, seen)
+
+
+def _lulc_entry(year: int, found: dict[str, dict], written: list[Path], seen: float) -> dict[str, object]:
+    return {
+        "source": LULC_SOURCE,
+        "product": LULC_PRODUCT,
+        "year": year,
+        "licence": RS_LICENCE,
+        "citation": LULC_CITATION,
+        "unit": "share of the observed area of the cell",
+        "nodata": RS_NODATA,
+        "classes": {slug: value for value, slug in LULC_CLASSES.items()},
+        "keys": found,
+        "files": [_written_fields(path) for path in written],
+        "boundary_cells_observed_share": seen,
+        "downloaded_utc": _utc_now(),
+        "notes": [
+            (
+                "Cloud (10) and nodata (0) pixels are in neither numerator nor denominator; a cell with nothing "
+                "observed is nodata. Each tile counts only the pixels whose centre lies in its own UTM zone and "
+                "latitude band: the tiles overlap past those edges."
+            )
+        ],
+    }
+
+
+def build_ndvi(
+    extent: Extent,
+    lattice: Lattice,
+    year: int,
+    out_dir: Path,
+    listing: Callable[[str], dict[str, dict]] | None = None,
+    read_index: Callable[[tuple[float, ...]], gpd.GeoDataFrame] | None = None,
+    open_tile: Callable[[str], rasterio.io.DatasetReader] | None = None,
+) -> tuple[list[Path], dict[str, object]]:
+    """The NDVI percentiles on the lattice by area-weighted mean; stops below the coverage threshold."""
+    keys = ndvi_keys(extent.boundary, year, read_index or read_ndvi_index)
+    found = confirm_keys(keys, listing or ndvi_listing)
+    inside = _inside_mask(lattice, extent.boundary)
+    with rasterio.Env(**_S3_ENV, AWS_REGION=NDVI_REGION), contextlib.ExitStack() as stack:
+        tiles = _open_all(stack, keys, open_tile or open_ndvi_tile, _check_ndvi_tile)
+        means, coverage = _aggregate_ndvi(tiles, lattice, inside)
+    share = float(coverage["valid_share"])
+    if share < NDVI_MIN_COVERAGE:
+        raise CoverageError(
+            f"NDVI {year} is valid on {share:.4f} of the boundary at full resolution, below the threshold "
+            f"{NDVI_MIN_COVERAGE}; no NDVI raster was written",
+            coverage,
+        )
+    tags = {"source": NDVI_SOURCE, "product": NDVI_PRODUCT, "source_year": str(year), "licence": RS_LICENCE}
+    written = [
+        _write_on_lattice(out_dir / f"ndvi{year}_{name}.tif", means[i], lattice, tags | {"percentile": name})
+        for i, name in enumerate(NDVI_BANDS)
+    ]
+    entry = _ndvi_entry(year, found, written, coverage)
+    return written, entry
+
+
+def _ndvi_entry(year: int, found: dict[str, dict], written: list[Path], coverage: dict) -> dict[str, object]:
+    return {
+        "source": NDVI_SOURCE,
+        "product": NDVI_PRODUCT,
+        "year": year,
+        "licence": RS_LICENCE,
+        "attribution": NDVI_ATTRIBUTION.format(year=year),
+        "citation": NDVI_CITATIONS.get(year),
+        "unit": "NDVI",
+        "nodata": RS_NODATA,
+        "bands": NDVI_BANDS,
+        "scale": NDVI_SCALE,
+        "offset": NDVI_OFFSET,
+        "keys": found,
+        "files": [_written_fields(path) for path in written],
+        "coverage": coverage,
+        "downloaded_utc": _utc_now(),
+        "notes": [
+            (
+                "Each value is the area-weighted mean, over the cell's source pixels, of each pixel's own yearly "
+                "percentile; nodata (255) is excluded per band."
+            )
+        ],
+    }
+
+
+def _key_lines(label: str, found: dict[str, dict], bucket: str) -> list[str]:
+    total = sum(item["size"] for item in found.values())
+    lines = [f"{label:<14} {len(found)} tile(s), {total / 1e9:.2f} GB as whole files; only windows are read"]
+    return lines + [f"    s3://{bucket}/{key}  {item['size']:,} B" for key, item in found.items()]
+
+
+def rs_dry_run(extent: Extent, args: argparse.Namespace) -> list[str]:
+    """The tiles a remote-sensing run would read, confirmed by listing, without opening one."""
+    lines = [f"target CRS     {extent.crs_metric}", f"margin         {extent.margin_m:.0f} m"]
+    if "lulc" in args.rasters:
+        keys = lulc_keys(extent.boundary, args.lulc_year)
+        lines += _key_lines(f"land cover {args.lulc_year}", confirm_keys(keys, lulc_listing), LULC_BUCKET)
+    if "ndvi" in args.rasters:
+        keys = ndvi_keys(extent.boundary, args.ndvi_year, read_ndvi_index)
+        lines += _key_lines(f"NDVI {args.ndvi_year}", confirm_keys(keys, ndvi_listing), NDVI_BUCKET)
+    return lines + ["", "Nothing was read. Drop --dry-run to fetch."]
+
+
+def _lattice_record(lattice: Lattice) -> dict[str, object]:
+    return {
+        "crs": lattice.crs,
+        "step_m": lattice.step,
+        "shape": [len(lattice.ys), len(lattice.xs)],
+        "transform": list(lattice.transform)[:6],
+    }
+
+
+def _run_rs(args: argparse.Namespace, extent: Extent, lattice: Lattice, out_dir: Path, document: dict) -> None:
+    """Build the selected rasters, adding each entry to ``document`` as it is written."""
+    if "lulc" in args.rasters:
+        _, document["rasters"][f"lulc{args.lulc_year}"] = build_lulc(extent, lattice, args.lulc_year, out_dir)
+    if "ndvi" in args.rasters:
+        name = f"ndvi{args.ndvi_year}"
+        try:
+            _, entry = build_ndvi(extent, lattice, args.ndvi_year, out_dir)
+        except CoverageError as exc:
+            document["coverage"][name] = exc.coverage
+            raise
+        document["rasters"][name] = entry
+        document["coverage"][name] = entry["coverage"]
+
+
+def main_rs(args: argparse.Namespace, cfg: Config, extent: Extent) -> int:
+    """Land cover and NDVI: their own sidecar, `rs.provenance.json`, beside the rasters."""
+    if args.dry_run:
+        try:
+            lines = rs_dry_run(extent, args)
+        except (RuntimeError, ValueError, OSError) as exc:
+            log.error("%s", exc)
+            return 1
+        for line in lines:
+            print(line)
+        return 0
+
+    from landrelease.pipeline import Pipeline  # deferred, as in `target_crs`
+
+    lattice = Pipeline(cfg).prediction_lattice()
+    out_dir = output_path(cfg, "elevation").parent / RS_DIR_NAME
+    sidecar_path = (args.out_dir or out_dir) / RS_SIDECAR_NAME
+    document = _envelope(extent, args.boundary or cfg.path("boundary")) | {"lattice": _lattice_record(lattice)}
+    try:
+        _run_rs(args, extent, lattice, out_dir, document)
+    except (RuntimeError, ValueError, OSError) as exc:
+        return _record_failure(document, sidecar_path, exc)
+    write_sidecar(sidecar_path, document)
+    return 0
+
+
 # --------------------------------------------------------------------------- command line
 
 
@@ -1185,19 +1653,17 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         description=__doc__.strip().splitlines()[0],
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
-            "--variant and --year are required and have no default. Which variant to use is a "
-            "domain decision, not an acquisition one, and the release publishes projections "
-            "beside observations. See docs/rasters-provenance.md."
+            "--country, --variant and --year are required to fetch population and have no default. "
+            "Which variant to use is a domain decision, not an acquisition one, and the release "
+            "publishes projections beside observations. See docs/rasters-provenance.md."
         ),
     )
     parser.add_argument(
         "--config", type=Path, required=True, help="workspace config (supplies boundary and crs_metric)"
     )
-    parser.add_argument("--country", required=True, help="ISO 3166-1 alpha-3 code, e.g. PLACE")
-    parser.add_argument("--variant", required=True, choices=sorted(WORLDPOP_VARIANTS), help="WorldPop 100 m variant")
-    parser.add_argument(
-        "--year", type=int, required=True, help=f"WorldPop year, {WORLDPOP_YEARS.start}-{WORLDPOP_YEARS.stop - 1}"
-    )
+    parser.add_argument("--country", help="ISO 3166-1 alpha-3 code, e.g. PLACE")
+    parser.add_argument("--variant", choices=sorted(WORLDPOP_VARIANTS), help="WorldPop 100 m variant")
+    parser.add_argument("--year", type=int, help=f"WorldPop year, {WORLDPOP_YEARS.start}-{WORLDPOP_YEARS.stop - 1}")
     parser.add_argument("--release", default=WORLDPOP_RELEASE, help=f"WorldPop release (default: {WORLDPOP_RELEASE})")
     parser.add_argument(
         "--boundary",
@@ -1211,7 +1677,44 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     )
     parser.add_argument("--dry-run", action="store_true", help="enumerate and validate, download nothing")
     parser.add_argument("--verbose", action="store_true")
-    return parser.parse_args(argv)
+    _add_rs_arguments(parser)
+    args = parser.parse_args(argv)
+    _check_selection(parser, args)
+    return args
+
+
+def _selection(text: str) -> tuple[str, ...]:
+    names = tuple(name.strip() for name in text.split(",") if name.strip())
+    unknown = sorted(set(names) - set(CLASSIC_RASTERS) - set(RS_RASTERS))
+    if unknown or not names:
+        raise argparse.ArgumentTypeError(f"unknown raster(s) {unknown}; choose from {CLASSIC_RASTERS + RS_RASTERS}")
+    return names
+
+
+def _add_rs_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--rasters",
+        type=_selection,
+        default=",".join(CLASSIC_RASTERS),
+        help="elevation,population (the default, fetched together) or any of lulc,ndvi",
+    )
+    parser.add_argument("--lulc-year", type=int, default=None, help="land-cover year, required with lulc")
+    parser.add_argument(
+        "--ndvi-year", type=int, choices=sorted(NDVI_CITATIONS), default=None, help="NDVI year, required with ndvi"
+    )
+
+
+def _check_selection(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """Exits with a usage error for a selection that cannot run; returns quietly otherwise."""
+    classic = set(args.rasters) & set(CLASSIC_RASTERS)
+    if classic and set(args.rasters) != set(CLASSIC_RASTERS):
+        parser.error("elevation and population are fetched together, and not in one run with lulc or ndvi")
+    if classic and None in (args.country, args.variant, args.year):
+        parser.error("--country, --variant and --year are required to fetch population")
+    if "lulc" in args.rasters and args.lulc_year is None:
+        parser.error("--lulc-year is required with lulc")
+    if "ndvi" in args.rasters and args.ndvi_year is None:
+        parser.error("--ndvi-year is required with ndvi")
 
 
 def _record_failure(document: dict[str, object], sidecar_path: Path, exc: Exception) -> int:
@@ -1233,6 +1736,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     cfg = load_config(args.config)
     extent = buffered_extent(cfg, margin_m=args.margin_m, boundary_path=args.boundary)
+    if set(args.rasters) <= set(RS_RASTERS):
+        return main_rs(args, cfg, extent)
 
     try:
         validate_release(args.release)

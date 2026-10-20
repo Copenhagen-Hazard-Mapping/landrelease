@@ -252,6 +252,31 @@ When the check fails, the message names three causes **in the order they are wor
    percent.
 3. The resampling method is not the area-weighted sum.
 
+## Land cover and NDVI — `rs.provenance.json`
+
+`fetch_rasters.py --rasters lulc,ndvi` writes the remote-sensing rasters into `rs/` beside the
+elevation raster, and describes them in a **second sidecar**, `rs/rs.provenance.json`, with the same
+envelope, `schema` and `boundary` as above. It is a separate file so that fetching land cover never
+rewrites the evidence of the elevation and population run. It adds `lattice` (CRS, cell size, shape,
+transform): every raster is written **on the prediction grid itself**, one pixel per grid cell.
+
+- **`rasters.lulc<year>`** — 10m Annual Land Use Land Cover (9-class), Impact Observatory, Microsoft
+  and Esri, CC BY 4.0. One float32 raster per class, `lulc<year>_<class>.tif`: the share of the
+  cell's *observed* area in that class. Cloud and nodata pixels are in neither numerator nor
+  denominator; a cell with nothing observed is nodata (`-9999`). `lulc<year>_observed.tif` is the
+  observed fraction of the cell, for the record, not a feature. `keys` lists each tile with the
+  size and ETag the bucket listing gave (an ETag of a multipart upload is not a content hash);
+  `files` the sha256 of every raster written. The tiles overlap past their UTM zone and latitude
+  band edges, so each counts only the pixels whose centre lies in its own zone and band.
+- **`rasters.ndvi<year>`** — ESA WorldCover Sentinel-2 yearly NDVI percentiles, CC BY 4.0, with the
+  provider's `attribution` and `citation`. Three float32 rasters, `ndvi<year>_p10`, `_p50`, `_p90`
+  (bands 3, 2, 1 of the source, as its tags state): the area-weighted mean over the cell of each
+  pixel's own percentile, after the source's scale and offset (`0.008 · DN − 1`), nodata (255)
+  excluded per band.
+- **`coverage.ndvi<year>`** — `valid_share`: the share of the boundary's source pixels valid in all
+  three bands, measured at full resolution. Below `threshold` (0.99) the run stops, writes no NDVI
+  raster, and records the figure here with `status: "failed"`.
+
 ## What this file does not claim
 
 - **Not that the rasters are suitable for a given area of interest.** It records that they were

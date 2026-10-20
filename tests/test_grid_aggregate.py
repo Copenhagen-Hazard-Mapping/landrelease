@@ -137,8 +137,10 @@ def test_shares_sum_to_one_wherever_anything_was_observed(tmp_path):
 # --------------------------------------------------------------------------- 5: another UTM zone
 
 
-def _zone_tile(path: Path, crs: str, bounds38: tuple[float, float, float, float], east: bool) -> Path:
-    """Class 5 on its own side of the 42 degree meridian, nodata on the other: one tile per zone."""
+def _zone_tile(
+    path: Path, crs: str, bounds38: tuple[float, float, float, float], east: bool, overlap_deg: float = 0.0
+) -> Path:
+    """Class 5 on its own side of the 42 degree meridian - and ``overlap_deg`` past it - nodata beyond."""
     minx, miny, maxx, maxy = bounds38
     xs, ys = warp_xy(UTM38, crs, [minx, maxx, minx, maxx], [miny, miny, maxy, maxy])
     left, top = np.floor(min(xs) / PX) * PX - 500.0, np.ceil(max(ys) / PX) * PX + 500.0
@@ -147,7 +149,7 @@ def _zone_tile(path: Path, crs: str, bounds38: tuple[float, float, float, float]
     cols, rows = np.meshgrid(np.arange(width) + 0.5, np.arange(height) + 0.5)
     cx, cy = transform * (cols.ravel(), rows.ravel())
     lon, _ = warp_xy(crs, "EPSG:4326", cx, cy)
-    mine = (np.asarray(lon) >= 42.0) if east else (np.asarray(lon) < 42.0)
+    mine = (np.asarray(lon) >= 42.0 - overlap_deg) if east else (np.asarray(lon) < 42.0 + overlap_deg)
     return _write(path, np.where(mine, 5, 0).astype("uint8").reshape(height, width), transform, crs, 0)
 
 
@@ -177,6 +179,64 @@ def test_tiles_in_two_utm_zones_are_counted_once(tmp_path):
     G.check_single_cover(observed, 625.0)
     with pytest.raises(G.SingleCoverError):
         G.check_single_cover(twice, 625.0)
+
+
+def test_tiles_overlapping_at_a_zone_edge_are_counted_once_within_their_nominal_boxes(tmp_path):
+    """The real tiles carry data some 20 m past their zone edge; each counts only its own box."""
+    (x,), (y,) = warp_xy("EPSG:4326", UTM38, [42.0], [33.0])
+    lattice = _lattice(np.floor(x / 1000) * 1000 - 1000 + 3.0, np.floor(y / 1000) * 1000 - 1000 + 7.0, 8, 8)
+    bounds = (lattice.transform.c, lattice.transform.f - 8 * STEP, lattice.transform.c + 8 * STEP, lattice.transform.f)
+    west = _zone_tile(tmp_path / "west37.tif", UTM37, bounds, east=False, overlap_deg=0.0003)
+    east = _zone_tile(tmp_path / "east38.tif", UTM38, bounds, east=True, overlap_deg=0.0003)
+    boxes = [(36.0, 32.0, 42.0, 40.0), (42.0, 32.0, 48.0, 40.0)]
+    block = _only_block(lattice)
+    with rasterio.open(west) as w, rasterio.open(east) as e:
+        doubled = G.block_class_counts([w, e], [5], block)[0]
+        once = G.block_class_counts([w, e], [5], block, footprints=boxes)[0]
+
+    crossed = _crossed_by_the_meridian(lattice)
+    with pytest.raises(G.SingleCoverError):
+        G.check_single_cover(doubled, 625.0)
+    np.testing.assert_allclose(once[~crossed], 625.0, rtol=2e-3)
+    assert (np.abs(once[crossed] / 625.0 - 1.0) <= G.COVER_TOLERANCE).all()
+    G.check_single_cover(once, 625.0)
+
+
+def test_capacity_is_the_cells_area_in_source_pixels():
+    from pyproj import Geod
+
+    utm = _lattice(MINX + 3.0, MINY + 7.0, 3, 2)
+    np.testing.assert_allclose(G.block_capacity(UTM38, (PX, PX), _only_block(utm)), 625.0, rtol=1e-9)
+
+    (x,), (y,) = warp_xy("EPSG:4326", UTM38, [44.5], [33.5])
+    geo = _lattice(np.floor(x), np.floor(y), 3, 2)
+    res = 1 / 12000
+    capacity = G.block_capacity("EPSG:4326", (res, res), _only_block(geo))
+    (lon,), (lat,) = warp_xy(UTM38, "EPSG:4326", [x], [y])
+    lons, lats = [lon, lon + res, lon + res, lon], [lat, lat, lat + res, lat + res]
+    pixel_m2 = abs(Geod(ellps="WGS84").polygon_area_perimeter(lons, lats)[0])
+    # the lattice's own square is 62,500 m2 in the projection; UTM's scale near 44.5 E is within 0.1 % of 1
+    np.testing.assert_allclose(capacity, 62_500.0 / pixel_m2, rtol=2e-3)
+
+
+def test_valid_area_counts_pixels_valid_in_every_band(tmp_path):
+    lattice = _lattice(MINX + 3.0, MINY + 7.0, 4, 3)
+    rng = np.random.default_rng(5)
+    dn = rng.integers(0, 251, size=(3, 120, 140)).astype("uint8")
+    for band in range(3):
+        dn[band][rng.random((120, 140)) < 0.15] = 255
+    transform = from_origin(MINX - 200.0, lattice.transform.f + 200.0, PX, PX)
+    path = _write(tmp_path / "three.tif", dn, transform, UTM38, 255)
+    with rasterio.open(path) as src:
+        result = G.block_area_means([src], [3, 2, 1], _only_block(lattice), scale=0.008, offset=-1.0)
+        mean, weight = G.block_area_mean([src], [3, 2, 1], _only_block(lattice), scale=0.008, offset=-1.0)
+
+    wy, wx = _weights(lattice, transform, dn.shape[1:])
+    joint = (dn != 255).all(axis=0).astype("float64")
+    np.testing.assert_allclose(result.valid_all, wy @ joint @ wx.T, rtol=1e-6, atol=1e-9)
+    np.testing.assert_array_equal(result.mean, mean)
+    np.testing.assert_array_equal(result.weight, weight)
+    assert (result.valid_all <= result.weight.min(axis=0) + 1e-9).all()
 
 
 # --------------------------------------------------------------------------- 6: area-weighted mean
