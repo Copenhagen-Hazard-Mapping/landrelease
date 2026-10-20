@@ -19,6 +19,7 @@ import numpy as np
 import rasterio
 import shapely
 from rasterio.transform import Affine
+from rasterio.windows import Window
 
 log = logging.getLogger(__name__)
 
@@ -203,6 +204,21 @@ def read_raster(path: str | Path) -> tuple[np.ndarray, Affine, str | None]:
             array = np.where(array == src.nodata, np.nan, array)
         crs = str(src.crs) if src.crs is not None else None
         return array, src.transform, crs
+
+
+def raster_grid(path: str | Path) -> tuple[int, int, Affine]:
+    """``(height, width, transform)`` of a raster, without reading its pixels."""
+    with rasterio.open(Path(path)) as src:
+        return src.height, src.width, src.transform
+
+
+def read_band_rows(path: str | Path, start: int, stop: int) -> np.ndarray:
+    """Rows ``[start, stop)`` of band 1 as float64 with nodata as NaN: :func:`read_raster`'s rule on a window."""
+    with rasterio.open(Path(path)) as src:
+        array = src.read(1, window=Window(0, start, src.width, stop - start)).astype("float64")
+        if src.nodata is not None:
+            array = np.where(array == src.nodata, np.nan, array)
+        return array
 
 
 def transform_from_bounds(bounds: Iterable[float], width: int, height: int) -> Affine:

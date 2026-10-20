@@ -29,7 +29,9 @@ Distances rely on the geometry already being in a metric CRS - see :mod:`landrel
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import geopandas as gpd
 import numpy as np
@@ -233,6 +235,78 @@ def sample_grid(array: np.ndarray, transform: rasterio.Affine, xs: np.ndarray, y
     return out
 
 
+#: Rows of the elevation raster per slope strip: four 256-row tiles. The slope step's memory is
+#: bounded by one strip and its two halo rows, not by the raster. A constant, not a config key: a
+#: key would change every run's settings fingerprint without changing a single value.
+SLOPE_STRIP_ROWS = 1024
+
+
+class SlopeStrips:
+    """Slope of an elevation raster, computed one row strip at a time.
+
+    Each strip is read with one halo row above and below and handed to
+    :func:`slope_from_elevation` unchanged. ``np.gradient`` takes central differences inside and
+    one-sided ones at the two ends of each axis, so a row's slope depends on its two neighbours
+    only: with the halo present every row equals the full-raster slope bit for bit, and the
+    raster's first and last rows stay the ends of their strips. The halo rows' own slope is
+    discarded. The last strip computed is kept, so point batches on the same rows - ``predict``'s
+    chunks walk the grid row by row - reuse it; nothing larger is held.
+    """
+
+    def __init__(self, path: str | Path, units: str = "percent", strip_rows: int = SLOPE_STRIP_ROWS):
+        if strip_rows < 1:
+            raise ValueError(f"strip_rows must be at least 1, got {strip_rows}")
+        self.path = Path(path)
+        self.units = units
+        self.strip_rows = strip_rows
+        self.height, self.width, self.transform = io.raster_grid(self.path)
+        self._last: tuple[int, np.ndarray] | None = None
+
+    def strip(self, first_row: int) -> np.ndarray:
+        """Slope of rows ``[first_row, first_row + strip_rows)``, clipped at the raster's last row."""
+        if self._last is not None and self._last[0] == first_row:
+            return self._last[1]
+        start = max(first_row - 1, 0)
+        stop = min(first_row + self.strip_rows + 1, self.height)
+        slope = slope_from_elevation(io.read_band_rows(self.path, start, stop), self.transform, self.units)
+        block = slope[first_row - start : first_row - start + self.strip_rows]
+        self._last = (first_row, block)
+        return block
+
+    def __iter__(self) -> Iterator[tuple[int, np.ndarray]]:
+        for first_row in range(0, self.height, self.strip_rows):
+            yield first_row, self.strip(first_row)
+
+    def sample(self, xs: np.ndarray, ys: np.ndarray) -> np.ndarray:
+        """Nearest-cell slope at world coordinates by :func:`sample_grid`'s rule; NaN outside the raster."""
+        out = np.full(len(xs), np.nan, dtype="float64")
+        if len(xs) == 0:
+            return out
+        rows, cols = (np.asarray(a) for a in rasterio.transform.rowcol(self.transform, xs, ys))
+        valid = (rows >= 0) & (rows < self.height) & (cols >= 0) & (cols < self.width)
+        strip_of = rows // self.strip_rows
+        # Ascending, so the strip kept from the previous batch, if it is needed, comes first.
+        for index in np.unique(strip_of[valid]):
+            first_row = int(index) * self.strip_rows
+            hit = valid & (strip_of == index)
+            out[hit] = self.strip(first_row)[rows[hit] - first_row, cols[hit]]
+        return out
+
+
+def slope_strips(
+    path: str | Path, units: str = "percent", strip_rows: int = SLOPE_STRIP_ROWS
+) -> Iterator[tuple[int, np.ndarray]]:
+    """``(first_row, slope)`` for each row strip of the elevation raster at ``path``, top to bottom."""
+    return iter(SlopeStrips(path, units, strip_rows))
+
+
+def sample_slope(
+    path: str | Path, xs: np.ndarray, ys: np.ndarray, units: str = "percent", strip_rows: int = SLOPE_STRIP_ROWS
+) -> np.ndarray:
+    """Slope at world coordinates, computing only the strips that hold a point."""
+    return SlopeStrips(path, units, strip_rows).sample(xs, ys)
+
+
 # --------------------------------------------------------------------------- builder
 
 
@@ -247,7 +321,7 @@ class FeatureBuilder:
         self.cfg = cfg
         self.crs = crs or self._resolve_crs()
         self._vectors: dict[str, gpd.GeoDataFrame | None] = {}
-        self._slope: tuple[np.ndarray, rasterio.Affine] | None = None
+        self._slope: SlopeStrips | None = None
 
     def _resolve_crs(self) -> str:
         reference = io.read_vec(self.cfg.path("hazards"))
@@ -272,10 +346,9 @@ class FeatureBuilder:
         self._vectors[layer.name] = gdf
         return gdf
 
-    def _slope_grid(self) -> tuple[np.ndarray, rasterio.Affine]:
+    def _slope_strips(self) -> SlopeStrips:
         if self._slope is None:
-            elevation, transform, _ = io.read_raster(self.cfg.path("elevation"))
-            self._slope = (slope_from_elevation(elevation, transform, self.cfg.features.slope_units), transform)
+            self._slope = SlopeStrips(self.cfg.path("elevation"), self.cfg.features.slope_units, SLOPE_STRIP_ROWS)
         return self._slope
 
     # -------------------------------------------------------------- computation
@@ -323,8 +396,7 @@ class FeatureBuilder:
             feats[raster.name] = io.sample_raster(path, coords)
 
         if self.cfg.features.compute_slope:
-            grid, transform = self._slope_grid()
-            feats["slope"] = sample_grid(grid, transform, xs, ys)
+            feats["slope"] = self._slope_strips().sample(xs, ys)
 
         return feats[self.columns]
 
