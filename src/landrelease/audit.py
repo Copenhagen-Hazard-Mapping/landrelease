@@ -5,13 +5,21 @@
 
 **An independent implementation.** It imports none of the code that wrote the numbers - not
 :mod:`landrelease.areal`, :mod:`~landrelease.evaluation`, :mod:`~landrelease.oof`,
-:mod:`~landrelease.oof_metrics`, :mod:`~landrelease.oof_io`, :mod:`~landrelease.pipeline` or
-:mod:`~landrelease.models` - and no statistics library: numpy, pandas and pyogrio only, and the
-config for where the files are. So it catches a wrong formula, not only a nondeterministic one.
+:mod:`~landrelease.oof_metrics`, :mod:`~landrelease.oof_io`, :mod:`~landrelease.pipeline`,
+:mod:`~landrelease.models` or :mod:`~landrelease.heatmap` - and no statistics library: numpy,
+pandas, pyogrio and rasterio only, and the config for where the files are. So it catches a wrong
+formula, not only a nondeterministic one.
 
 It reads ``oof_metrics.json``, ``oof_predictions.parquet``, ``oof_surface.parquet``,
-``hazard_cells.parquet`` and the cell points of ``predictions.gpkg`` (where each cell lies, to place
-each sample in its cell). It opens no model and no input layer, and refits nothing.
+``hazard_cells.parquet``, ``final_surface.parquet``, the cell points of ``predictions.gpkg`` (where
+each cell lies, to place each sample in its cell) and every heat-map raster. It opens no model and
+no input layer, and refits nothing.
+
+**One run, or no audit.** The files' names carry no run id, so a stale file from an earlier run
+would sit under the same name. Each carries its run id inside - a header key, a ``run_id`` column,
+the GeoPackage's layer metadata - and the audit refuses, naming the files, unless all agree. Each
+raster's ``run_id`` tag must then be that run's, and each class raster must hold, per class 1-4,
+the cells of its budget: the 1, 2, 5 and 10 % cut-offs of its own surface's ranking.
 
 Counts must match exactly. A float is compared at the artefact's precision: the recomputed value,
 rounded to six decimals, may differ from the file by at most one unit in the sixth decimal, since
@@ -25,11 +33,13 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pandas as pd
 import pyogrio
+import rasterio
 
 from landrelease.config import Config
 
@@ -85,11 +95,23 @@ class _Ground:
 
 
 def run(cfg: Config) -> AuditResult:
-    """Recompute and compare; ``differences`` is empty when every number agrees."""
+    """Recompute and compare; ``differences`` is empty when every number agrees.
+
+    Artefacts of different runs are refused: one difference naming them, and nothing recomputed.
+    """
     payload = json.loads(cfg.path("oof_metrics").read_text())
     surface = pd.read_parquet(cfg.path("oof_surface"))
-    ground = _ground(cfg, surface)
     samples = pd.read_parquet(cfg.path("oof_predictions"))
+    hazard = pd.read_parquet(cfg.path("hazard_cells"))
+    final = pd.read_parquet(cfg.path("final_surface"))
+    tables = {"oof_surface": surface, "oof_predictions": samples, "hazard_cells": hazard, "final_surface": final}
+    runs = {cfg.path("oof_metrics").name: {payload.get("run_id")}}
+    runs |= {cfg.path(key).name: _run_ids(frame) for key, frame in tables.items()}
+    runs[cfg.path("predictions").name] = {_layer_run_id(cfg.path("predictions"))}
+    if len(set().union(*runs.values())) > 1:
+        return AuditResult(differences=[_refusal(runs)])
+
+    ground = _ground(cfg, surface, hazard)
     expected = {
         "budgets": list(BUDGETS),
         "n_cells": len(ground.rule),
@@ -101,13 +123,71 @@ def run(cfg: Config) -> AuditResult:
     }
     result = AuditResult()
     _compare(expected, payload, "", result)
+    _rasters(cfg, str(payload["run_id"]), {"final": final, "oof": surface}, result)
     return result
+
+
+# --------------------------------------------------------------------------- one run
+
+
+def _run_ids(frame: pd.DataFrame) -> set[str | None]:
+    """The run ids a table holds - ``{None}`` when it has no ``run_id`` column."""
+    if "run_id" not in frame.columns:
+        return {None}
+    return {str(value) for value in frame["run_id"].dropna().unique()} or {None}
+
+
+def _layer_run_id(path: Path) -> str | None:
+    """The run id in a GeoPackage's layer metadata - not a column, so the layer gains none."""
+    return (pyogrio.read_info(path).get("layer_metadata") or {}).get("run_id")
+
+
+def _refusal(runs: dict[str, set[str | None]]) -> str:
+    by_run: dict[str | None, list[str]] = {}
+    for name, ids in runs.items():
+        for run_id in ids:
+            by_run.setdefault(run_id, []).append(name)
+    listed = "; ".join(f"{run_id}: {', '.join(names)}" for run_id, names in by_run.items())
+    return f"refused: the artefacts come from different runs - {listed}"
+
+
+# --------------------------------------------------------------------------- the heat maps
+
+
+def _rasters(cfg: Config, run_id: str, surfaces: dict[str, pd.DataFrame], result: AuditResult) -> None:
+    """Every raster's ``run_id`` tag, and each class raster's pixels per class 1-4 against its budgets."""
+    folder = cfg.path("heatmap")
+    for surface, frame in surfaces.items():
+        for name, rows in frame.groupby("model", sort=False):
+            n = int(rows["score"].notna().sum())
+            counts = np.diff([_count(share, n) for share in (0.0, *BUDGETS)])
+            _raster(folder / f"{surface}_{name}_score.tif", run_id, None, result)
+            _raster(folder / f"{surface}_{name}_class.tif", run_id, counts, result)
+
+
+def _raster(path: Path, run_id: str, counts: np.ndarray | None, result: AuditResult) -> None:
+    label = f"{path.parent.name}/{path.name}"
+    if not path.exists():
+        result.differences.append(f"{label}: missing")
+        return
+    with rasterio.open(path) as src:
+        tag = src.tags().get("run_id")
+        found = None if counts is None else np.bincount(src.read(1).ravel(), minlength=len(BUDGETS) + 1)[1:]
+    result.checked.append(f"{label}.run_id")
+    if tag != run_id:
+        result.differences.append(f"{label}: run_id tag {tag!r}, the run is {run_id!r}")
+    for c, want in enumerate([] if counts is None else counts.tolist(), start=1):
+        result.checked.append(f"{label}.class {c}")
+        if int(found[c - 1]) != want:
+            result.differences.append(
+                f"{label}: class {c} holds {int(found[c - 1])} pixel(s), the {BUDGETS[c - 1]:.0%} budget {want} cell(s)"
+            )
 
 
 # --------------------------------------------------------------------------- the ground
 
 
-def _ground(cfg: Config, surface: pd.DataFrame) -> _Ground:
+def _ground(cfg: Config, surface: pd.DataFrame, hazard: pd.DataFrame) -> _Ground:
     points = pyogrio.read_dataframe(cfg.path("predictions"), columns=["cell_id"])
     order = np.argsort(points["cell_id"].to_numpy())
     x, y = points.geometry.x.to_numpy()[order], points.geometry.y.to_numpy()[order]
@@ -123,7 +203,6 @@ def _ground(cfg: Config, surface: pd.DataFrame) -> _Ground:
     )
 
     first = surface[surface["model"] == surface["model"].iloc[0]].sort_values("cell_id")
-    hazard = pd.read_parquet(cfg.path("hazard_cells"))
     unions = {
         str(label): np.bincount(rows["cell_id"].to_numpy(dtype=np.int64), weights=rows["overlap_m2"], minlength=len(x))
         for label, rows in hazard[hazard["layer"] == "union"].groupby("label_state")

@@ -15,8 +15,10 @@ import json
 import shutil
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
+import rasterio
 import yaml
 
 from landrelease import audit
@@ -110,7 +112,7 @@ def test_the_audit_imports_none_of_the_code_it_checks():
         elif isinstance(node, ast.ImportFrom):
             imported.add(node.module or "")
             imported |= {f"{node.module}.{alias.name}" for alias in node.names}
-    forbidden = {"areal", "evaluation", "oof", "oof_metrics", "oof_io", "pipeline", "models"}
+    forbidden = {"areal", "evaluation", "oof", "oof_metrics", "oof_io", "pipeline", "models", "heatmap"}
     hits = sorted(
         name for name in imported if any(name.split(".")[-1] == f or f"landrelease.{f}" in name for f in forbidden)
     )
@@ -157,3 +159,52 @@ def test_the_audit_agrees_on_a_layer_declaring_label_states_released_land_includ
     assert row["zero_polygons_flagged"] is not None
     assert {"positive", "unknown", "zero", "targets"} <= set(_first_model(payload)["curve"]["hazard_area_covered"])
     assert audit.run(scene).differences == []
+
+
+#: Every artefact the audit reads a run id from. Names carry none, so a stale file must be caught inside.
+STAMPED = ("oof_metrics", "oof_surface", "oof_predictions", "hazard_cells", "final_surface", "predictions")
+
+
+def test_the_audit_refuses_an_artefact_of_another_run_naming_the_file(predicted, tmp_path_factory, monkeypatch):
+    earlier = tmp_path_factory.mktemp("earlier")
+    for key in STAMPED:
+        shutil.copy2(predicted.path(key), earlier / predicted.path(key).name)
+    stale = json.loads(predicted.path("oof_metrics").read_text())["run_id"]
+
+    monkeypatch.setattr("landrelease.pipeline._run_stamp", lambda: "20991231T235959Z")
+    pipe = Pipeline(predicted)
+    pipe.run_training(pipe.run_features(pipe.run_sampling()))
+    pipe.run_predict()
+    assert json.loads(predicted.path("oof_metrics").read_text())["run_id"] != stale
+    assert audit.run(predicted).differences == []
+
+    current = tmp_path_factory.mktemp("current")
+    for key in STAMPED:
+        path = predicted.path(key)
+        shutil.copy2(path, current / path.name)
+        shutil.copy2(earlier / path.name, path)
+        differences = audit.run(predicted).differences
+        shutil.copy2(current / path.name, path)
+        assert len(differences) == 1, (key, differences)
+        assert f"{stale}: {path.name}" in differences[0], (key, differences)
+
+
+def test_a_changed_class_pixel_or_a_raster_of_another_run_fails_naming_the_file(predicted):
+    result = audit.run(predicted)
+    assert result.differences == []
+    assert any("_class.tif" in path for path in result.checked)
+
+    folder = predicted.path("heatmap")
+    model = predicted.models.enabled[0]
+    with rasterio.open(folder / f"oof_{model}_class.tif", "r+") as dst:
+        band = dst.read(1)
+        row, col = np.argwhere(band == 1)[0]
+        band[row, col] = 5
+        dst.write(band, 1)
+    with rasterio.open(folder / f"final_{model}_class.tif", "r+") as dst:
+        dst.update_tags(run_id="stale")
+
+    differences = sorted(audit.run(predicted).differences)
+    assert len(differences) == 2, differences
+    assert f"final_{model}_class.tif" in differences[0] and "stale" in differences[0]
+    assert f"oof_{model}_class.tif" in differences[1] and "class 1" in differences[1]

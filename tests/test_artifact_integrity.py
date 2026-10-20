@@ -257,7 +257,21 @@ _INVENTED = re.compile(
 #: `NOTICE`, `.gitkeep` - and `.lock` covers `uv.lock`, which records resolved URLs and can
 #: carry an absolute `file://` path from a local override. `.gitignore` earns its place by
 #: being the file most likely to be edited under pressure, and the one whose failure is silent.
-_SCAN_SUFFIXES = {"", ".py", ".yaml", ".yml", ".toml", ".md", ".json", ".jsonl", ".cfg", ".txt", ".ipynb", ".lock"}
+_SCAN_SUFFIXES = {
+    "",
+    ".py",
+    ".yaml",
+    ".yml",
+    ".toml",
+    ".md",
+    ".json",
+    ".jsonl",
+    ".cfg",
+    ".txt",
+    ".ipynb",
+    ".lock",
+    ".qml",
+}
 #: Directories the content scanners do not descend into. Named by *kind*, not by tool: any
 #: hidden directory is machine-local by convention and is never published (asserted by
 #: `test_no_hidden_directory_is_tracked`), so listing individual editor or agent directories

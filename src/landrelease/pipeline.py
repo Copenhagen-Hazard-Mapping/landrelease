@@ -30,7 +30,7 @@ import numpy as np
 import pandas as pd
 import shapely
 
-from landrelease import areal, io, oof, oof_io, oof_metrics, records, sampling, synthetic
+from landrelease import areal, heatmap, io, oof, oof_io, oof_metrics, records, sampling, synthetic
 from landrelease import crs as crs_mod
 from landrelease import evaluation as E
 from landrelease import features as F
@@ -502,7 +502,8 @@ class Pipeline:
         cols: list[str] = bundle["feature_columns"]
         run_id, threshold, thresholds = self._operating_point(bundle, model_name)
 
-        grid = self._prediction_grid()
+        area = self._prediction_area()
+        grid = self._grid_in(area)
         builder = F.FeatureBuilder(self.cfg, crs=self.crs)
         chunk = max(int(self.cfg.predict.chunk_size), 1)
 
@@ -534,15 +535,72 @@ class Pipeline:
         out["risk_label"] = E.risk_level_names(codes)
         out["model"] = model_name
         path = self.cfg.path("predictions")
-        io.write_vec(out, path)
+        io.write_vec(out, path, layer_metadata={"run_id": run_id})
         log.info("risk distribution %s", json.dumps(E.risk_distribution(codes)))
         self._write_areal_metrics(grid, risk, run_id, threshold, thresholds, model_name)
-        surface = oof_io.write_oof_surface(self.cfg, run_id, grid, feats)
-        if surface is not None:
-            body = oof_metrics.report(surface, step_m=self.cfg.predict.grid_resolution_m, threshold=threshold)
-            header = self._artefact_header(run_id, threshold, thresholds)
-            self._write_json({"schema": oof_metrics.SCHEMA, **header, **body}, self.cfg.path("oof_metrics"))
+        surfaces = {
+            "final": self._write_final_surface(grid, feats, run_id, (model_name, model, risk)),
+            "oof": self._write_oof(grid, feats, run_id, threshold, thresholds),
+        }
+        self._write_heatmaps(area.bounds, grid, run_id, surfaces)
         return path
+
+    def _write_final_surface(
+        self, grid: gpd.GeoDataFrame, feats: pd.DataFrame, run_id: str, mapped: tuple[str, Any, np.ndarray]
+    ) -> dict[str, np.ndarray]:
+        """Every enabled tabular model's final score per cell, written to ``final_surface.parquet``.
+
+        ``predictions.gpkg`` holds one model; the heat maps draw them all. That model's ``risk`` is
+        taken as it is, the others are loaded and scored on the same features, each refused unless it
+        comes from ``run_id``. Graph models get no surface here either, as for the out-of-fold one.
+        """
+        mapped_name, mapped_model, risk = mapped
+        scores: dict[str, np.ndarray] = {}
+        for name in self.cfg.models.enabled:
+            bundle = {"model": mapped_model, "run_id": run_id} if name == mapped_name else self._bundle(name)
+            if bundle.get("run_id") != run_id:
+                raise OperatingPointError(
+                    f"model {name!r} comes from run {bundle.get('run_id')!r}, the mapped model from run {run_id!r}; "
+                    f"re-run `train`, so every enabled model comes from one run."
+                )
+            if bundle["model"].requires_coords:
+                log.info("%s is a graph model: no final surface for the heat maps", name)
+                continue
+            scores[name] = risk if name == mapped_name else _tabular_score(bundle, feats)
+        if scores:
+            path = self.cfg.path("final_surface")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            heatmap.surface_frame(run_id, grid["cell_id"].to_numpy(), scores).to_parquet(path, index=False)
+        return scores
+
+    def _bundle(self, name: str) -> dict[str, Any]:
+        return _load_model(_model_path(self.cfg.path("models"), name))
+
+    def _write_oof(
+        self, grid: gpd.GeoDataFrame, feats: pd.DataFrame, run_id: str, threshold: float, thresholds: list[float]
+    ) -> dict[str, np.ndarray]:
+        """The out-of-fold surface and ``oof_metrics.json``; the surface's scores, empty without one."""
+        surface = oof_io.write_oof_surface(self.cfg, run_id, grid, feats)
+        if surface is None:
+            return {}
+        body = oof_metrics.report(surface, step_m=self.cfg.predict.grid_resolution_m, threshold=threshold)
+        header = self._artefact_header(run_id, threshold, thresholds)
+        self._write_json({"schema": oof_metrics.SCHEMA, **header, **body}, self.cfg.path("oof_metrics"))
+        return surface.scores
+
+    def _write_heatmaps(
+        self, bounds: tuple[float, float, float, float], grid: gpd.GeoDataFrame, run_id: str, surfaces: dict
+    ) -> None:
+        """Both rasters of every surface and model, on the grid's own axes; the run id in the tags."""
+        step = self.cfg.predict.grid_resolution_m
+        lattice = heatmap.Lattice(*heatmap.grid_axes(bounds, step), step, str(grid.crs))
+        xy = (grid["x"].to_numpy(), grid["y"].to_numpy())
+        # The run id is `<settings fingerprint>-<stamp>` (`Pipeline.__init__`).
+        stamp = {"run_id": run_id, "settings_fingerprint": run_id.rsplit("-", 1)[0]}
+        for surface, scores in surfaces.items():
+            for name, score in scores.items():
+                tags = {**stamp, "model": name, "surface": surface}
+                heatmap.write_surface(self.cfg.path("heatmap"), lattice, xy, tags, score)
 
     def _write_areal_metrics(
         self,
@@ -907,14 +965,18 @@ class Pipeline:
         return bounds
 
     def _prediction_grid(self) -> gpd.GeoDataFrame:
+        return self._grid_in(self._prediction_area())
+
+    def _prediction_area(self) -> shapely.Geometry:
         boundary = io.read_vec(self.cfg.path("boundary"), crs=self.crs)
-        area = (
+        return (
             boundary.geometry.union_all() if hasattr(boundary.geometry, "union_all") else boundary.geometry.unary_union
         )
-        minx, miny, maxx, maxy = area.bounds
+
+    def _grid_in(self, area: shapely.Geometry) -> gpd.GeoDataFrame:
+        """Cell centres inside ``area`` on the axes of :func:`heatmap.grid_axes`, which the rasters share."""
         step = self.cfg.predict.grid_resolution_m
-        xs = np.arange(minx + step / 2, maxx, step)
-        ys = np.arange(miny + step / 2, maxy, step)
+        xs, ys = heatmap.grid_axes(area.bounds, step)
         gx, gy = np.meshgrid(xs, ys)
         pts = gpd.GeoDataFrame(geometry=gpd.points_from_xy(gx.ravel(), gy.ravel()), crs=self.crs)
         inside = pts[pts.geometry.within(area)].reset_index(drop=True)
@@ -937,6 +999,16 @@ class Pipeline:
         text = json.dumps(_round_floats(payload), indent=2, default=_json_default, allow_nan=False)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
+
+
+def _tabular_score(bundle: dict[str, Any], feats: pd.DataFrame) -> np.ndarray:
+    """A tabular model's score per row of ``feats``, NaN where no feature is usable - as ``run_predict`` scores."""
+    columns = bundle["feature_columns"]
+    score = np.full(len(feats), np.nan)
+    usable = np.flatnonzero(feats[columns].notna().any(axis=1).to_numpy()) if len(feats) else np.zeros(0, dtype=int)
+    if len(usable):
+        score[usable] = bundle["model"].positive_proba(feats.iloc[usable][columns])
+    return score
 
 
 def _development_fingerprint(cfg: Config) -> str:

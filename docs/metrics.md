@@ -10,7 +10,8 @@ material.
 | `data/outputs/areal_metrics.json` | `landrelease predict` | metrics that need the prediction grid and the hazard polygons — **in-sample** |
 | `data/outputs/oof_metrics.json` | `landrelease predict` | the same questions asked **out of fold**: every cell and every sample scored by a model that never saw its ground |
 
-All three carry the same header, and the files from one run agree on it field for field.
+All three carry the same header, and the files from one run agree on it field for field. The
+heat-map rasters `predict` also writes have their own section, after `oof_metrics.json`.
 
 ## The header
 
@@ -238,12 +239,38 @@ refitting: `oof_predictions.parquet` (one row per model and held-out sample: `fo
 `label_state`, `kind`, `x`, `y`, `probability`), `oof_surface.parquet` (one row per model and
 cell: `rule`, `fold`, `score`) and `hazard_cells.parquet` (which records lie under which cell —
 `record` rows; how much ground of each union — `union` rows; and every record touching no cell —
-`untouched` rows, `cell_id` -1, so the polygons outside the grid are counted too).
+`untouched` rows, `cell_id` -1, so the polygons outside the grid are counted too). Each of them,
+and `final_surface.parquet`, has `run_id` as its first column; `predictions.gpkg` carries it in
+its layer metadata, not as a column.
 
 **`landrelease audit --config <run.yaml>` recomputes every number in this file** from those three
 files and the cell points of `predictions.gpkg`, with code of its own that shares nothing with the
 code that wrote them, and exits non-zero on any difference. Counts must match exactly; a float may
-differ by at most one unit in the sixth decimal, the precision the file is written to.
+differ by at most one unit in the sixth decimal, the precision the file is written to. **It refuses
+files of different runs**, naming them: the file names carry no run id, so a stale file from an
+earlier run would otherwise sit under the same name. It also checks every heat map below: each
+raster's `run_id` tag, and per class raster the pixels of classes 1–4 against the cell counts of the
+1, 2, 5 and 10 % budgets.
+
+## Heat maps — `heatmap/`, beside `predictions.gpkg`
+
+For each surface — `final`, the models fitted on all samples (`final_surface.parquet`, every enabled
+tabular model), and `oof`, the out-of-fold surface above — and each model, two GeoTIFFs on the
+prediction grid itself: one pixel per grid cell, its centre on the cell's point in
+`predictions.gpkg`, in the same CRS.
+
+| file | content | nodata |
+|---|---|---|
+| `<surface>_<model>_score.tif` | float32, the cell's score — relative, not a calibrated probability | `-1.0` |
+| `<surface>_<model>_class.tif` | uint8, the area-budget class of that surface's own ranking: 1 = top 1 % of area, 2 = 1–2 %, 3 = 2–5 %, 4 = 5–10 %, 5 = the rest | `0` |
+
+Nodata covers ground outside the boundary and a cell with no score; the latter are counted in the
+`unscored_cells` tag. The classes are cut at the budget rows' cell counts, so class ≤ *c* is
+exactly the flagged set of that budget row. Tags: `run_id`, `settings_fingerprint`, `model`,
+`surface`, and on `final` a `caveat`: fitted on all samples, inside known hazards it reflects the
+training labels. Each file has a `.qml` of the same name beside it, which QGIS loads as its default
+style; class 5 is transparent. A class is a share of area by model rank: low rank is not cleared
+ground, and no class is a survey outcome.
 
 ## The upper bound
 

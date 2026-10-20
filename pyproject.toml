@@ -69,6 +69,10 @@ package-dir = {"" = "src"}
 [tool.setuptools.packages.find]
 where = ["src"]
 
+# The heat-map styles, copied beside each raster for QGIS to load as its default style.
+[tool.setuptools.package-data]
+landrelease = ["styles/*.qml"]
+
 [build-system]
 requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"

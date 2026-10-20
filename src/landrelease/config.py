@@ -157,9 +157,12 @@ class PathsCfg:
     #: Areal metrics, written by `predict`: they need the grid, so they cannot come from `train`.
     areal_metrics: Path = Path("data/outputs/areal_metrics.json")
     #: Out-of-fold evaluation: per-sample probabilities from `train`; the grid surface, the
-    #: hazard-cell incidence and the metrics from `predict`; the heat-map rasters' folder.
+    #: hazard-cell incidence and the metrics from `predict`; the heat-map rasters' folder. The
+    #: final surface holds every enabled tabular model's final score per cell, which the final
+    #: rasters are drawn from (`predictions` holds one model).
     oof_predictions: Path = Path("data/outputs/oof_predictions.parquet")
     oof_surface: Path = Path("data/outputs/oof_surface.parquet")
+    final_surface: Path = Path("data/outputs/final_surface.parquet")
     hazard_cells: Path = Path("data/outputs/hazard_cells.parquet")
     oof_metrics: Path = Path("data/outputs/oof_metrics.json")
     heatmap: Path = Path("data/outputs/heatmap")

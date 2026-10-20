@@ -133,8 +133,8 @@ def write_oof_surface(
     ``grid`` and ``feats`` are the prediction grid and its feature table, row for row. Writes
     ``oof_surface.parquet`` (``cell_id``, ``model``, ``rule``, ``fold``, ``score``; ``score`` is NaN
     where the cell is unassessed or has no usable feature) and ``hazard_cells.parquet``, and returns
-    what the metrics read. A run trained before fold models existed has no assignment: nothing is
-    written, and the log says so.
+    what the metrics read; both files carry ``run_id`` as their first column. A run trained before fold
+    models existed has no assignment: nothing is written, and the log says so.
     """
     path = cfg.path("models") / oof.FOLDS_DIR / oof.ASSIGNMENT_NAME
     if not path.exists():
@@ -157,11 +157,11 @@ def write_oof_surface(
             not_computed.append(name)
         else:
             scores[name] = score
-    _write_parquet(_hazard_rows(grid["cell_id"].to_numpy(), hazard_cells), cfg.path("hazard_cells"))
+    _write_parquet(_hazard_rows(grid["cell_id"].to_numpy(), hazard_cells), cfg.path("hazard_cells"), run_id)
     if not scores:
         log.warning("no tabular model among %s, so no out-of-fold surface", list(cfg.models.enabled))
         return None
-    _write_parquet(_surface_rows(grid["cell_id"].to_numpy(), cells, scores), cfg.path("oof_surface"))
+    _write_parquet(_surface_rows(grid["cell_id"].to_numpy(), cells, scores), cfg.path("oof_surface"), run_id)
     samples_path = cfg.path("oof_predictions")
     samples = pd.read_parquet(samples_path) if samples_path.exists() else pd.DataFrame(columns=oof.OOF_COLUMNS)
     return oof_metrics.OofSurface(grid, hazards, hazard_cells, cells, scores, samples, not_computed)
@@ -299,7 +299,9 @@ def _fold_bundles(models_dir: Path, name: str, run_id: str, assignment: dict[str
     return bundles
 
 
-def _write_parquet(frame: pd.DataFrame, path: Path) -> Path:
+def _write_parquet(frame: pd.DataFrame, path: Path, run_id: str) -> Path:
+    """``frame`` with ``run_id`` as its first column: file names carry no run id, so the file does."""
+    frame.insert(0, "run_id", pd.Categorical([run_id] * len(frame)))
     path.parent.mkdir(parents=True, exist_ok=True)
     frame.to_parquet(path, index=False)
     log.info("%d row(s) -> %s", len(frame), path)
