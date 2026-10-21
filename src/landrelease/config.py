@@ -171,11 +171,21 @@ class PathsCfg:
     #: Append-only record of every held-out study-area evaluation. A holdout is spent by
     #: being looked at, so the number of looks has to be countable after the fact.
     holdout_log: Path = Path("data/outputs/holdout_evaluations.jsonl")
+    #: Further rasters by name, each a file: the land-cover shares and NDVI percentiles of a
+    #: remote-sensing method config. A map rather than a field per raster, so a new source year
+    #: needs no code change; ``paths`` is not in the settings fingerprint, so declaring none leaves
+    #: an existing config's digest as it was.
+    rasters: dict[str, Path] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        shadowed = sorted(set(self.rasters) & self.keys())
+        if shadowed:
+            raise ValueError(f"paths.rasters may not redeclare a path key: {shadowed}")
 
     @classmethod
     def keys(cls) -> frozenset:
-        """The declared path keys - the only names :meth:`get` will resolve."""
-        return frozenset(f.name for f in fields(cls))
+        """The declared path keys - the only names :meth:`get` will resolve besides ``rasters``'."""
+        return frozenset(f.name for f in fields(cls) if f.name != "rasters")
 
     def get(self, name: str) -> Path:
         """Look up a layer path by name (used by the feature builder).
@@ -184,13 +194,16 @@ class PathsCfg:
         fields rather than going through a bare ``getattr``. Without that, a ``path_key`` of
         ``get`` or ``__class__`` resolves to a method or a type and travels on into
         ``Path(...)`` and the readers, failing somewhere far from the config that caused it.
+        A name that is no field is looked up in ``rasters``.
         """
-        if name not in self.keys():
-            raise KeyError(f"Unknown path key: {name!r}; expected one of {sorted(self.keys())}")
-        return getattr(self, name)
+        if name in self.keys():
+            return getattr(self, name)
+        if name in self.rasters:
+            return self.rasters[name]
+        raise KeyError(f"Unknown path key: {name!r}; expected one of {sorted(self.keys() | set(self.rasters))}")
 
     def has(self, name: str) -> bool:
-        return name in self.keys()
+        return name in self.keys() or name in self.rasters
 
 
 #: Path keys naming an **input** the pipeline reads. Only these are stem-resolved.
@@ -637,7 +650,7 @@ class Config:
         return cls(
             root=Path(root),
             project=ProjectCfg(**(data.get("project") or {})),
-            paths=PathsCfg(**{k: Path(v) for k, v in (data.get("paths") or {}).items()}),
+            paths=_paths_from_dict(data.get("paths") or {}),
             sampling=SamplingCfg(**(data.get("sampling") or {})),
             features=_features_from_dict(data.get("features") or {}),
             models=ModelsCfg(enabled=list(enabled), params=model_params),
@@ -647,6 +660,13 @@ class Config:
             synthetic=SyntheticCfg(**(data.get("synthetic") or {})),
             raw=data,
         )
+
+
+def _paths_from_dict(block: dict[str, Any]) -> PathsCfg:
+    """Every path key as a :class:`Path`; ``rasters`` as a map of them."""
+    block = dict(block)
+    rasters = {name: Path(path) for name, path in (block.pop("rasters", None) or {}).items()}
+    return PathsCfg(**{k: Path(v) for k, v in block.items()}, rasters=rasters)
 
 
 def _features_from_dict(block: dict[str, Any]) -> FeaturesCfg:

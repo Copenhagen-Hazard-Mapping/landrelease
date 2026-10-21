@@ -1237,7 +1237,10 @@ def _config_path(cfg):
     path = directory / "run.yaml"
     payload = {
         "project": dataclasses.asdict(cfg.project),
-        "paths": {key: str(value) for key, value in dataclasses.asdict(cfg.paths).items()},
+        "paths": {
+            key: {name: str(path) for name, path in value.items()} if isinstance(value, dict) else str(value)
+            for key, value in dataclasses.asdict(cfg.paths).items()
+        },
         "predict": dataclasses.asdict(cfg.predict),
     }
     path.write_text(yaml.safe_dump(payload))

@@ -1,0 +1,38 @@
+# LandRelease configuration - ML phase, plus land cover (remote-sensing arm 1).
+#
+# Extends configs/ml_phase.yaml and differs from it only by the eight land-cover rasters below:
+# the share of each class in a grid cell, from the 10 m Annual Land Use Land Cover of 2018 (Impact
+# Observatory, Microsoft, Esri; CC BY 4.0 - THIRD_PARTY_DATA.md). tests/test_rs_config.py asserts
+# that nothing else differs, so a difference in results is the rasters'.
+#
+# The rasters are written by
+#
+#   python scripts/fetch_rasters.py --config <workspace>/configs/run.yaml --rasters lulc --lulc-year 2018
+#
+# into <workspace>/data/raw/rs/, on the prediction grid. They are not in the base set, which stays
+# the paper's seven features; they are required, so a run without them stops instead of training on
+# NaN. The paths sit under `paths.rasters`, which the settings fingerprint does not digest.
+
+extends: ml_phase.yaml
+
+paths:
+  rasters:
+    lulc2018_water:              data/raw/rs/lulc2018_water.tif
+    lulc2018_trees:              data/raw/rs/lulc2018_trees.tif
+    lulc2018_flooded_vegetation: data/raw/rs/lulc2018_flooded_vegetation.tif
+    lulc2018_crops:              data/raw/rs/lulc2018_crops.tif
+    lulc2018_built_area:         data/raw/rs/lulc2018_built_area.tif
+    lulc2018_bare_ground:        data/raw/rs/lulc2018_bare_ground.tif
+    lulc2018_snow_ice:           data/raw/rs/lulc2018_snow_ice.tif
+    lulc2018_rangeland:          data/raw/rs/lulc2018_rangeland.tif
+
+features:
+  rasters:
+    lulc2018_water:              {base: false, optional: false}
+    lulc2018_trees:              {base: false, optional: false}
+    lulc2018_flooded_vegetation: {base: false, optional: false}
+    lulc2018_crops:              {base: false, optional: false}
+    lulc2018_built_area:         {base: false, optional: false}
+    lulc2018_bare_ground:        {base: false, optional: false}
+    lulc2018_snow_ice:           {base: false, optional: false}
+    lulc2018_rangeland:          {base: false, optional: false}

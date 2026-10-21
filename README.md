@@ -145,6 +145,25 @@ The script writes `rasters.provenance.json` beside the rasters, recording the pr
 exact URLs, the tiles, the digests and what reprojection did to the population total.
 [`docs/rasters-provenance.md`](docs/rasters-provenance.md) defines every field.
 
+**Land cover and NDVI** are fetched the same way, for the remote-sensing method configs
+`configs/ml_phase_rs_lulc.yaml` and `configs/ml_phase_rs.yaml`:
+
+```bash
+python scripts/fetch_rasters.py --config workspaces/fsd_PLACE_north/configs/run.yaml \
+    --rasters lulc,ndvi --lulc-year 2018 --ndvi-year 2020 --dry-run
+```
+
+`--rasters` picks what to fetch (default `elevation,population`); each source needs its year,
+with no default. The dry run lists the tiles - the NDVI ones from the WorldCover grid index - and
+confirms each one in its bucket, without opening a tile. Without it, the tiles are read in place over HTTP, window by window, and aggregated onto
+the prediction grid: one raster per land-cover class with its share of the observed area, plus
+the observed fraction, and the NDVI 10th, 50th and 90th percentiles as area-weighted means. Nothing
+is downloaded whole. The rasters and their record, `rs.provenance.json`, go to `data/raw/rs/`;
+`rasters.provenance.json` is not touched. If fewer than 99 % of the boundary's source pixels
+carry NDVI in all three percentiles, the run stops and writes no NDVI raster. Both datasets are
+CC BY 4.0: anything built on them carries the attribution in
+[`THIRD_PARTY_DATA.md`](THIRD_PARTY_DATA.md).
+
 A config's location fixes the root: `<workspace>/configs/run.yaml` roots the run at
 `<workspace>/`. A config anywhere else is **refused** rather than silently resolving one
 level up - which here would be a different deployment's workspace. Set `root:` explicitly if
@@ -159,6 +178,7 @@ merge key by key; lists replace wholesale.
 |---|---|---|
 | `configs/default.yaml` | ML developer | the paper-faithful reference: all five models, the 18-feature expanded set. Do not narrow it to suit a project phase. |
 | `configs/ml_phase.yaml` | ML developer | the current method: random forest and logistic regression on the paper's 18-feature expanded set, with positives only from records that evidence contamination (`positive_label_states: [positive]`). Differs from the default in exactly two keys; `tests/test_config.py` asserts they do not drift apart. |
+| `configs/ml_phase_rs_lulc.yaml`, `configs/ml_phase_rs.yaml` | ML developer | the current method plus the eight land-cover shares of 2018, and plus also the three NDVI percentiles of 2020 — in the expanded set only, files under `paths.rasters`. Differ from `ml_phase.yaml` only by those rasters; `tests/test_rs_config.py` asserts it. |
 | `workspaces/<name>/configs/run.yaml` | mine-action analyst | one deployment: `extends` the method config, then declares `paths`, `evaluation.study_areas`, `evaluation.risk_thresholds`, `evaluation.threshold` and `predict.grid_resolution_m`. |
 
 `evaluation.threshold` is the probability at or above which a cell counts as *flagged*, and it
@@ -230,6 +250,7 @@ Outputs, all relative to the workspace:
 | `data/outputs/holdout_evaluations.jsonl` | append-only record of every `--holdout` run, with a fingerprint of the settings used |
 | `data/outputs/predictions.gpkg` | risk grid with `risk`, `risk_level` and `risk_label` |
 | `data/raw/rasters.provenance.json` | what `scripts/fetch_rasters.py` fetched and did to it — every field defined in [`docs/rasters-provenance.md`](docs/rasters-provenance.md) |
+| `data/raw/rs/rs.provenance.json` | the same for land cover and NDVI (`--rasters lulc,ndvi`) — defined in the same document |
 
 ## Feature sets
 

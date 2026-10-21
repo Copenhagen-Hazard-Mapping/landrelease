@@ -206,6 +206,9 @@ class Pipeline:
 
         Paths come from :meth:`Config.path`, which answers from its resolution cache, so this
         records what the run actually read rather than a second glob that might disagree.
+
+        Rasters declared under ``paths.rasters`` follow the input keys, and only when declared: a
+        config without them keeps the record it always had.
         """
         if self._input_provenance_cache is not None:
             return self._input_provenance_cache
@@ -213,7 +216,7 @@ class Pipeline:
         already = self.cfg.resolved_paths()
         resolved: dict[str, str | None] = {}
         digests: dict[str, dict[str, Any]] = {}
-        for key in sorted(INPUT_KEYS):
+        for key in [*sorted(INPUT_KEYS), *sorted(self.cfg.paths.rasters)]:
             path = already.get(key)
             if path is None:
                 # Never resolved during this run, so there is nothing to preserve: look now.

@@ -1,0 +1,26 @@
+# LandRelease configuration - ML phase, plus land cover and NDVI (remote-sensing arm 2).
+#
+# Extends configs/ml_phase_rs_lulc.yaml and adds the three NDVI percentiles of 2020: the
+# area-weighted mean, in a grid cell, of the ESA WorldCover Sentinel-2 yearly NDVI percentile
+# composites P10, P50 and P90 (ESA, VITO; CC BY 4.0 - THIRD_PARTY_DATA.md). tests/test_rs_config.py
+# asserts that it differs from configs/ml_phase.yaml only by the eleven rasters.
+#
+# The NDVI rasters are written by
+#
+#   python scripts/fetch_rasters.py --config <workspace>/configs/run.yaml --rasters ndvi --ndvi-year 2020
+#
+# into <workspace>/data/raw/rs/, beside the land-cover ones.
+
+extends: ml_phase_rs_lulc.yaml
+
+paths:
+  rasters:
+    ndvi2020_p10: data/raw/rs/ndvi2020_p10.tif
+    ndvi2020_p50: data/raw/rs/ndvi2020_p50.tif
+    ndvi2020_p90: data/raw/rs/ndvi2020_p90.tif
+
+features:
+  rasters:
+    ndvi2020_p10: {base: false, optional: false}
+    ndvi2020_p50: {base: false, optional: false}
+    ndvi2020_p90: {base: false, optional: false}
