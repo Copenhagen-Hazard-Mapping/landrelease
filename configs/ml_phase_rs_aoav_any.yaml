@@ -1,0 +1,27 @@
+# LandRelease configuration - ML phase, land cover and NDVI, plus the control context layer.
+#
+# The control arm for configs/ml_phase_rs_llm.yaml. Extends configs/ml_phase_rs.yaml and adds one
+# vector layer, aoav_any:
+#   dist_aoav_any  the distance to the nearest town with a reported incident of any kind;
+#   cat_aoav_any   a constant class, any.
+# The points are town centroids: the source places every record at its town (location precision
+# "city-centroid"), so the feature is never a distance to an incident location.
+#
+# The layer is a GeoJSON point file (CRS84) written by landrelease-llm's handover export from one
+# complete extraction run; its `metadata` member records the run, the corpus hash and the terms of
+# use. The source's terms of use are not settled; nothing derived from it is published.
+# tests/test_llm_config.py asserts that this config differs from configs/ml_phase_rs.yaml only by
+# this layer.
+#
+# The path sits under `paths.rasters`, which every path lookup falls back to; renaming that map is a
+# follow-up.
+
+extends: ml_phase_rs.yaml
+
+paths:
+  rasters:
+    aoav_any: data/raw/llm/aoav_any.geojson
+
+features:
+  layers:
+    aoav_any: {type_field: mine_class, base: false, optional: false}
