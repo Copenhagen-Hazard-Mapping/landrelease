@@ -164,6 +164,21 @@ carry NDVI in all three percentiles, the run stops and writes no NDVI raster. Bo
 CC BY 4.0: anything built on them carries the attribution in
 [`THIRD_PARTY_DATA.md`](THIRD_PARTY_DATA.md).
 
+**Event layers** for the event method configs are point files you hold yourself. A layer that is a
+subset of a larger file is written by `scripts/filter_layer.py`: one field, one or more values, and
+a provenance sidecar beside the output with the source's digest, the filter and the counts in and
+out. For the SOURCE layer of `configs/ml_phase_rs_llm_SOURCE_mine.yaml`:
+
+```bash
+python scripts/filter_layer.py --source <your SOURCE extract> --field SOURCE \
+    --value "SOURCE" --value "SOURCE" \
+    --out workspaces/fsd_PLACE_north/data/interim/SOURCE_mine.geojson
+```
+
+The output holds the geometry and the filter field only (add `--keep <field>` for more), and two
+runs on the same source write the same bytes. Sources, filters and attribution are in
+[`THIRD_PARTY_DATA.md`](THIRD_PARTY_DATA.md).
+
 A config's location fixes the root: `<workspace>/configs/run.yaml` roots the run at
 `<workspace>/`. A config anywhere else is **refused** rather than silently resolving one
 level up - which here would be a different deployment's workspace. Set `root:` explicitly if
@@ -179,6 +194,8 @@ merge key by key; lists replace wholesale.
 | `configs/default.yaml` | ML developer | the paper-faithful reference: all five models, the 18-feature expanded set. Do not narrow it to suit a project phase. |
 | `configs/ml_phase.yaml` | ML developer | the current method: random forest and logistic regression on the paper's 18-feature expanded set, with positives only from records that evidence contamination (`positive_label_states: [positive]`). Differs from the default in exactly two keys; `tests/test_config.py` asserts they do not drift apart. |
 | `configs/ml_phase_rs_lulc.yaml`, `configs/ml_phase_rs.yaml` | ML developer | the current method plus the eight land-cover shares of 2018, and plus also the three NDVI percentiles of 2020 — in the expanded set only, files under `paths.rasters`. Differ from `ml_phase.yaml` only by those rasters; `tests/test_rs_config.py` asserts it. |
+| `configs/ml_phase_rs_llm.yaml` | ML developer | `configs/ml_phase_rs.yaml` plus one vector layer from landrelease-llm's handover export: the distance to the nearest town with a reported mine-action-relevant incident, and that town's class — in the expanded set only, file under `paths.rasters`. The points are town centroids, never incident locations. Differs from `ml_phase_rs.yaml` only by that layer; `tests/test_llm_config.py` asserts it. |
+| `configs/ml_phase_rs_llm_SOURCE_mine.yaml`, `configs/ml_phase_rs_llm_SOURCE.yaml`, `configs/ml_phase_rs_llm_events.yaml` | ML developer | `configs/ml_phase_rs_llm.yaml` plus the distance to the nearest SOURCE mine-related event, to the nearest SOURCE incident, or both, each with the event's type — in the expanded set only, files under `paths.rasters`. Differ from `ml_phase_rs_llm.yaml` only by those layers; `tests/test_event_config.py` asserts it. Sources in `THIRD_PARTY_DATA.md`. |
 | `workspaces/<name>/configs/run.yaml` | mine-action analyst | one deployment: `extends` the method config, then declares `paths`, `evaluation.study_areas`, `evaluation.risk_thresholds`, `evaluation.threshold` and `predict.grid_resolution_m`. |
 
 `evaluation.threshold` is the probability at or above which a cell counts as *flagged*, and it
