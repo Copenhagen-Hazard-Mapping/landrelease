@@ -251,6 +251,12 @@ landrelease train    --config $W [--feature-set base|expanded]
 landrelease predict  --config $W [--model random_forest]
 ```
 
+After `train`, `scripts/describe_run.py --config $W` describes the run's training data for a report:
+statistics of each numeric feature by class, Spearman correlation matrices (Pearson as an
+appendix), class shares and Cramér's V of the nominal `cat_*` features, and counts and areas of the
+hazard layer. Aggregates only, no p-values: the samples are a spatially clustered design, not a
+population. It refuses a hazard layer whose sha256 differs from the one the run recorded.
+
 Outputs, all relative to the workspace:
 
 | Path | Contents |
@@ -266,6 +272,7 @@ Outputs, all relative to the workspace:
 | `data/outputs/experiments.json` | sampling matrix, feature-set comparison, diagnostics, and the development/holdout split |
 | `data/outputs/holdout_evaluations.jsonl` | append-only record of every `--holdout` run, with a fingerprint of the settings used |
 | `data/outputs/predictions.gpkg` | risk grid with `risk`, `risk_level` and `risk_label` |
+| `data/outputs/describe/describe_<run_id>*` | `scripts/describe_run.py`: CSV and Markdown tables, a JSON record of inputs and limits, the Spearman heat map |
 | `data/raw/rasters.provenance.json` | what `scripts/fetch_rasters.py` fetched and did to it — every field defined in [`docs/rasters-provenance.md`](docs/rasters-provenance.md) |
 | `data/raw/rs/rs.provenance.json` | the same for land cover and NDVI (`--rasters lulc,ndvi`) — defined in the same document |
 
@@ -359,6 +366,7 @@ landrelease/
 │   ├── synthetic.py            # deterministic scene generator + overwrite guard
 │   ├── hazards.py              # FSD/DMA completion reports -> the hazard layer
 │   ├── corpus_stats.py         # corpus characterisation helpers
+│   ├── describe.py             # descriptive statistics of a run's training data
 │   ├── sampling.py             # positive / random / hard / hybrid sampling, label semantics
 │   ├── features.py             # distance, nearest-hub, raster and slope features
 │   ├── graph.py                # 5-NN location graph + normalised adjacency
