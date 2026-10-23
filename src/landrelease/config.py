@@ -623,6 +623,15 @@ class Config:
         """
         return dict(self._resolved)
 
+    def input_keys(self) -> list[str]:
+        """Every input a run may read, in the order runs record them.
+
+        The input layers (:data:`INPUT_KEYS`) sorted, then the rasters declared under ``paths.rasters``
+        sorted. One list, so the run record and ``scripts/input_manifest.py`` cannot disagree on what
+        an input is.
+        """
+        return [*sorted(INPUT_KEYS), *sorted(self.paths.rasters)]
+
     def forget_resolved(self, *names: str) -> None:
         """Drop cached resolutions, so the named keys are globbed again on the next lookup.
 

@@ -34,7 +34,7 @@ from landrelease import areal, heatmap, io, oof, oof_io, oof_metrics, records, s
 from landrelease import crs as crs_mod
 from landrelease import evaluation as E
 from landrelease import features as F
-from landrelease.config import FEATURE_SETS, INPUT_KEYS, AmbiguousLayerPathError, Config
+from landrelease.config import FEATURE_SETS, AmbiguousLayerPathError, Config
 from landrelease.models import build_model
 
 log = logging.getLogger(__name__)
@@ -216,7 +216,7 @@ class Pipeline:
         already = self.cfg.resolved_paths()
         resolved: dict[str, str | None] = {}
         digests: dict[str, dict[str, Any]] = {}
-        for key in [*sorted(INPUT_KEYS), *sorted(self.cfg.paths.rasters)]:
+        for key in self.cfg.input_keys():
             path = already.get(key)
             if path is None:
                 # Never resolved during this run, so there is nothing to preserve: look now.
