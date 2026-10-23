@@ -1,0 +1,144 @@
+# Copyright 2026 Copenhagen Hazard Mapping and GeoLambda GmbH
+# SPDX-License-Identifier: Apache-2.0
+
+"""What a reader of a fresh clone is told: the README's chain from inputs to a reported run, its
+layout, its test install, the third-party notices, and no pointer into the git-ignored ``specs/``.
+
+These read the shipped text only. They pin what the documentation promises, not its wording.
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+from pathlib import Path
+
+from landrelease.cli import build_parser
+
+REPO = Path(__file__).resolve().parents[1]
+README = (REPO / "README.md").read_text(encoding="utf-8")
+THIRD_PARTY = (REPO / "THIRD_PARTY_DATA.md").read_text(encoding="utf-8")
+CHAIN_HEADING = "## From inputs to a reported run"
+CHAIN_ORDER = [
+    "scripts/fetch_rasters.py",
+    "scripts/merge_hazards.py",
+    "scripts/filter_layer.py",
+    "landrelease check",
+    "landrelease sample",
+    "landrelease features",
+    "landrelease train",
+    "landrelease predict",
+    "landrelease audit",
+    "scripts/describe_run.py",
+    "scripts/input_manifest.py",
+]
+
+#: Directories and files a clone receives that hold text. ``data/``, ``inherited/``, ``specs/`` and the
+#: workspaces other than the template are never shipped.
+SHIPPED = ["src", "scripts", "tests", "docs", "configs", "parser", "reports", "notebooks", "workspaces/_template"]
+SHIPPED_FILES = ["README.md", "THIRD_PARTY_DATA.md", "PROVENANCE.md", "CITATION.cff", "pyproject.toml"]
+TEXT_SUFFIXES = {".py", ".md", ".yaml", ".yml", ".toml", ".cff", ".txt", ".json", ".ipynb"}
+
+#: Where ``specs/`` may still be named. The two configs are byte-pinned by tests and go to the public-
+#: release history scan; the two test modules name ``specs/`` to explain why they skip it; this module
+#: names it to forbid it.
+SPECS_ALLOWED = {
+    "configs/default.yaml",
+    "configs/ml_phase.yaml",
+    "tests/test_artifact_integrity.py",
+    "tests/test_config.py",
+    "tests/test_reproducibility_docs.py",
+}
+
+
+def _chain() -> str:
+    start = README.index(CHAIN_HEADING)
+    end = README.index("\n## ", start + len(CHAIN_HEADING))
+    return README[start:end]
+
+
+def _subcommands() -> set[str]:
+    actions = [a for a in build_parser()._actions if isinstance(a, argparse._SubParsersAction)]
+    return set(actions[0].choices)
+
+
+def test_the_chain_names_only_commands_and_scripts_that_exist():
+    chain = _chain()
+    commands = set(re.findall(r"\blandrelease ([a-z][a-z-]*)\s+--config", chain))
+    scripts = set(re.findall(r"\bscripts/([A-Za-z_]+\.py)\b", chain))
+    assert commands, "the chain names no landrelease command"
+    assert commands <= _subcommands(), sorted(commands - _subcommands())
+    assert scripts, "the chain names no script"
+    assert [s for s in sorted(scripts) if not (REPO / "scripts" / s).is_file()] == []
+
+
+def test_the_chain_runs_from_acquisition_to_the_manifest_in_order():
+    chain = _chain()
+    positions = [chain.find(step) for step in CHAIN_ORDER]
+    assert -1 not in positions, [s for s, p in zip(CHAIN_ORDER, positions, strict=True) if p == -1]
+    assert positions == sorted(positions)
+
+
+def test_the_stage_list_includes_audit():
+    stages = README[README.index("Individual stages are also exposed") :]
+    assert "landrelease audit    --config $W" in stages[: stages.index("```\n\n")]
+
+
+def test_the_layout_lists_every_module():
+    layout = README[README.index("## Layout") :]
+    modules = sorted(p.name for p in (REPO / "src" / "landrelease").glob("*.py") if p.name != "__init__.py")
+    assert [m for m in modules if f"── {m}" not in layout] == []
+    assert "── styles/" in layout
+
+
+def test_the_readme_names_the_install_the_tests_need():
+    assert "uv sync --locked --all-extras" in README
+
+
+def test_SOURCE_is_described_by_its_initiating_actor_not_an_event_type():
+    row = next(line for line in README.splitlines() if "ml_phase_rs_llm_SOURCE.yaml" in line and line.startswith("|"))
+    assert "SOURCE" in row
+    assert "each with the event's type" not in row
+
+
+def _shipped_text_files() -> list[Path]:
+    files = [REPO / name for name in SHIPPED_FILES]
+    for folder in SHIPPED:
+        files += [p for p in (REPO / folder).rglob("*") if p.is_file() and p.suffix in TEXT_SUFFIXES]
+    return [p for p in files if "__pycache__" not in p.parts]
+
+
+def test_no_shipped_text_points_into_specs():
+    offenders = [
+        p.relative_to(REPO).as_posix()
+        for p in _shipped_text_files()
+        if p.relative_to(REPO).as_posix() not in SPECS_ALLOWED and "specs/" in p.read_text(encoding="utf-8")
+    ]
+    assert offenders == []
+
+
+def test_third_party_carries_the_copernicus_notice_and_liability_sentence_verbatim():
+    flat = " ".join(THIRD_PARTY.split())
+    assert (
+        '"produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH '
+        '2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved"'
+    ) in flat
+    assert (
+        '"The organisations in charge of the Copernicus programme by law or by delegation do not incur any '
+        'liability for any use of the Copernicus WorldDEM-30"'
+    ) in flat
+
+
+def test_third_party_names_every_open_dataset_a_run_fetches():
+    for name in ("Copernicus DEM GLO-30", "WorldPop", "Impact Observatory", "ESA WorldCover"):
+        assert name in THIRD_PARTY, name
+
+
+def test_third_party_states_the_terms_of_the_client_supplied_data():
+    flat = " ".join(THIRD_PARTY.split())
+    assert "## Context layers supplied by the client" in THIRD_PARTY
+    assert "are to be confirmed by the client" in flat
+    assert "© OpenStreetMap contributors" in flat
+    assert "**non-commercial** NGO access" in flat
+    assert "**Commercial use is not permitted.**" in flat
+    assert "needs their own access" in flat

@@ -86,6 +86,17 @@ libraries. Ubuntu 24.04 ships 3.12 and needs nothing special. The wheels for the
 geospatial stack (GDAL, GEOS, PROJ via pyogrio/rasterio/shapely/pyproj) are manylinux, so no
 `apt-get install libgdal-dev` is needed.
 
+`.python-version` names 3.14, the version the test suite is run on, so `uv sync` picks it; the
+lock still resolves for 3.11 and later. **To run the tests, install every extra**:
+
+```bash
+uv sync --locked --all-extras
+.venv/bin/python -m pytest -q
+```
+
+Some tests draw a figure (matplotlib, the `analysis` extra) or fit a boosting model (the
+`boosting` extra).
+
 ## Using it on your own data
 
 Clone this repository, then create one **workspace** per deployment. Everything a run reads
@@ -184,6 +195,59 @@ A config's location fixes the root: `<workspace>/configs/run.yaml` roots the run
 level up - which here would be a different deployment's workspace. Set `root:` explicitly if
 you need another layout. Every run logs the workspace it resolved to.
 
+## From inputs to a reported run
+
+One real run, in order. `W` is the run's config, `workspaces/<name>/configs/run.yaml`; every
+path below is relative to that workspace. Each step leaves a record beside what it writes, so the
+chain can be checked afterwards.
+
+```bash
+W=workspaces/<name>/configs/run.yaml
+python scripts/fetch_rasters.py --config $W --country <ISO3> --variant <constrained|unconstrained> --year <year>
+python scripts/fetch_rasters.py --config $W --rasters lulc,ndvi --lulc-year <year> --ndvi-year <year>
+python scripts/merge_hazards.py --layers <folder of the cleaned hazard layers> --out workspaces/<name>/data/interim/hazards_merged.gpkg
+python scripts/filter_layer.py --source <file> --field <field> --value <value> --out workspaces/<name>/data/interim/<layer>.geojson
+landrelease check    --config $W
+landrelease sample   --config $W
+landrelease features --config $W
+landrelease train    --config $W
+landrelease predict  --config $W
+landrelease audit    --config $W
+python scripts/describe_run.py   --config $W --revision <commit>
+python scripts/input_manifest.py --config $W --run-revision <commit of the run> --script-revision <commit checked out now>
+```
+
+1. **Inputs you hold** go into `data/raw/`: the organisations' hazard polygons, the context layers
+   and any event layer. Their sources and terms are in [`THIRD_PARTY_DATA.md`](THIRD_PARTY_DATA.md);
+   this repository holds none of them.
+2. **Inputs you fetch** — elevation and population, then land cover and NDVI — come from
+   `scripts/fetch_rasters.py` (see above). Records: `data/raw/rasters.provenance.json` and
+   `data/raw/rs/rs.provenance.json`.
+3. **One hazard layer.** `scripts/merge_hazards.py` merges the organisations' polygon layers into one,
+   with a `label_state` per record derived from each layer's own fields. It does not de-duplicate
+   overlapping polygons. Record: a `.provenance.json` sidecar beside the GeoPackage. `--dry-run`
+   prints the report and writes nothing.
+4. **A subset of a layer**, where a method config needs one: `scripts/filter_layer.py` (see above).
+   Record: its sidecar.
+5. **`check`** validates every configured layer before anything runs.
+6. **`sample`, `features`, `train`** draw the labelled points, build the feature matrix and fit the
+   models with spatial cross-validation. Record: `metrics.json` (`run_id`, the label policy, the
+   resolved inputs and the digests of the hazard layer and the boundary).
+7. **`predict`** scores the grid with the final models and, out of fold, with the fold models. It
+   writes the risk grid, the area-budget tables and the heat maps. Record: `oof_metrics.json` and
+   `areal_metrics.json`, both carrying the `run_id`.
+8. **`audit`** recomputes every number in `oof_metrics.json` from the persisted artefacts, with code
+   of its own, and exits non-zero on any difference ([`docs/metrics.md`](docs/metrics.md)).
+9. **`scripts/describe_run.py`** writes the descriptive statistics and correlation matrices of the
+   run's training data, for a report.
+10. **`scripts/input_manifest.py`** writes `data/outputs/input_manifest_<config>.json`: every input's
+    path relative to the workspace, its size and sha256, the provenance records beside the inputs,
+    the config chain, `uv.lock`'s digest and the installed package versions. Run it with the
+    environment that ran the pipeline; the manifest records that environment, not an earlier one.
+    The run's artefacts record no code revision, so the manifest records two: `--run-revision`, the
+    commit steps 6–8 ran on, and `--script-revision`, the commit checked out when the manifest is
+    written. Note the run's commit when you run it.
+
 ## Configurations
 
 Configs layer with `extends:`, resolved against the declaring file's directory. Mappings
@@ -195,7 +259,7 @@ merge key by key; lists replace wholesale.
 | `configs/ml_phase.yaml` | ML developer | the current method: random forest and logistic regression on the paper's 18-feature expanded set, with positives only from records that evidence contamination (`positive_label_states: [positive]`). Differs from the default in exactly two keys; `tests/test_config.py` asserts they do not drift apart. |
 | `configs/ml_phase_rs_lulc.yaml`, `configs/ml_phase_rs.yaml` | ML developer | the current method plus the eight land-cover shares of 2018, and plus also the three NDVI percentiles of 2020 — in the expanded set only, files under `paths.rasters`. Differ from `ml_phase.yaml` only by those rasters; `tests/test_rs_config.py` asserts it. |
 | `configs/ml_phase_rs_llm.yaml` | ML developer | `configs/ml_phase_rs.yaml` plus one vector layer from landrelease-llm's handover export: the distance to the nearest town with a reported mine-action-relevant incident, and that town's class — in the expanded set only, file under `paths.rasters`. The points are town centroids, never incident locations. Differs from `ml_phase_rs.yaml` only by that layer; `tests/test_llm_config.py` asserts it. |
-| `configs/ml_phase_rs_llm_SOURCE_mine.yaml`, `configs/ml_phase_rs_llm_SOURCE.yaml`, `configs/ml_phase_rs_llm_events.yaml` | ML developer | `configs/ml_phase_rs_llm.yaml` plus the distance to the nearest SOURCE mine-related event, to the nearest SOURCE incident, or both, each with the event's type — in the expanded set only, files under `paths.rasters`. Differ from `ml_phase_rs_llm.yaml` only by those layers; `tests/test_event_config.py` asserts it. Sources in `THIRD_PARTY_DATA.md`. |
+| `configs/ml_phase_rs_llm_SOURCE_mine.yaml`, `configs/ml_phase_rs_llm_SOURCE.yaml`, `configs/ml_phase_rs_llm_events.yaml` | ML developer | `configs/ml_phase_rs_llm.yaml` plus the distance to the nearest SOURCE mine-related event, to the nearest SOURCE incident, or both, each with the SOURCE event's SOURCE or the SOURCE incident's initiating actor (`SOURCE`) — in the expanded set only, files under `paths.rasters`. Differ from `ml_phase_rs_llm.yaml` only by those layers; `tests/test_event_config.py` asserts it. Sources in `THIRD_PARTY_DATA.md`. |
 | `workspaces/<name>/configs/run.yaml` | mine-action analyst | one deployment: `extends` the method config, then declares `paths`, `evaluation.study_areas`, `evaluation.risk_thresholds`, `evaluation.threshold` and `predict.grid_resolution_m`. |
 
 `evaluation.threshold` is the probability at or above which a cell counts as *flagged*, and it
@@ -249,6 +313,7 @@ landrelease sample   --config $W
 landrelease features --config $W
 landrelease train    --config $W [--feature-set base|expanded]
 landrelease predict  --config $W [--model random_forest]
+landrelease audit    --config $W
 ```
 
 After `train`, `scripts/describe_run.py --config $W` describes the run's training data for a report:
@@ -272,6 +337,12 @@ Outputs, all relative to the workspace:
 | `data/outputs/experiments.json` | sampling matrix, feature-set comparison, diagnostics, and the development/holdout split |
 | `data/outputs/holdout_evaluations.jsonl` | append-only record of every `--holdout` run, with a fingerprint of the settings used |
 | `data/outputs/predictions.gpkg` | risk grid with `risk`, `risk_level` and `risk_label` |
+| `data/outputs/oof_predictions.parquet` | the out-of-fold probability of every held-out sample, per model |
+| `data/outputs/oof_surface.parquet`, `data/outputs/final_surface.parquet` | every cell's score per model: out of fold, and from the models fitted on all samples |
+| `data/outputs/hazard_cells.parquet` | which hazard records lie under which cell, and how much ground |
+| `data/outputs/oof_metrics.json` | the area-budget table, the coverage curve and the threshold-free figures, out of fold — every field defined in [`docs/metrics.md`](docs/metrics.md); `landrelease audit` recomputes it |
+| `data/outputs/heatmap/` | score and area-budget class GeoTIFFs per surface and model, each with a QGIS style — see [`docs/metrics.md`](docs/metrics.md) |
+| `data/outputs/input_manifest_<config>.json` | `scripts/input_manifest.py`: every input with its digest, the config chain and the package versions |
 | `data/outputs/describe/describe_<run_id>*` | `scripts/describe_run.py`: CSV and Markdown tables, a JSON record of inputs and limits, the Spearman heat map |
 | `data/raw/rasters.provenance.json` | what `scripts/fetch_rasters.py` fetched and did to it — every field defined in [`docs/rasters-provenance.md`](docs/rasters-provenance.md) |
 | `data/raw/rs/rs.provenance.json` | the same for land cover and NDVI (`--rasters lulc,ndvi`) — defined in the same document |
@@ -374,6 +445,14 @@ landrelease/
 │   ├── models.py               # model registry + preprocessing
 │   ├── evaluation.py           # sample-level metrics, spatial CV, experiment matrix, diagnostics
 │   ├── areal.py                # metrics that need the grid: FAR per km², polygon overlap
+│   ├── grid_aggregate.py       # fine rasters aggregated onto the prediction lattice
+│   ├── records.py              # the hazard record each sample belongs to: the cross-validation groups
+│   ├── oof.py                  # out-of-fold evaluation: scores on ground training never saw
+│   ├── oof_io.py               # reading and writing the out-of-fold artefacts
+│   ├── oof_metrics.py          # coverage curve, area-budget table, threshold-free figures
+│   ├── audit.py                # recomputes oof_metrics.json from the artefacts alone
+│   ├── heatmap.py              # heat-map rasters of the final and out-of-fold surfaces, for QGIS
+│   ├── styles/                 # QGIS styles for the heat maps (score.qml, class.qml)
 │   ├── pipeline.py             # end-to-end orchestration, model artifact integrity
 │   └── cli.py                  # command-line entrypoint
 ├── parser/                     # FSD/DMA completion-report parser (.docx/.xlsx/.pdf)

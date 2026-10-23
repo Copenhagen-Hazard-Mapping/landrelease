@@ -3,11 +3,12 @@
 
 """Tests for the merged hazards layer, written before the script exists.
 
-Every expected value here is a literal, taken from `specs/2026-09-14-hazards-preparation/`:
-the precedence rule and its contradictory case from "Decisions — owner, 2026-09-14", the column
-names from "Output columns — the one place they are named", the per-layer field names from "Label
-mapping per layer", and the report's contents from "Group 1 — scope". Nothing is restated from
-memory, and no expected value is computed by the code under test.
+Every expected value here is a literal, taken from the requirements of the hazards-preparation phase
+(the owner's working notes of 2026-09-14, not shipped): the precedence rule and its contradictory
+case from "Decisions — owner, 2026-09-14", the column names from "Output columns — the one place
+they are named", the per-layer field names from "Label mapping per layer", and the report's contents
+from "Group 1 — scope". Nothing is restated from memory, and no expected value is computed by the
+code under test.
 
 **Synthetic polygons only.** They are built as axis-aligned rectangles in EPSG:6933, the CRS the
 report measures in, and handed to the script in EPSG:4326 as the real layers are. A rectangle whose

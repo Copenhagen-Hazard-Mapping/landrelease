@@ -3,7 +3,7 @@
 
 """Out-of-fold evaluation, group 2: which fold model scores each grid cell, and the surface it makes.
 
-The rule, as the owner decided it (``specs/2026-10-19-oof-evaluation/requirements.md``, "Decided"):
+The rule, as the owner decided it on 2026-10-19 for the out-of-fold evaluation:
 record first; records of several folds take the fold of the record with the largest intersection
 in the cell (``mixed``); then the cell's own block; then the nearest block holding samples, ties by
 block index; a rule pointing at a skipped fold leaves the cell unassessed. Exactly one fold model

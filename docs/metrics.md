@@ -252,6 +252,17 @@ earlier run would otherwise sit under the same name. It also checks every heat m
 raster's `run_id` tag, and per class raster the pixels of classes 1–4 against the cell counts of the
 1, 2, 5 and 10 % budgets.
 
+### Which model a run reports
+
+When a run enables several tabular models, the one it reports is chosen from this file by a rule
+fixed on 19 October 2026, before any out-of-fold result existed: **the highest mean of
+`positive_area_covered_share` over the four `budget` rows of `table` (1, 2, 5 and 10 %), a tie
+broken by the higher `threshold_free.pr_auc`.** A tie is equality of the means computed from the
+stored values. No command applies the rule yet; it reads nothing but this file, so anyone holding
+the file can apply it again. The out-of-fold files hold every model, but `predictions.gpkg` and
+`areal_metrics.json` hold one: the model named by `predict --model`, by default the first enabled.
+If the rule chooses another, `predict` is run again with `--model <name>`.
+
 ## Heat maps — `heatmap/`, beside `predictions.gpkg`
 
 For each surface — `final`, the models fitted on all samples (`final_surface.parquet`, every enabled

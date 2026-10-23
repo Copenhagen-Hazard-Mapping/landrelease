@@ -18,7 +18,8 @@ The sidecar's ``sha256`` is of the GeoPackage file alone, so it is only meaningf
 beside it: a GeoPackage left in SQLite WAL mode (QGIS sets it on opening) takes writes into the
 ``-wal`` file, and the main file's digest then describes a layer it does not hold.
 
-See ``specs/2026-09-14-hazards-preparation/requirements.md`` for the rule and the column names.
+The precedence rule is stated where it is applied (the function that derives one record's
+``label_state``); the column names are fixed by ``tests/test_merge_hazards.py``.
 """
 
 from __future__ import annotations
