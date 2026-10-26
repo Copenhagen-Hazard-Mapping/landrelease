@@ -452,6 +452,7 @@ landrelease/
 │   ├── oof_metrics.py          # coverage curve, area-budget table, threshold-free figures
 │   ├── audit.py                # recomputes oof_metrics.json from the artefacts alone
 │   ├── heatmap.py              # heat-map rasters of the final and out-of-fold surfaces, for QGIS
+│   ├── explain.py              # per-cell path contributions of the random forest, and their sentences
 │   ├── styles/                 # QGIS styles for the heat maps (score.qml, class.qml)
 │   ├── pipeline.py             # end-to-end orchestration, model artifact integrity
 │   └── cli.py                  # command-line entrypoint

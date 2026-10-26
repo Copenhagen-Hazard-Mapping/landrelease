@@ -1,0 +1,255 @@
+# Copyright 2026 Copenhagen Hazard Mapping and GeoLambda GmbH
+# SPDX-License-Identifier: Apache-2.0
+
+"""Per-cell path contributions of a random forest, and the words they are reported in.
+
+For each tree, the positive-class share at the root is that tree's bias. Every split on a cell's
+decision path credits the change in the positive share, from parent to child, to the column the parent
+splits on. The forest's bias and contributions are the means over its trees, so **bias + the sum of a
+cell's contributions equals the forest's score for that cell**. This is the path attribution usually
+credited to Saabas. It is not a Shapley value, and it is named "path contributions" everywhere.
+
+Contributions are computed on the encoded columns and summed back to the input feature: a categorical's
+one-hot columns to that categorical. The decided groups of correlated features are then summed into one
+group each (:data:`GROUPS`).
+
+Pure functions: no I/O, no ``Config``. Choosing cells, reading models and writing layers is the job of
+``scripts/explain_cells.py``. Nothing here explains a cause on the ground, and nothing here produces a
+Shapley value.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+import numpy as np
+import pandas as pd
+from scipy import sparse
+from sklearn.compose import ColumnTransformer
+from sklearn.ensemble import RandomForestClassifier
+
+from landrelease.models import Model
+from landrelease.oof_metrics import BUDGETS
+
+#: The method's name in every output and document.
+METHOD = "path contributions"
+
+#: What the method does not show, stated wherever its results are.
+LIMITS = (
+    (
+        "Path contributions (Saabas) are not Shapley values, and they are known to over-credit features "
+        "split near the leaves."
+    ),
+    "They explain the model's score, not causes on the ground.",
+    (
+        "Correlated features are read as groups: the NDVI 2020 percentiles, and the distances to education, "
+        "health and financial services."
+    ),
+    "A missing value the model imputed is credited to its feature.",
+    "The score is a contamination probability from a model: decision support, not survey evidence.",
+    "A cell outside the budget is not cleared, and low risk is not cleared.",
+)
+
+#: The decided groups of correlated features (A4, Spearman), each summed into one column.
+GROUPS: dict[str, tuple[str, ...]] = {
+    "group_ndvi2020": ("ndvi2020_p10", "ndvi2020_p50", "ndvi2020_p90"),
+    "group_services": ("dist_education", "dist_health", "dist_financial"),
+}
+
+_LAND_COVER = ("water", "trees", "flooded_vegetation", "crops", "built_area", "bare_ground", "snow_ice", "rangeland")
+
+#: Plain-language labels, one per input feature and group. AOAV-derived features are named, never valued.
+LABELS: dict[str, str] = {
+    "dist_buildings": "distance to buildings",
+    "dist_roads": "distance to roads",
+    "dist_waterways": "distance to waterways",
+    "dist_border": "distance to the national border",
+    "dist_financial": "distance to financial services",
+    "dist_education": "distance to education facilities",
+    "dist_airports": "distance to airport features",
+    "dist_health": "distance to health facilities",
+    "dist_control_areas": "distance to areas of control",
+    "dist_conflicts": "distance to recorded conflict events",
+    "conflict_deaths": "deaths at the nearest recorded conflict event",
+    "dist_aoav_mine": "distance to towns with reported mine-related incidents",
+    "elevation": "elevation",
+    "slope": "slope",
+    "population": "population",
+    **{f"lulc2018_{name}": f"land cover 2018: {name.replace('_', ' ')}" for name in _LAND_COVER},
+    "ndvi2020_p10": "vegetation (NDVI 2020, 10th percentile)",
+    "ndvi2020_p50": "vegetation (NDVI 2020, median)",
+    "ndvi2020_p90": "vegetation (NDVI 2020, 90th percentile)",
+    "cat_education": "type of the nearest education facility",
+    "cat_airports": "type of the nearest airport feature",
+    "cat_health": "type of the nearest health facility",
+    "cat_control_areas": "authority of the nearest area of control",
+    "cat_aoav_mine": "type of the nearest town-level mine-related incident",
+    "group_ndvi2020": "vegetation (NDVI 2020)",
+    "group_services": "distance to services (education, health, financial)",
+}
+
+
+@dataclass(frozen=True)
+class PathContributions:
+    """A forest's bias and each cell's contributions, both in units of the score (0-1).
+
+    ``by_feature`` has one row per cell, indexed like the input frame, and one column per input feature in
+    the model's spec order. An input feature the model never saw (dropped as all-missing) is all zero.
+    """
+
+    bias: float
+    by_feature: pd.DataFrame
+
+
+def path_contributions(model: Model, X: pd.DataFrame) -> PathContributions:
+    """Bias and per-feature contributions of ``model``'s random forest for the cells in ``X``.
+
+    Memory grows with cells × trees × path length (the decision-path indicator), so a caller with many
+    cells passes them in chunks. Raises ``TypeError`` for any estimator that is not a random forest.
+    """
+    forest = model.estimator
+    if not isinstance(forest, RandomForestClassifier):
+        raise TypeError(
+            f"path contributions are implemented for a random forest only; got {type(forest).__name__}. "
+            "Explain the random_forest model, or leave this model unexplained."
+        )
+    owners = encoded_owners(model.preprocessor)
+    if len(owners) != forest.n_features_in_:
+        raise ValueError(
+            f"the preprocessor yields {len(owners)} columns but the forest was fitted on {forest.n_features_in_}"
+        )
+    matrix = model.preprocessor.transform(X[model.spec.columns])
+    indicator, node_ptr = forest.decision_path(matrix)
+    deltas, bias = _node_deltas(forest, int(node_ptr[-1]))
+    encoded = np.asarray((indicator @ deltas).todense()) / len(forest.estimators_)
+    to_input = _owner_matrix(owners, model.spec.columns)
+    return PathContributions(bias, pd.DataFrame(encoded @ to_input, index=X.index, columns=model.spec.columns))
+
+
+def encoded_owners(preprocessor: ColumnTransformer) -> list[str]:
+    """The input feature each encoded column comes from, in the encoded order.
+
+    A numeric the median imputer dropped (all missing at fit) has no encoded column; a categorical owns one
+    column per category it was fitted on.
+    """
+    owners: list[str] = []
+    for name, transformer, columns in preprocessor.transformers_:
+        if name == "remainder" or transformer == "drop":
+            continue
+        if name == "num":
+            owners.extend(str(column) for column in transformer.get_feature_names_out(columns))
+        elif name == "cat":
+            encoder = transformer.named_steps["onehot"]
+            for column, categories in zip(columns, encoder.categories_, strict=True):
+                owners.extend([column] * len(categories))
+        else:
+            raise ValueError(f"unknown preprocessing step {name!r}; expected 'num' or 'cat'")
+    return owners
+
+
+def _node_deltas(forest: RandomForestClassifier, n_nodes: int) -> tuple[sparse.csr_matrix, float]:
+    """Each node's change in positive share against its parent, at (node, parent's split column).
+
+    Rows run over the nodes of all trees, in the order of ``decision_path``'s indicator columns. Root rows
+    stay empty: the roots' shares are the bias, the mean over trees returned beside the matrix.
+    """
+    positive = list(forest.classes_).index(1)
+    rows, cols, values, roots = [], [], [], []
+    offset = 0
+    for tree in forest.estimators_:
+        structure = tree.tree_
+        counts = structure.value[:, 0, :]
+        share = counts[:, positive] / counts.sum(axis=1)
+        parents = np.flatnonzero(structure.children_left != -1)
+        for children in (structure.children_left[parents], structure.children_right[parents]):
+            rows.append(children + offset)
+            cols.append(structure.feature[parents])
+            values.append(share[children] - share[parents])
+        roots.append(share[0])
+        offset += structure.node_count
+    shape = (n_nodes, forest.n_features_in_)
+    matrix = sparse.csr_matrix((np.concatenate(values), (np.concatenate(rows), np.concatenate(cols))), shape=shape)
+    return matrix, float(np.mean(roots))
+
+
+def _owner_matrix(owners: Sequence[str], features: Sequence[str]) -> np.ndarray:
+    """A 0/1 matrix summing encoded columns (rows) into their input features (columns)."""
+    position = {feature: j for j, feature in enumerate(features)}
+    matrix = np.zeros((len(owners), len(features)))
+    matrix[np.arange(len(owners)), [position[owner] for owner in owners]] = 1.0
+    return matrix
+
+
+def group_contributions(by_feature: pd.DataFrame) -> pd.DataFrame:
+    """Sum the members of each group in :data:`GROUPS` into the group, appended after the other columns.
+
+    A group none of whose members is present is left out; the members present are summed.
+    """
+    out = by_feature.copy()
+    for group, members in GROUPS.items():
+        present = [member for member in members if member in out.columns]
+        if not present:
+            continue
+        out[group] = out[present].sum(axis=1)
+        out = out.drop(columns=present)
+    return out
+
+
+def top_three(contributions: pd.DataFrame) -> pd.DataFrame:
+    """Per row, the three columns with the largest absolute contribution, ties broken by name.
+
+    Returns ``top1``-``top3`` (column names) and ``top1_contribution``-``top3_contribution`` (signed values).
+    """
+    if contributions.shape[1] < 3:
+        names = ", ".join(repr(name) for name in contributions.columns)
+        raise ValueError(f"top_three needs at least 3 columns; got {contributions.shape[1]}: {names}")
+    names = sorted(contributions.columns)
+    values = contributions[names].to_numpy(dtype="float64")
+    order = np.argsort(-np.abs(values), axis=1, kind="stable")[:, :3]
+    picked = np.asarray(names, dtype=object)[order]
+    signed = np.take_along_axis(values, order, axis=1)
+    out = pd.DataFrame(index=contributions.index)
+    for k in range(3):
+        out[f"top{k + 1}"] = picked[:, k]
+    for k in range(3):
+        out[f"top{k + 1}_contribution"] = signed[:, k]
+    return out
+
+
+def label(name: str) -> str:
+    """The plain-language label of a feature or group; ``KeyError`` naming it if there is none."""
+    try:
+        return LABELS[name]
+    except KeyError:
+        raise KeyError(f"no plain-language label for {name!r}; add one to explain.LABELS") from None
+
+
+def sentence(rank: int, n_explained: int, budget: float, budget_class: int, top: Sequence[tuple[str, float]]) -> str:
+    """One cell's explanation in words: its rank in the budget, its class, and the direction of its top three.
+
+    ``budget`` and the class's budget are shares (0.10 is 10 %). Contributions give only a direction; no
+    value of any feature appears.
+    """
+    if not 1 <= budget_class <= len(BUDGETS):
+        raise ValueError(
+            f"budget class {budget_class} is outside the budgets: classes 1-{len(BUDGETS)} are the "
+            f"{', '.join(_percent(b) for b in BUDGETS)} budgets, and only cells inside them are explained"
+        )
+    parts = "; ".join(f"{label(name)} {_direction(value)}" for name, value in top)
+    return (
+        f"Ranked {rank:,} of {n_explained:,} in the {_percent(budget)} budget "
+        f"({_percent(BUDGETS[budget_class - 1])} class). Path contributions: {parts}."
+    )
+
+
+def _percent(share: float) -> str:
+    return f"{share * 100:g} %"
+
+
+def _direction(value: float) -> str:
+    if value > 0:
+        return "raises the score"
+    if value < 0:
+        return "lowers the score"
+    return "leaves the score unchanged"
