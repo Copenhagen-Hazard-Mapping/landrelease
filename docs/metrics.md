@@ -317,6 +317,41 @@ scorer invites the reader to assume the wrong one:
 | `computed_on` | which rows, in words — the held-out half of each cross-validation fold, or a single blocked holdout. Importances measured on training rows would measure memorisation instead. |
 | `units` | what the value is: the mean drop in the scorer when the column is shuffled. |
 
+## Per-cell path contributions
+
+`scripts/explain_cells.py` explains the score `predictions.gpkg` maps, for the cells inside an area
+budget, ranked as the heat maps rank them. The method is **path contributions** of the random forest.
+For each tree, the positive-class share at the root is the tree's bias. Each split on a cell's decision
+path credits the change in the positive share, from parent to child, to the feature the parent splits
+on. The forest's values are the means over its trees, so **bias + the sum of a cell's contributions is
+its score**. The script refuses unless that sum, and the recomputed score, equal the mapped `risk` to
+1e-12 for every explained cell.
+
+Contributions are summed back to the input feature: a categorical's one-hot columns to the categorical.
+Two groups of correlated features are reported as groups: `group_ndvi2020` (the three NDVI 2020
+percentiles) and `group_services` (the distances to education, health and financial services).
+
+`explanations_<config>.gpkg`, one point per explained cell:
+
+| field | meaning |
+|---|---|
+| `cell_id`, `risk` | the cell and its mapped score, as in `predictions.gpkg` |
+| `budget_rank` | 1 for the highest score; ties by cell id |
+| `budget_class` | 1–4: inside the 1, 2, 5 or 10 % budget, equal to the heat map's class |
+| `bias` | the forest's mean root share, the same for every cell |
+| `top1`–`top3`, `top1_contribution`–`top3_contribution` | the features or groups with the largest absolute contribution (ties by name), with signed values in score units |
+| `sentence` | the rank, the budget and class, and each of the three with its direction ("raises the score", "lowers the score") |
+
+No feature value is written. The layer metadata and `explanations_<config>.json` carry the run id, the
+model, the budget, the method and the limits below. The JSON also carries `ranking`: per feature or
+group, the mean absolute contribution over the explained cells.
+
+**Limits.** Path contributions are not Shapley values, and they are known to over-credit features split
+near the leaves. They explain the model's score, not causes on the ground. Correlated features share
+credit, so they are read as groups. A missing value the model imputed is credited to its feature. The
+score is a contamination probability from a model: decision support, not survey evidence. A cell outside
+the budget is not cleared, and low risk is not cleared.
+
 ## References
 
 - Cirillo, Solmaz, Peng, Bizer, Jebens (2024). *Desk-AId: Humanitarian Aid Landmine Desk

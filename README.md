@@ -213,6 +213,7 @@ landrelease features --config $W
 landrelease train    --config $W
 landrelease predict  --config $W
 landrelease audit    --config $W
+python scripts/explain_cells.py  --config $W [--budget 0.10] [--sample <n>]
 python scripts/describe_run.py   --config $W --revision <commit>
 python scripts/input_manifest.py --config $W --run-revision <commit of the run> --script-revision <commit checked out now>
 ```
@@ -238,9 +239,16 @@ python scripts/input_manifest.py --config $W --run-revision <commit of the run> 
    `areal_metrics.json`, both carrying the `run_id`.
 8. **`audit`** recomputes every number in `oof_metrics.json` from the persisted artefacts, with code
    of its own, and exits non-zero on any difference ([`docs/metrics.md`](docs/metrics.md)).
-9. **`scripts/describe_run.py`** writes the descriptive statistics and correlation matrices of the
+9. **`scripts/explain_cells.py`** explains the mapped score of the cells inside an area budget (10 %
+   by default) with **path contributions** of the random forest: per cell its rank, its heat-map class,
+   the three features or groups that move its score most, with their direction, and a sentence. It
+   recomputes those cells' features, and refuses unless every explained score equals the mapped `risk`
+   to 1e-12. No feature value is written. `--sample <n>` explains only the n best-ranked cells, to time
+   a run. Writes `data/outputs/explanations_<config>.gpkg` and `.json`; method and limits in
+   [`docs/metrics.md`](docs/metrics.md), "Per-cell path contributions".
+10. **`scripts/describe_run.py`** writes the descriptive statistics and correlation matrices of the
    run's training data, for a report.
-10. **`scripts/input_manifest.py`** writes `data/outputs/input_manifest_<config>.json`: every input's
+11. **`scripts/input_manifest.py`** writes `data/outputs/input_manifest_<config>.json`: every input's
     path relative to the workspace, its size and sha256, the provenance records beside the inputs,
     the config chain, `uv.lock`'s digest and the installed package versions. Run it with the
     environment that ran the pipeline; the manifest records that environment, not an earlier one.
@@ -342,6 +350,7 @@ Outputs, all relative to the workspace:
 | `data/outputs/hazard_cells.parquet` | which hazard records lie under which cell, and how much ground |
 | `data/outputs/oof_metrics.json` | the area-budget table, the coverage curve and the threshold-free figures, out of fold — every field defined in [`docs/metrics.md`](docs/metrics.md); `landrelease audit` recomputes it |
 | `data/outputs/heatmap/` | score and area-budget class GeoTIFFs per surface and model, each with a QGIS style — see [`docs/metrics.md`](docs/metrics.md) |
+| `data/outputs/explanations_<config>.gpkg`, `.json` | `scripts/explain_cells.py`: per-cell path contributions for the cells inside an area budget, and their ranking by feature and group — see [`docs/metrics.md`](docs/metrics.md) |
 | `data/outputs/input_manifest_<config>.json` | `scripts/input_manifest.py`: every input with its digest, the config chain and the package versions |
 | `data/outputs/describe/describe_<run_id>*` | `scripts/describe_run.py`: CSV and Markdown tables, a JSON record of inputs and limits, the Spearman heat map |
 | `data/raw/rasters.provenance.json` | what `scripts/fetch_rasters.py` fetched and did to it — every field defined in [`docs/rasters-provenance.md`](docs/rasters-provenance.md) |

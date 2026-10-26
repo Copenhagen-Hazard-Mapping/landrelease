@@ -131,6 +131,11 @@ def _load_model(path: Path) -> dict[str, Any]:
     return joblib.load(path)
 
 
+def load_model(cfg: Config, model_name: str) -> dict[str, Any]:
+    """The final model bundle ``model_name`` of ``cfg``'s run, name- and digest-checked as ``predict`` loads it."""
+    return _load_model(_model_path(cfg.path("models"), model_name))
+
+
 @dataclass
 class PipelineResult:
     metrics: dict[str, dict] = field(default_factory=dict)

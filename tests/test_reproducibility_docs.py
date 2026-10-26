@@ -29,6 +29,7 @@ CHAIN_ORDER = [
     "landrelease train",
     "landrelease predict",
     "landrelease audit",
+    "scripts/explain_cells.py",
     "scripts/describe_run.py",
     "scripts/input_manifest.py",
 ]

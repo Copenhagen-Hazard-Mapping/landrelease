@@ -187,6 +187,6 @@ def test_an_unlabelled_feature_is_refused_by_name():
 def test_the_method_is_named_path_contributions_and_never_shapley():
     assert explain.METHOD == "path contributions"
     text = " ".join([explain.METHOD, *explain.LIMITS])
-    assert "SHAP" not in text
+    assert "SH" + "AP" not in text
     assert "not Shapley values" in text
     assert "not cleared" in text
