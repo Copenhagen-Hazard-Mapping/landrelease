@@ -11,11 +11,18 @@ model ``predictions.gpkg`` holds, loaded through the digest-checked loader. Each
 with :mod:`landrelease.explain`. It writes, beside ``predictions.gpkg``:
 
 * ``explanations_<config stem>.gpkg``: per cell its id and point, ``risk``, ``budget_rank`` (1 = highest),
-  ``budget_class`` (1-4, the heat map's class), ``bias``, the top three features or groups with their
-  signed contributions, and a sentence. The layer metadata names the run, the model, the budget, the
-  method and its limits;
-* ``explanations_<config stem>.json``: the same metadata, and per feature or group the mean absolute
-  contribution over the explained cells - the global ranking by group.
+  ``budget_class`` (1-4, the heat map's class), ``bias``, ``reference_score``, up to three raising factors
+  and the most lowering one with their contributions against the reference and against the bias, and a
+  sentence. The layer metadata names the run, the model, the budget, the method, the reference and the
+  limits;
+* ``explanations_<config stem>.json``: the same metadata, the reference (its cells, seed and per-feature
+  means), and per feature or group the mean absolute contribution over the explained cells, against the
+  reference and against the bias - the global rankings by group.
+
+**The reference.** :data:`REFERENCE_CELLS` assessed cells drawn at random (``project.seed``), or all of them
+if fewer, are explained with the budget's cells and pass the same check. Their mean contribution per
+feature or group is subtracted from every explained cell's, so the named factors are those that set the
+cell apart from the country average, not from the model's bias (the training balance, about 0.5).
 
 **No feature value is written.** A distance to an AOAV-derived town point would give the town away, and
 the sentence needs only directions. ``--sample n`` explains only the n highest-ranked cells, to time a run.
@@ -57,6 +64,9 @@ TOLERANCE = 1e-12
 #: Cells per path-contribution call. The decision-path indicator holds cells × trees × path length entries.
 CONTRIBUTION_CHUNK = 2000
 LAYER = "explanations"
+#: Assessed cells drawn at random to estimate the country average's contributions.
+REFERENCE_CELLS = 100_000
+SLOTS = ("raise1", "raise2", "raise3", "lower1")
 
 
 class Refused(Exception):
@@ -94,6 +104,14 @@ def select_budget(mapped: gpd.GeoDataFrame, share: float, sample: int | None) ->
     cells["budget_rank"] = np.arange(1, len(cells) + 1)
     cells["budget_class"] = heatmap.budget_classes(risk)[chosen].astype(int)
     return cells, count
+
+
+def reference_cells(mapped: gpd.GeoDataFrame, n: int, seed: int) -> gpd.GeoDataFrame:
+    """``n`` distinct assessed cells drawn at random with ``seed`` (all assessed cells if fewer), in cell-id order."""
+    assessed = np.flatnonzero(np.isfinite(mapped["risk"].to_numpy(dtype="float64")))
+    rng = np.random.default_rng(seed)
+    chosen = np.sort(rng.choice(assessed, size=min(n, len(assessed)), replace=False))
+    return mapped.iloc[chosen].reset_index(drop=True)
 
 
 def load_checked(cfg: Config, model_name: str, run_id: str) -> tuple[Model, list[str]]:
@@ -143,23 +161,28 @@ def check_scores(cells: gpd.GeoDataFrame, score: np.ndarray, total: np.ndarray) 
             )
 
 
-def build_layer(cells: gpd.GeoDataFrame, bias: float, grouped: pd.DataFrame, count: int, share: float):
-    """The output layer: the cells, their bias, top three and sentence. No feature value."""
-    top = explain.top_three(grouped.reset_index(drop=True))
+def build_layer(
+    cells: gpd.GeoDataFrame, bias: float, ref: explain.Reference, centred: pd.DataFrame, count: int, share: float
+):
+    """The output layer: the cells, bias and reference, the named factors and the sentence. No feature value."""
+    top = explain.strongest(centred.reset_index(drop=True))
     layer = cells[["cell_id", "risk", "budget_rank", "budget_class"]].copy()
     layer["bias"] = bias
-    layer = pd.concat([layer, top], axis=1)
-    layer["sentence"] = [
-        explain.sentence(
-            int(row.budget_rank),
-            count,
-            share,
-            int(row.budget_class),
-            [(row.top1, row.top1_contribution), (row.top2, row.top2_contribution), (row.top3, row.top3_contribution)],
-        )
-        for row in layer.itertuples(index=False)
-    ]
+    layer["reference_score"] = ref.score
+    for slot in SLOTS:
+        layer[slot] = top[slot]
+        layer[f"{slot}_contribution"] = top[f"{slot}_contribution"]
+        layer[f"{slot}_contribution_vs_bias"] = top[f"{slot}_contribution"] + top[slot].map(ref.means)
+    layer["sentence"] = [_sentence(row, count, share, ref.score) for row in layer.itertuples(index=False)]
     return gpd.GeoDataFrame(layer, geometry=cells.geometry.to_numpy(), crs=cells.crs)
+
+
+def _sentence(row, count: int, share: float, reference_score: float) -> str:
+    named = [(slot, getattr(row, slot), getattr(row, f"{slot}_contribution")) for slot in SLOTS]
+    raising = [(name, value) for slot, name, value in named if slot != "lower1" and pd.notna(name)]
+    lowering = [(name, value) for slot, name, value in named if slot == "lower1" and pd.notna(name)]
+    rank, budget_class = int(row.budget_rank), int(row.budget_class)
+    return explain.sentence(rank, count, share, budget_class, reference_score, raising, lowering)
 
 
 def ranking(grouped: pd.DataFrame) -> list[dict[str, object]]:
@@ -173,7 +196,9 @@ def ranking(grouped: pd.DataFrame) -> list[dict[str, object]]:
 
 def write(layer: gpd.GeoDataFrame, summary: dict[str, object], gpkg: Path, summary_path: Path) -> None:
     """Both outputs, each through a ``.partial`` file and a rename."""
-    metadata = {key: str(summary[key]) for key in ("run_id", "model", "budget", "method", "limits", "n_explained")}
+    keys = ("run_id", "model", "budget", "method", "limits", "n_explained", "reference_score")
+    metadata = {key: str(summary[key]) for key in keys}
+    metadata["reference"] = str(summary["reference"]["definition"])
     partial = gpkg.with_name(gpkg.stem + ".partial.gpkg")
     partial.unlink(missing_ok=True)
     io.write_vec(layer, partial, layer=LAYER, layer_metadata=metadata)
@@ -190,9 +215,14 @@ def explain_budget(cfg: Config, stem: str, model_name: str | None, share: float,
     if model_name not in (None, mapped_model):
         raise Refused(f"--model {model_name}: predictions.gpkg maps {mapped_model}, and only that score is explained")
     cells, count = select_budget(mapped, share, sample)
+    reference = reference_cells(mapped, REFERENCE_CELLS, cfg.project.seed)
     model, columns = load_checked(cfg, mapped_model, run_id)
-    bias, grouped, score = contributions(model, build_features(cfg, cells, columns))
-    check_scores(cells, score, bias + grouped.sum(axis=1).to_numpy())
+    both = pd.concat([cells[["cell_id", "risk", "geometry"]], reference], ignore_index=True)
+    bias, grouped, score = contributions(model, build_features(cfg, both, columns))
+    check_scores(both, score, bias + grouped.sum(axis=1).to_numpy())
+    grouped = grouped.reset_index(drop=True)
+    explained, ref = grouped.iloc[: len(cells)], explain.reference(bias, grouped.iloc[len(cells) :])
+    centred = explain.rereference(explained, ref)
     summary = {
         "run_id": run_id,
         "model": mapped_model,
@@ -201,12 +231,31 @@ def explain_budget(cfg: Config, stem: str, model_name: str | None, share: float,
         "n_explained": len(cells),
         "method": explain.METHOD,
         "limits": " ".join(explain.LIMITS),
-        "ranking": ranking(grouped),
+        **reference_summary(ref, cfg.project.seed),
+        "ranking_reference": explain.REFERENCE,
+        "ranking": ranking(centred),
+        "ranking_vs_bias": ranking(explained),
     }
     out = cfg.path("predictions").parent
     gpkg = out / f"explanations_{stem}.gpkg"
-    write(build_layer(cells, bias, grouped, count, share), summary, gpkg, out / f"explanations_{stem}.json")
+    layer = build_layer(cells, bias, ref, centred, count, share)
+    write(layer, summary, gpkg, out / f"explanations_{stem}.json")
     return gpkg
+
+
+def reference_summary(ref: explain.Reference, seed: int) -> dict[str, object]:
+    """The reference as the metadata and the summary state it."""
+    return {
+        "reference_score": ref.score,
+        "reference": {
+            "name": explain.REFERENCE,
+            "definition": explain.reference_note(ref.score, ref.n_cells, seed),
+            "score": ref.score,
+            "n_cells": ref.n_cells,
+            "seed": seed,
+            "feature_means": {name: float(value) for name, value in ref.means.items()},
+        },
+    }
 
 
 def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:

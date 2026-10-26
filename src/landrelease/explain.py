@@ -13,6 +13,11 @@ Contributions are computed on the encoded columns and summed back to the input f
 one-hot columns to that categorical. The decided groups of correlated features are then summed into one
 group each (:data:`GROUPS`).
 
+The bias is the training balance (about 0.5 for balanced samples), far above most scores on the map, so
+contributions are re-referenced to **the country average** before they are put into words: each feature's
+mean contribution over a sample of assessed cells is subtracted (:func:`reference`, :func:`rereference`),
+and a cell's re-referenced contributions sum to its score minus that sample's mean score.
+
 Pure functions: no I/O, no ``Config``. Choosing cells, reading models and writing layers is the job of
 ``scripts/explain_cells.py``. Nothing here explains a cause on the ground, and nothing here produces a
 Shapley value.
@@ -50,6 +55,15 @@ LIMITS = (
     "The score is a contamination probability from a model: decision support, not survey evidence.",
     "A cell outside the budget is not cleared, and low risk is not cleared.",
 )
+
+#: What the re-referenced contributions are compared with, in every output.
+REFERENCE = "the country average"
+
+#: The smallest lowering contribution (score units, against the reference) that is named; smaller ones are noise.
+LOWERING_MINIMUM = 0.001
+
+#: The heat-map legend's class labels (``styles/class.qml``), copied exactly so the map tip matches the legend.
+CLASS_LABELS = ("top 1 % of area by model rank", "1-2 %", "2-5 %", "5-10 %")
 
 #: The decided groups of correlated features (A4, Spearman), each summed into one column.
 GROUPS: dict[str, tuple[str, ...]] = {
@@ -100,6 +114,15 @@ class PathContributions:
 
     bias: float
     by_feature: pd.DataFrame
+
+
+@dataclass(frozen=True)
+class Reference:
+    """The mean contribution per feature or group over a set of reference cells, and their mean score."""
+
+    score: float
+    means: pd.Series
+    n_cells: int
 
 
 def path_contributions(model: Model, X: pd.DataFrame) -> PathContributions:
@@ -196,25 +219,38 @@ def group_contributions(by_feature: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def top_three(contributions: pd.DataFrame) -> pd.DataFrame:
-    """Per row, the three columns with the largest absolute contribution, ties broken by name.
+def reference(bias: float, contributions: pd.DataFrame) -> Reference:
+    """The reference cells' mean contribution per column; bias + their sum is the cells' mean score."""
+    means = contributions.mean()
+    return Reference(score=float(bias + means.sum()), means=means, n_cells=len(contributions))
 
-    Returns ``top1``-``top3`` (column names) and ``top1_contribution``-``top3_contribution`` (signed values).
+
+def rereference(contributions: pd.DataFrame, ref: Reference) -> pd.DataFrame:
+    """Contributions against ``ref``: per row they sum to the cell's score minus ``ref.score``."""
+    return contributions - ref.means[contributions.columns]
+
+
+def strongest(contributions: pd.DataFrame, n_raise: int = 3) -> pd.DataFrame:
+    """Per row, up to ``n_raise`` raising columns, largest first, and the one most lowering; ties by name.
+
+    Returns ``raise1``... and ``lower1`` (column names) with ``<slot>_contribution`` (signed values). Only a
+    positive contribution is named as raising, and only one of at most ``-LOWERING_MINIMUM`` as lowering;
+    an unfilled slot is empty (a missing name, value NaN).
     """
-    if contributions.shape[1] < 3:
-        names = ", ".join(repr(name) for name in contributions.columns)
-        raise ValueError(f"top_three needs at least 3 columns; got {contributions.shape[1]}: {names}")
     names = sorted(contributions.columns)
     values = contributions[names].to_numpy(dtype="float64")
-    order = np.argsort(-np.abs(values), axis=1, kind="stable")[:, :3]
-    picked = np.asarray(names, dtype=object)[order]
-    signed = np.take_along_axis(values, order, axis=1)
     out = pd.DataFrame(index=contributions.index)
-    for k in range(3):
-        out[f"top{k + 1}"] = picked[:, k]
-    for k in range(3):
-        out[f"top{k + 1}_contribution"] = signed[:, k]
-    return out
+    raising = np.argsort(-values, axis=1, kind="stable")[:, :n_raise]
+    lowering = np.argsort(values, axis=1, kind="stable")[:, :1]
+    slots = [(f"raise{k + 1}", raising[:, k], 1.0, 0.0) for k in range(raising.shape[1])]
+    slots.append(("lower1", lowering[:, 0], -1.0, LOWERING_MINIMUM))
+    for slot, column, sign, minimum in slots:
+        picked = values[np.arange(len(values)), column]
+        named = (sign * picked > 0) & (sign * picked >= minimum)
+        out[slot] = np.where(named, np.asarray(names, dtype=object)[column], None)
+        out[f"{slot}_contribution"] = np.where(named, picked, np.nan)
+    order = [slot for slot, *_ in slots]
+    return out[[*order, *(f"{slot}_contribution" for slot in order)]]
 
 
 def label(name: str) -> str:
@@ -225,31 +261,52 @@ def label(name: str) -> str:
         raise KeyError(f"no plain-language label for {name!r}; add one to explain.LABELS") from None
 
 
-def sentence(rank: int, n_explained: int, budget: float, budget_class: int, top: Sequence[tuple[str, float]]) -> str:
-    """One cell's explanation in words: its rank in the budget, its class, and the direction of its top three.
+def sentence(
+    rank: int,
+    n_explained: int,
+    budget: float,
+    budget_class: int,
+    reference_score: float,
+    raising: Sequence[tuple[str, float]],
+    lowering: Sequence[tuple[str, float]],
+) -> str:
+    """One cell's explanation in words: rank, budget, heat-map class, and its factors against the reference.
 
-    ``budget`` and the class's budget are shares (0.10 is 10 %). Contributions give only a direction; no
-    value of any feature appears.
+    ``raising`` and ``lowering`` are the named factors, strongest first, as :func:`strongest` picks them.
+    Only names appear: no value of any feature, and no contribution.
     """
     if not 1 <= budget_class <= len(BUDGETS):
         raise ValueError(
             f"budget class {budget_class} is outside the budgets: classes 1-{len(BUDGETS)} are the "
             f"{', '.join(_percent(b) for b in BUDGETS)} budgets, and only cells inside them are explained"
         )
-    parts = "; ".join(f"{label(name)} {_direction(value)}" for name, value in top)
     return (
-        f"Ranked {rank:,} of {n_explained:,} in the {_percent(budget)} budget "
-        f"({_percent(BUDGETS[budget_class - 1])} class). Path contributions: {parts}."
+        f"Ranked {rank:,} of {n_explained:,} in the {_percent(budget)} budget; "
+        f"heat-map class {CLASS_LABELS[budget_class - 1]}. "
+        f"Compared with {REFERENCE} (score {reference_score:.3f}): "
+        f"{_side('raised', raising)}; {_lowering(lowering)}."
     )
+
+
+def reference_note(reference_score: float, n_cells: int, seed: int) -> str:
+    """How the contributions are referenced, for the metadata, the summary and the documentation."""
+    return (
+        f"Contributions are stated against {REFERENCE}: each feature's mean contribution over {n_cells:,} "
+        f"assessed cells drawn at random (seed {seed}) is subtracted, so a cell's contributions sum to its "
+        f"score minus those cells' mean score, {reference_score:.3f}. The values against the model's bias "
+        "(the training balance) are kept beside them as *_contribution_vs_bias."
+    )
+
+
+def _side(verb: str, factors: Sequence[tuple[str, float]]) -> str:
+    if not factors:
+        return f"{verb} by no feature"
+    return f"{verb} most by " + ", ".join(label(name) for name, _ in factors)
+
+
+def _lowering(factors: Sequence[tuple[str, float]]) -> str:
+    return _side("lowered", factors) if factors else "no factor lowers it notably"
 
 
 def _percent(share: float) -> str:
     return f"{share * 100:g} %"
-
-
-def _direction(value: float) -> str:
-    if value > 0:
-        return "raises the score"
-    if value < 0:
-        return "lowers the score"
-    return "leaves the score unchanged"

@@ -331,6 +331,15 @@ Contributions are summed back to the input feature: a categorical's one-hot colu
 Two groups of correlated features are reported as groups: `group_ndvi2020` (the three NDVI 2020
 percentiles) and `group_services` (the distances to education, health and financial services).
 
+**The reference: the country average.** The bias is the training balance (about 0.5 with balanced
+samples), far above most mapped scores, so against the bias most flagged cells would be explained by
+features that lower their score. The script therefore draws 100,000 assessed cells at random
+(`project.seed`; every assessed cell if there are fewer), explains them with the budget's cells under the
+same 1e-12 check, and subtracts each feature's or group's mean contribution over that sample from every
+explained cell's. A cell's re-referenced contributions sum exactly to **its score minus the sample's mean
+score**, stated in every output as the reference score of "the country average". The sample's mean score
+estimates the country's mean score; it is not computed over every cell.
+
 `explanations_<config>.gpkg`, one point per explained cell:
 
 | field | meaning |
@@ -339,12 +348,22 @@ percentiles) and `group_services` (the distances to education, health and financ
 | `budget_rank` | 1 for the highest score; ties by cell id |
 | `budget_class` | 1–4: inside the 1, 2, 5 or 10 % budget, equal to the heat map's class |
 | `bias` | the forest's mean root share, the same for every cell |
-| `top1`–`top3`, `top1_contribution`–`top3_contribution` | the features or groups with the largest absolute contribution (ties by name), with signed values in score units |
-| `sentence` | the rank, the budget and class, and each of the three with its direction ("raises the score", "lowers the score") |
+| `reference_score` | the reference cells' mean score: the country average, the same for every cell |
+| `raise1`–`raise3`, `raise1_contribution`–`raise3_contribution` | up to three features or groups with a positive contribution against the reference, largest first (ties by name); empty where fewer raise the score |
+| `lower1`, `lower1_contribution` | the feature or group with the most negative contribution against the reference, named only if that contribution is at most −0.001; empty otherwise |
+| `<slot>_contribution_vs_bias` | the same factor's contribution against the bias, for traceability: it equals the slot's contribution plus that feature's mean over the reference cells |
+| `sentence` | the rank, the budget, the heat-map class as the legend names it ("5-10 %"), the reference score, the raising factors first, then the lowering one, or "no factor lowers it notably" |
+
+**The lowering minimum.** A lowering factor is named only when its contribution against the reference is
+at least 0.001 in size (0.1 points of score). Below that the value is noise: a feature that contributes
+nothing to a cell but a little on average elsewhere gets a tiny negative value after re-referencing, and
+naming it would mislead. Raising factors need only a positive contribution.
 
 No feature value is written. The layer metadata and `explanations_<config>.json` carry the run id, the
-model, the budget, the method and the limits below. The JSON also carries `ranking`: per feature or
-group, the mean absolute contribution over the explained cells.
+model, the budget, the method, the reference and the limits below. The JSON also carries `reference`
+(definition, score, number of cells, seed, and per feature or group the mean contribution over the
+reference cells), `ranking` (per feature or group, the mean absolute contribution over the explained
+cells against the reference) and `ranking_vs_bias` (the same against the bias).
 
 **Limits.** Path contributions are not Shapley values, and they are known to over-credit features split
 near the leaves. They explain the model's score, not causes on the ground. Correlated features share

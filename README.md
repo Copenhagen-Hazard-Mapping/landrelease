@@ -241,9 +241,9 @@ python scripts/input_manifest.py --config $W --run-revision <commit of the run> 
    of its own, and exits non-zero on any difference ([`docs/metrics.md`](docs/metrics.md)).
 9. **`scripts/explain_cells.py`** explains the mapped score of the cells inside an area budget (10 %
    by default) with **path contributions** of the random forest: per cell its rank, its heat-map class,
-   the three features or groups that move its score most, with their direction, and a sentence. It
-   recomputes those cells' features, and refuses unless every explained score equals the mapped `risk`
-   to 1e-12. No feature value is written. `--sample <n>` explains only the n best-ranked cells, to time
+   compared with the country average (a random sample of assessed cells) the features or groups that
+   raise its score most and the one that lowers it most, and a sentence. It recomputes those cells'
+   features, and refuses unless every explained score equals the mapped `risk` to 1e-12. No feature value is written. `--sample <n>` explains only the n best-ranked cells, to time
    a run. Writes `data/outputs/explanations_<config>.gpkg` and `.json`; method and limits in
    [`docs/metrics.md`](docs/metrics.md), "Per-cell path contributions".
 10. **`scripts/describe_run.py`** writes the descriptive statistics and correlation matrices of the
