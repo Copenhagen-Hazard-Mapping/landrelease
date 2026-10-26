@@ -136,8 +136,8 @@ def test_third_party_names_every_open_dataset_a_run_fetches():
 
 def test_third_party_states_the_terms_of_the_client_supplied_data():
     flat = " ".join(THIRD_PARTY.split())
-    assert "## Context layers supplied by the client" in THIRD_PARTY
-    assert "are to be confirmed by the client" in flat
+    assert "## Context layers supplied by CHM" in THIRD_PARTY
+    assert "are to be confirmed by CHM" in flat
     assert "© OpenStreetMap contributors" in flat
     assert "**non-commercial** NGO access" in flat
     assert "**Commercial use is not permitted.**" in flat
