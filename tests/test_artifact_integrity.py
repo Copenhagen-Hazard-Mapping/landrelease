@@ -510,7 +510,12 @@ def test_no_data_file_would_reach_a_clone(tmp_path):
 
 #: Hidden paths that are genuinely part of the project and may be tracked. Everything else
 #: beginning with a dot is machine-local state and belongs to the developer, not the repo.
-_ALLOWED_HIDDEN = {".gitignore", ".pre-commit-config.yaml", ".github"}
+_ALLOWED_HIDDEN = {
+    ".gitignore",
+    ".pre-commit-config.yaml",
+    ".github",
+    ".python-version",  # tracked on purpose: pins the interpreter the suite is tested on
+}
 
 
 def test_no_hidden_directory_is_tracked():

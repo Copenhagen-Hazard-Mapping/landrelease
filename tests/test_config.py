@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import shutil
 import textwrap
 from pathlib import Path
 
@@ -64,10 +65,22 @@ def test_conflicts_layer_carries_the_death_toll():
     assert conflicts.value_fields == {"conflict_deaths": "best"}
 
 
-def test_path_resolution_is_absolute():
-    p = _default().path("hazards")
+def test_path_resolution_is_absolute(tmp_path):
+    """The shipped default config resolves the hazards stem to an absolute file.
+
+    Run on a copy of the config in a temporary project, so the result does not depend on what
+    happens to sit in the checkout's git-ignored ``data/raw/``.
+    """
+    configs = tmp_path / "configs"
+    configs.mkdir()
+    shutil.copy(ROOT / "configs" / "default.yaml", configs / "default.yaml")
+    raw = tmp_path / "data" / "raw"
+    raw.mkdir(parents=True)
+    (raw / "hazards.gpkg").touch()
+    p = load_config(configs / "default.yaml").path("hazards")
     assert p.is_absolute()
     assert p.parts[-3:] == ("data", "raw", "hazards.gpkg")
+    assert p == (raw / "hazards.gpkg").resolve()
 
 
 def test_short_form_feature_block_still_works(tmp_path):
