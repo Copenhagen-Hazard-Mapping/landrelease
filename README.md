@@ -48,8 +48,8 @@ raw layers ──▶ sampling ──▶ feature generation ──▶ model train
    every field defined in [`docs/metrics.md`](docs/metrics.md).
 7. Export per-cell risk probabilities and five-level risk bands as a GeoPackage for GIS review.
 
-> This project predicts **area-level risk** for expert prioritization.
-> It does **not** detect individual mines and is decision-support only.
+> This project predicts **area-level risk** for expert prioritization: it flags and ranks areas that
+> resemble recorded hazards, but does **not** detect explosive ordnance, and is decision-support only.
 
 ## Install
 
