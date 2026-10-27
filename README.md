@@ -34,7 +34,8 @@ raw layers ──▶ sampling ──▶ feature generation ──▶ model train
    at a fixed distance (50 / 500 / 5000 m) from a hazard, on the reasoning that ground close to
    a confirmed hazardous area was far more likely surveyed — and found clear — than remote ground.
    Under `hybrid`, released land (`label_state: zero`) adds negatives inside it, stratum `zero_land`,
-   capped at `zero_land_fraction` of the other negatives — 0.0, off, in both shipped configs.
+   capped at `zero_land_fraction` of the other negatives — 0.0, off, in all nine shipped configs (seven inherit it
+   from `ml_phase.yaml`).
 4. Generate the paper's feature table: distance-to-layer, nearest-hub type, carried attributes,
    raster samples and terrain slope.
 5. Train Random Forest, Logistic Regression, a feedforward network and a graph convolutional
@@ -433,7 +434,14 @@ assert report.ok
 landrelease/
 ├── configs/
 │   ├── default.yaml            # paper-faithful reference method (all five models, 18 features)
-│   └── ml_phase.yaml           # current method: classical models, strict label policy
+│   ├── ml_phase.yaml           # current method: classical models, strict label policy
+│   ├── ml_phase_rs_lulc.yaml   # + land cover 2018
+│   ├── ml_phase_rs.yaml        # + land cover and NDVI 2020
+│   ├── ml_phase_rs_llm.yaml    # + the LLM town layer (mine-related towns)
+│   ├── ml_phase_rs_aoav_any.yaml  # control arm: + all AOAV towns instead
+│   ├── ml_phase_rs_llm_SOURCE_mine.yaml  # event-layer arm: + SOURCE mine-related events
+│   ├── ml_phase_rs_llm_SOURCE.yaml  # event-layer arm: + SOURCE incidents
+│   └── ml_phase_rs_llm_events.yaml  # event-layer arm: + both event layers
 ├── workspaces/                 # one directory per deployment; only _template is tracked
 │   └── _template/              # copy this to start; configs/run.yaml + data/{raw,…}
 ├── data/{raw,interim,processed,outputs}   # this checkout's own scratch scene (git-ignored)
