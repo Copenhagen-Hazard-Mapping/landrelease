@@ -60,8 +60,9 @@ cd landrelease
 uv sync --locked              # reproducible, hash-verified install from uv.lock (preferred)
 ```
 
-The base install covers random forest and logistic regression. The full A7 run of the Gate 1 report trains all
-four models, and LightGBM and XGBoost are in the `boosting` extra:
+The base install covers random forest and logistic regression. A full run of the reference configuration
+(`ml_phase_rs_llm`) trains all four models, and LightGBM and XGBoost are in the `boosting` extra; this install has been
+verified in a fresh clone:
 
 ```bash
 uv sync --locked --extra boosting
@@ -101,6 +102,9 @@ lock still resolves for 3.11 and later. **To run the tests, install every extra*
 uv sync --locked --all-extras
 .venv/bin/python -m pytest -q
 ```
+
+The test run shows many warnings, mostly a `DeprecationWarning` from joblib under NumPy 2.5; they come from
+libraries and do not affect the results.
 
 Some tests draw a figure (matplotlib, the `analysis` extra) or fit a boosting model (the
 `boosting` extra).
@@ -266,6 +270,8 @@ python scripts/input_manifest.py --config $W --run-revision <commit of the run> 
 
 ## Replicating a run from CHM's data
 
+Run all commands from the repository root.
+
 This section is for someone who holds CHM's data folder and wants to recompute a run made with it and compare the
 results file by file. The example is **the reference run**, made with the configuration `ml_phase_rs_llm`. Three of
 its files are needed for the comparison. They are supplied with the reference run's results and are not in this
@@ -277,11 +283,11 @@ repository:
 
 ### 1. Prerequisites
 
-- **Python 3.14** and **uv**, installed as in *Install* above, but with every extra: the reference configuration
-  trains LightGBM and XGBoost, which are in the `boosting` extra.
+- **Python 3.14** and **uv**, installed as in *Install* above, with the `boosting` extra: the reference
+  configuration trains LightGBM and XGBoost as well.
 
   ```bash
-  uv sync --locked --all-extras
+  uv sync --locked --extra boosting
   ```
 - **Disk:** about 3.5 GB of inputs and 3.3 GB of outputs; keep at least 12 GB free.
 - **Memory:** `predict` peaked at about 17 GB on the reference machine (64 GB). Plan for 24 GB or more.
