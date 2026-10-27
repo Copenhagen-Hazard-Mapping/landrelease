@@ -60,6 +60,13 @@ cd landrelease
 uv sync --locked              # reproducible, hash-verified install from uv.lock (preferred)
 ```
 
+The base install covers random forest and logistic regression. The full A7 run of the Gate 1 report trains all
+four models, and LightGBM and XGBoost are in the `boosting` extra:
+
+```bash
+uv sync --locked --extra boosting
+```
+
 Or with pip, selecting only the parts you need:
 
 ```bash
@@ -256,6 +263,184 @@ python scripts/input_manifest.py --config $W --run-revision <commit of the run> 
     The run's artefacts record no code revision, so the manifest records two: `--run-revision`, the
     commit steps 6–8 ran on, and `--script-revision`, the commit checked out when the manifest is
     written. Note the run's commit when you run it.
+
+## Replicating a run from CHM's data
+
+This section is for someone who holds CHM's data folder and wants to recompute a run made with it and compare the
+results file by file. The example is **the reference run**, made with the configuration `ml_phase_rs_llm`. Three of
+its files are needed for the comparison. They are supplied with the reference run's results and are not in this
+repository:
+
+- its **input manifest** (`input_manifest_<config>.json`): every input's size and sha256;
+- its **merge sidecar** (`hazards_merged.provenance.json`): the sha256 of each hazard layer the merge read;
+- its **`oof_metrics.json`**: the out-of-fold results.
+
+### 1. Prerequisites
+
+- **Python 3.14** and **uv**, installed as in *Install* above, but with every extra: the reference configuration
+  trains LightGBM and XGBoost, which are in the `boosting` extra.
+
+  ```bash
+  uv sync --locked --all-extras
+  ```
+- **Disk:** about 3.5 GB of inputs and 3.3 GB of outputs; keep at least 12 GB free.
+- **Memory:** `predict` peaked at about 17 GB on the reference machine (64 GB). Plan for 24 GB or more.
+- **Network:** the rasters are read from public cloud buckets (step 4).
+- **Time** on the reference machine: land cover and NDVI about 2 h to fetch; `sample` and `features` about 1 min;
+  `train` about 3 min; `predict` about 40 min; `audit` under 1 min. The elevation and population fetch was not timed.
+
+### 2. The workspace and its config
+
+```bash
+W=workspaces/replica/configs/run.yaml
+cp -r workspaces/_template workspaces/replica
+```
+
+Replace `$W` with the reference run's settings. Only `paths` name files; everything else must stay as below, or the
+run is no longer the reference run:
+
+```yaml
+extends: ../../../configs/ml_phase_rs_llm.yaml
+
+project:
+  crs_metric: auto
+
+paths:
+  hazards:    data/interim/hazards_merged.gpkg
+  boundary:   data/raw/DATASET/DATASET.geojson
+  roads:      data/raw/DATASET/DATASET.geojson
+  waterways:  data/raw/DATASET/DATASET.geojson
+  buildings:  data/raw/DATASET/DATASET.geojson
+  elevation:  data/raw/elevation.tif
+  population: data/raw/population.tif
+  education:  data/raw/DATASET/DATASET.geojson
+  airports:   data/raw/DATASET/DATASET.geojson
+  health:     data/raw/DATASET/DATASET.geojson
+  conflicts:  data/raw/DATASET/DATASET.geojson
+  financial:  data/raw/DATASET/DATASET.geojson
+
+evaluation:
+  study_areas: []
+  risk_thresholds: [0.1, 0.2, 0.4, 0.6]
+
+predict:
+  grid_resolution_m: 250
+
+models:
+  enabled: [random_forest, logistic_regression, lightgbm, xgboost]
+```
+
+The land-cover and NDVI rasters and the town-level layer need no line here: `configs/ml_phase_rs_llm.yaml` names
+them (`data/raw/rs/` and `data/raw/llm/aoav_mine.geojson`). `control_areas` is left out, as in the reference run.
+
+### 3. CHM's files, by config key
+
+Copy each file from CHM's data folder to the workspace path in the config. CHM's folder holds one country folder with
+the subfolders named below. All paths on the right are relative to `workspaces/replica/`.
+
+| config key | in CHM's data folder | workspace path |
+|---|---|---|
+| `boundary` | `border/DATASET.geojson` | `data/raw/DATASET/DATASET.geojson` |
+| `roads` | `landuse/DATASET.geojson` | `data/raw/DATASET/DATASET.geojson` |
+| `waterways` | `landuse/DATASET.geojson` | `data/raw/DATASET/DATASET.geojson` |
+| `buildings` | `landuse/DATASET.geojson` | `data/raw/DATASET/DATASET.geojson` |
+| `education` | `landuse/DATASET.geojson` | `data/raw/DATASET/DATASET.geojson` |
+| `financial` | `landuse/DATASET.geojson` | `data/raw/DATASET/DATASET.geojson` |
+| `health` | `landuse/DATASET.geojson` | `data/raw/DATASET/DATASET.geojson` |
+| `conflicts` | `event/DATASET.geojson` | `data/raw/DATASET/DATASET.geojson` |
+| `airports` | `DATASET.geojson`, from CHM's full context-layer delivery (see below) | `data/raw/DATASET/DATASET.geojson` |
+| hazard layers | `mineHazard/` and CHM's full hazard delivery (step 5) | `data/raw/DATASET/` (the input of step 5, not a config key) |
+
+The airport points and some of the hazard layers may not be in the data folder as distributed: they come from
+CHM's full delivery of the context and hazard layers. Ask CHM for them by file name.
+
+### 4. The rasters
+
+Elevation and population, then land cover and NDVI, as the reference run fetched them:
+
+```bash
+python scripts/fetch_rasters.py --config $W --country PLACE --variant unconstrained --year 2020
+python scripts/fetch_rasters.py --config $W --rasters lulc,ndvi --lulc-year 2018 --ndvi-year 2020
+```
+
+They write `data/raw/elevation.tif`, `data/raw/population.tif` and `data/raw/rs/`, with their provenance records. The
+sources are public and can change; step 7 shows whether they still give the same rasters.
+
+### 5. The hazard layer
+
+`scripts/merge_hazards.py` reads a fixed set of polygon layers by file name from one directory. The script names
+them in its layer table, `_LAYER_TABLE`, with the fields it reads from each; a layer missing from the directory stops
+the merge. Put those files in `data/raw/DATASET/`, then:
+
+```bash
+python scripts/merge_hazards.py --layers workspaces/replica/data/raw/DATASET \
+    --out workspaces/replica/data/interim/hazards_merged.gpkg
+```
+
+`--dry-run` prints the report and writes nothing. The sidecar `hazards_merged.provenance.json`, written beside the
+GeoPackage, records the sha256 of each layer it read.
+
+### 6. The town-level incident layer (AOAV)
+
+The reference configuration reads `data/raw/llm/aoav_mine.geojson`, the mine-related towns from landrelease-llm's
+handover. There are two ways to proceed:
+
+- **Build it:** run the record extraction and the handover of
+  [landrelease-llm](https://github.com/Copenhagen-Hazard-Mapping/landrelease-llm) (its README, *Record extraction*,
+  and `docs/extraction.md`). This needs AOAV's incident records and a local model.
+- **Run without it**, on `configs/ml_phase_rs.yaml` (land cover and NDVI, no town layer): change `extends` to
+  `../../../configs/ml_phase_rs.yaml`. That is a different configuration and gives different figures: compare it only
+  with a reference run of that configuration, if one is supplied.
+
+### 7. The checksum check
+
+Before the first `landrelease` command, write this workspace's input manifest:
+
+```bash
+python scripts/input_manifest.py --config $W --run-revision <commit you ran> --script-revision <commit you ran>
+```
+
+It writes `data/outputs/input_manifest_run.json`. Compare it with the reference run's manifest key by key:
+
+- **Every input except `hazards`:** the `sha256` must be equal. For a single file, `shasum -a 256 <file>` gives the
+  same digest.
+- **`hazards`:** compare the merge sidecars instead. The `sha256` of each source layer in your
+  `hazards_merged.provenance.json` must equal the reference run's. The GeoPackage itself is not byte-identical between
+  two merges of the same layers, although its content is, so its own digest is expected to differ.
+
+An input that differs is not the input the reference run read, and the run will not reproduce its results.
+
+### 8. The run
+
+```bash
+landrelease check    --config $W
+landrelease sample   --config $W
+landrelease features --config $W
+landrelease train    --config $W
+landrelease predict  --config $W
+landrelease audit    --config $W
+```
+
+`check` must end with 0 errors. `audit` must report 0 differences.
+
+### 9. What to compare
+
+Compare your `data/outputs/oof_metrics.json` with the reference run's, field by field, to four decimals:
+
+- **per model, `threshold_free`:** `roc_auc` and `pr_auc`;
+- **per model and budget row of `table`:** `positive_area_covered_share`, `polygon_pod`, `lift` and the other numeric
+  fields;
+- **the selected model**, by the rule in [`docs/metrics.md`](docs/metrics.md), *Which model a run reports*, applied to
+  both files.
+
+`run_id` and `created_utc` differ by design. Expect agreement to four decimals, not bit-identity: the random forest's
+out-of-fold probabilities can differ in the last bit of a double between identical runs.
+
+### 10. What is not needed
+
+- **SOURCE and SOURCE.** The reference configuration does not use them.
+- **CHM's ontology workbooks and "DATASET".** No code in this repository reads them. Only
+  landrelease-llm uses them, as the scoring reference of its record extraction.
 
 ## Configurations
 
