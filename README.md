@@ -94,12 +94,17 @@ geospatial stack (GDAL, GEOS, PROJ via pyogrio/rasterio/shapely/pyproj) are many
 `apt-get install libgdal-dev` is needed.
 
 `.python-version` names 3.14, the version the test suite is run on, so `uv sync` picks it; the
-lock still resolves for 3.11 and later. **To run the tests, install every extra**:
+lock still resolves for 3.11 and later. **To run the tests from a fresh clone, install every extra**:
 
 ```bash
 uv sync --locked --all-extras
-.venv/bin/python -m pytest -q
+uv run python -m pytest
 ```
+
+Use `python -m pytest`, so the project's environment runs the tests and not another pytest on the
+`PATH`. Some tests skip by design: the place-name guard unless `LANDRELEASE_GUARD_TERMS` points to a
+local terms file, and tests that need the non-public corpus, the inherited CHM code (`inherited/`) or
+run artefacts.
 
 The test run shows many warnings, mostly a `DeprecationWarning` from joblib under NumPy 2.5; they come from
 libraries and do not affect the results.
