@@ -70,7 +70,7 @@ def test_repair_uses_make_valid_not_buffer_zero(parser):
     """`buffer(0)` keeps one lobe of a bowtie; `make_valid` keeps both.
 
     This is the whole point of the choice: on the real corpus buffer(0) silently discarded
-    up to 38% of a record's area.
+    a large part of some records' area.
     """
     from shapely.geometry import Polygon
 
@@ -148,7 +148,7 @@ def test_closing_leg_ratio_handles_a_degenerate_median(parser):
 
 
 def test_corridor_threshold_is_documented_and_in_the_stable_band(parser):
-    """Any threshold from 8 to 24 flags the same 5 records on this corpus."""
+    """Any threshold across the empirical gap flags the same few records on this corpus."""
     assert 8.0 <= parser.CORRIDOR_CLOSING_RATIO <= 24.0
 
 

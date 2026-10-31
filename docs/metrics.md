@@ -34,9 +34,9 @@ why `predict` refuses to score a model at a threshold other than the one it was 
 
 **The two hazard sets are not the same set.** `positive_label_states` says which hazard records
 were allowed to supply training positives. The strict policy `[positive]` is a **superset** of the
-exclusion of records whose findings field is blank: on the merged PLACE layer it excludes 2,233
-records, of which 1,476 are `unknown` with no evidence and no findings value; `check` reports both
-counts. `hazard_filter` says which ones the areal metrics were
+exclusion of records whose findings field is blank: in the corpus measured it excludes markedly
+more records than that exclusion alone, and most of them are `unknown` with no evidence and no
+findings value; `check` reports both counts. `hazard_filter` says which ones the areal metrics were
 scored against: **every hazard polygon except released land**, `label_state` `zero`. So an
 `unknown` record excluded from training by the strict policy can still turn a flagged cell into a
 hit, while a `zero` record never can. Read the two fields as what they are: one describes the

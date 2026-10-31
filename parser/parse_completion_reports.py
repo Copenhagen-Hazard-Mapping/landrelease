@@ -13,8 +13,8 @@ output drops straight into the existing mappings/ + ingest_all.py chain.
   .pdf    DMA IMSMA form v22    — pdfplumber text layer + checkbox XObjects
 
 Ring rule (identical to clean_DATASET.py, and independently re-derived
-here from RECORD-A where the shoelace area reproduces field 4.1 exactly at
-3671.0 m²):  ring = [SP, TP1 … TPn, SP];  BM is a benchmark reference point and
+here from one record where the shoelace area reproduces field 4.1 exactly):
+ring = [SP, TP1 … TPn, SP];  BM is a benchmark reference point and
 is NOT a vertex — it is carried as bmLon/bmLat.
 
 Every record is written out. Records failing a gate go to the quarantine file
@@ -72,9 +72,9 @@ POINT_LIKE_RE = re.compile(r"^(?:BM|SM|SP|EP|TP|T|END\s*P(?:OINT)?)\s*\d{0,3}\s*
 MGRS_HINT = re.compile(r"\d{1,2}\s*[C-HJ-NP-X]\s*[A-Z]{2}\s*[\d\s]{6,}", re.I)
 #: A closed hazard polygon's last leg is comparable to its others; a traverse that runs
 #: somewhere and stops has a closing leg orders of magnitude longer. Across this corpus the
-#: ratio has median 1.15, p75 1.84, p90 3.51 — then an empirical gap between 7.9 and 24.4.
-#: 10 sits in the middle of that gap: every threshold from 8 to 24 flags the same 5 records,
-#: so the choice is not sensitive. Detection only — nothing is deleted or reclassified.
+#: ratio stays close to 1 for most polygons, then shows a wide empirical gap before the few
+#: open traverses. 10 sits in the middle of that gap: every threshold across it flags the same
+#: few records, so the choice is not sensitive. Detection only — nothing is deleted or reclassified.
 CORRIDOR_CLOSING_RATIO = 10.0
 
 AREA_RE = re.compile(r"(?:total\s*area|المساحة)\D{0,30}?([\d.,]+)", re.I)
@@ -320,7 +320,7 @@ def read_docx(path: Path, rec: Record) -> None:
     if doc_points:
         distinct = len(set(doc_points.values()))
         if distinct == 1 and len(doc_points) > 1:
-            # Observed in COMPLITION__FSDAen_PLACE_B4.docx: the BM value was
+            # Observed in one completion form: the BM value was
             # pasted into all five rows. Correct characters, wrong content — a
             # source error no OCR accuracy could catch.
             rec.flags.append("docx_coordinates_all_identical")
@@ -434,7 +434,7 @@ def _read_pdf_coordinate_table(tbl: list, rec: Record) -> None:
     """Section 6.5 of the IMSMA form.
 
     The MGRS in a row belongs to the FROM point ('من النقطة'), not the TO point.
-    This is not a guess: taking the from-column for RECORD-A reproduces field
+    This is not a guess: taking the from-column for one sample record reproduces field
     4.1 exactly (3671.0 m²), taking the to-column yields 2555 m². The column is
     located from the header rather than by position, so a reordered template
     still parses.
@@ -499,7 +499,7 @@ def _label_checkboxes(pdf, rec: Record) -> None:
     HEURISTIC — the selected/unselected state above is exact, this label is not.
     Word puts the marker left of its text in some option groups and right of it
     in others, so proximity gets most but not all of them right (7 of 8 on
-    RECORD-A; field 4.6 picks up the neighbouring option). For production use
+    one sample record; field 4.6 picks up the neighbouring option). For production use
     a per-template map keyed by (page, x, y); see templates/imsma_v22.json.
     """
     for key, cb in rec.checkboxes.items():
@@ -557,7 +557,7 @@ def _extract_checkboxes(pdf) -> dict:
 
     Object numbers are per-file, so they cannot be hard-coded. The state is read
     from the glyph itself: a ticked box and a filled radio are dark in the
-    centre, an empty one is light. On RECORD-A the separation is wide —
+    centre, an empty one is light. On one sample record the separation is wide —
     −98 and −119 for set, +39 to +129 for unset — so the sign is the decision.
     """
     cache: dict = {}
@@ -658,8 +658,8 @@ def _repair_ring(ring_ll: list, ring_utm: list, rec: Record):
     degrees is not a magnitude anyone can act on. The repair is then applied to the lon/lat
     ring, which is what gets written. ``make_valid`` is used rather than ``buffer(0)``:
     ``buffer(0)`` resolves a self-intersection by dropping whichever lobe the ring's
-    orientation places outside the polygon, which on this corpus silently discards up to 38%
-    of a record's area.
+    orientation places outside the polygon, which on this corpus silently discards a large
+    part of some records' area.
     """
     from shapely.geometry import Polygon, mapping
     from shapely.validation import make_valid

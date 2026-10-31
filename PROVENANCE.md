@@ -12,7 +12,7 @@ licensing, for review, and for knowing which code has tests behind it.
 |---|---|
 | `src/landrelease/` | the ML pipeline and the provenance guards — the tested core |
 | `tests/` | the test suite |
-| `configs/`, `notebooks/`, `reports/` | configuration, analysis, findings |
+| `configs/`, `notebooks/` | configuration, analysis |
 | `docs/` | shipped references for reading the artefacts: `metrics.md` (both metrics files), `check-report.md` (the `check --json` report) and `rasters-provenance.md` (the raster acquisition sidecar) |
 | `parser/` | the FSD/DMA report parser (`parse_completion_reports.py`, `chm_geo.py`) and the IMSMA v22 form schema (`imsma_v22.json`) |
 | `scripts/` | one-off audits and repository tooling (`audit_buffer0_damage.py`, `check_spdx_headers.py`, `fetch_rasters.py`) |
@@ -21,7 +21,7 @@ licensing, for review, and for knowing which code has tests behind it.
 
 One exception: `src/landrelease/corpus_stats.py` reproduces an FSD `iedType`
 vocabulary together with two small normalisation functions (`_normalize`,
-`harmonize_fsd`) from CHM's own ingestion code, kept byte-identical deliberately
+`harmonize_fsd`) from CHM's internal `iraqpilot` repository (`scripts/merge_DATASET.py`), written by CHM staff, kept byte-identical deliberately
 so the two stay in step. CHM is a joint copyright holder of this repository; the
 origin is recorded in the source comments at each site.
 
@@ -60,11 +60,11 @@ on data it generates itself.
 The corpus itself remains restricted material and lives outside the repository. It carries
 device-level coordinates for live contaminated ground and, in the completion reports, the
 names of the people who cleared it; share it only with recognised mine-action actors — see
-`reports/ethics_and_risks.md`.
+`docs/ethics_and_risks.md`.
 
 Fabricated data is guarded in both directions by `landrelease.provenance`: synthetic records
 may not be read as evidence, and the scene generator may not overwrite a layer declaring
-`dataProvenance: real`. See `reports/provenance_guard.md`.
+`dataProvenance: real`.
 
 ## Relationship to the reference paper
 
@@ -90,7 +90,7 @@ Where this implementation departs from the paper — the coordinate reference sy
 to lines, hard-negative placement, graph edge weights, graph convolution at inference time,
 the neural network implementation, held-out study areas, what a positive label means, negatives
 on released land, missing values, geometry repair, cross-validation and detection metrics: PoD, FAR, polygon overlap —
-each deviation and its reasoning is recorded in `reports/assumptions.md`. That file is the authority; this list is a pointer to it.
+each deviation and its reasoning is recorded in `docs/assumptions.md`. That file is the authority; this list is a pointer to it.
 
 ## Third-party
 

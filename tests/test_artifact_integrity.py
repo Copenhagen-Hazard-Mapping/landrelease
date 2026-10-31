@@ -16,6 +16,7 @@ import fnmatch
 import importlib.util
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -239,16 +240,16 @@ _HAZARD_EVIDENCE = {
         r"\b\d{1,2}\s?[C-HJ-NP-X]\s?[A-HJ-NP-Z]{2}\s?\d{6,10}\b"
     ),  # publication-guard-pattern
     "coordinate in the corpus region": re.compile(r"\b(?:3[2-7]|4[2-8])\.\d{4,}"),  # publication-guard-pattern
-    "hazard record id": re.compile(r"\bH[AZ][-_ ]?(?:CI[-_ ]?)?\d{3,6}\b"),
+    "hazard record id": re.compile(r"(?<![A-Za-z])H[AZ][-_ ]?(?:CI[-_ ]?)?\d{3,6}\b"),
 }
 
 #: Values that look like evidence but are invented, and are load-bearing where they appear:
-#: the MGRS parsing example and its expected output, the pseudonymised record ids in the
-#: reports, and the fabricated ids the provenance guard is tested against.
+#: the MGRS parsing example and its expected output, pseudonymised letter-coded record ids,
+#: and the fabricated ids the provenance guard is tested against.
 _INVENTED = re.compile(
     r"38SLE\s?1234567890|3967890|312345"
-    r"|38SLE\s?100[0-4]0100[0-4]0"  # the invented traverse in guard_consolidation.md
-    r"|HA-[A-Z](?:\d{2})?\b"  # pseudonymised records in the reports
+    r"|38SLE\s?100[0-4]0100[0-4]0"  # an invented survey traverse
+    r"|HA-[A-Z](?:\d{2})?\b"  # pseudonymised, letter-coded record ids
     r"|HA-nnnn|H[AZ][-_ ](?:CI[-_ ]|CL[-_ ])?000\d"  # documented invented-id convention
     r"|SYN-"
 )
@@ -275,8 +276,9 @@ _SCAN_SUFFIXES = {
 #: Directories the content scanners do not descend into. Named by *kind*, not by tool: any
 #: hidden directory is machine-local by convention and is never published (asserted by
 #: `test_no_hidden_directory_is_tracked`), so listing individual editor or agent directories
-#: here would only date the file. `workspaces/` holds per-deployment data, also unpublished.
-_SCAN_SKIP = {"__pycache__", "workspaces"}
+#: here would only date the file. `workspaces/` holds per-deployment data, also unpublished, and
+#: `reports/` is git-ignored working material that no test reads.
+_SCAN_SKIP = {"__pycache__", "reports", "workspaces"}
 
 
 def _is_scannable(path: Path) -> bool:
@@ -380,35 +382,126 @@ def test_no_contract_reference_is_committed():  # publication-guard-pattern
     )
 
 
-#: Place names from the corpus region. Scoped deliberately: the same names appear as *column
-#: names* in `inherited/*/mappings/` for public IOM/HDX datasets on displacement, where they
-#: are schema rather than evidence, so those are not scanned.
-_PLACE_NAMES = re.compile(  # publication-guard-pattern
-    r"\b(PLACE|PLACE|PLACE|PLACE|PLACE|PLACE|PLACE|PLACE|PLACE|PLACE|PLACE"  # publication-guard-pattern
-    r"|Tal\s*Al?reem)\b",
-    re.IGNORECASE,
-)  # publication-guard-pattern
+#: Place names from the corpus region are not written here: listing them in the guard would
+#: publish them. They are read from the file this variable names, one term per line, so the
+#: guard runs where that file exists and skips everywhere else. Scoped deliberately: the same
+#: names appear as *column names* in `inherited/*/mappings/` for public IOM/HDX datasets on
+#: displacement, where they are schema rather than evidence, so those are not scanned.
+_GUARD_TERMS_ENV = "LANDRELEASE_GUARD_TERMS"
 
-_PLACE_SCAN_ROOTS = ("reports", "src", "parser", "scripts", "tests", "configs", "workspaces")
+#: Removed before the second comparison, so a name joined into a file stem is still caught.
+_TERM_SEPARATORS = str.maketrans("", "", " -_")
+
+#: The one generic pattern kept in the source: a hazard-area id. The lookbehind keeps `SHA-256`
+#: out while still catching an id joined into a stem by an underscore.
+_HAZARD_AREA_ID = re.compile(r"(?<![A-Za-z])HA[\s_-]*\d{3,4}")  # publication-guard-pattern
+
+_PLACE_SCAN_ROOTS = ("docs", "notebooks", "src", "parser", "scripts", "tests", "configs", "workspaces")
+
+
+def _guard_terms() -> list[str]:
+    """The terms named by `_GUARD_TERMS_ENV`, skipping the calling test when there are none to read."""
+    name = os.environ.get(_GUARD_TERMS_ENV)
+    if not name:
+        pytest.skip(f"{_GUARD_TERMS_ENV} is not set - the place-name terms are not available here")
+    path = Path(name)
+    if not path.is_file():
+        pytest.skip(f"{_GUARD_TERMS_ENV} names a file that does not exist - the place-name terms are not available")
+    lines = (line.strip() for line in path.read_text(encoding="utf-8").splitlines())
+    return [line for line in lines if line and not line.startswith("#")]
+
+
+def _place_scan_files() -> list[Path]:
+    """The scan roots, plus every top-level text file - `CITATION.cff` carries no scanned suffix."""
+    files = [path for path in _scannable_files() if any(path.is_relative_to(REPO / r) for r in _PLACE_SCAN_ROOTS)]
+    return files + [path for path in sorted(REPO.iterdir()) if path.is_file() and _is_text(path)]
+
+
+def _place_name_hits(line: str, terms: list[str]) -> list[str]:
+    """What `line` reveals, by kind only: the terms themselves are kept out of the report."""
+    folded = line.casefold()
+    joined = folded.translate(_TERM_SEPARATORS)
+    hits = []
+    if any(t.casefold() in folded or t.casefold().translate(_TERM_SEPARATORS) in joined for t in terms):
+        hits.append("guard term")
+    if _HAZARD_AREA_ID.search(line) and not _INVENTED.search(line):
+        hits.append("hazard-area id")
+    return hits
 
 
 def test_no_corpus_place_names_are_committed():
     """A place name plus a record count is still a statement about where contamination is."""
+    terms = _guard_terms()
     offenders = []
-    for root in _PLACE_SCAN_ROOTS:
-        for path in _scannable_files():
-            if not path.is_relative_to(REPO / root):
+    for path in _place_scan_files():
+        for number, line in enumerate(path.read_text(errors="ignore").splitlines(), 1):
+            if _GUARD_EXEMPT in line:
                 continue
-            for number, line in enumerate(path.read_text(errors="ignore").splitlines(), 1):
-                if _GUARD_EXEMPT in line:
-                    continue
-                match = _PLACE_NAMES.search(line)
-                if match:
-                    offenders.append(f"{path.relative_to(REPO)}:{number}: {match.group(0)!r}")
+            for hit in _place_name_hits(line, terms):
+                offenders.append(f"{path.relative_to(REPO)}:{number}: {hit}")
     assert not offenders, (
         "corpus place names must not be committed - withhold them or use a placeholder such "
         "as <CORRIDOR> / <SITE-1>:\n  " + "\n  ".join(offenders)
     )
+
+
+@pytest.fixture
+def guard_repo(tmp_path, monkeypatch):
+    """A throwaway checkout with an invented guard term, so the guard is tested without real names."""
+    terms = tmp_path / "terms.txt"
+    terms.write_text("# invented for the test\n\nZorbaville\n", encoding="utf-8")
+    monkeypatch.setenv(_GUARD_TERMS_ENV, str(terms))
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "src" / "clean.py").write_text("x = 1\n", encoding="utf-8")
+    monkeypatch.setattr(sys.modules[__name__], "REPO", repo)
+    return repo
+
+
+def test_the_place_name_guard_catches_a_term_inside_a_stem(guard_repo):
+    (guard_repo / "src" / "notes.py").write_text('SOURCE = "COMPLETION__FSD_zorba-ville_B4.docx"\n', encoding="utf-8")
+    with pytest.raises(AssertionError, match=r"src/notes\.py:1: guard term"):
+        test_no_corpus_place_names_are_committed()
+
+
+def test_the_place_name_guard_reads_docs(guard_repo):
+    (guard_repo / "docs").mkdir()
+    (guard_repo / "docs" / "guide.md").write_text("Survey near ZORBAVILLE.\n", encoding="utf-8")
+    with pytest.raises(AssertionError, match=r"docs/guide\.md:1: guard term"):
+        test_no_corpus_place_names_are_committed()
+
+
+#: Both hazard-id patterns, so each case below is asserted against the two guards that read ids.
+_HAZARD_ID_PATTERNS = pytest.mark.parametrize(
+    "pattern", [_HAZARD_AREA_ID, _HAZARD_EVIDENCE["hazard record id"]], ids=["area-id", "evidence"]
+)
+
+
+@_HAZARD_ID_PATTERNS
+def test_a_hazard_id_joined_into_a_stem_is_caught(pattern):
+    # Invented, in the shape of the real stem that prompted the pattern: underscores and a hyphen.
+    # Assembled at runtime so this source line does not itself match the guards it tests.
+    number = 901
+    stem = f"XX_-_HA_{number}"
+    assert pattern.search(stem)
+
+
+@_HAZARD_ID_PATTERNS
+@pytest.mark.parametrize("digest", ["SHA-256", "sha256"])
+def test_a_digest_name_is_not_a_hazard_id(pattern, digest):
+    assert not pattern.search(digest)
+
+
+def test_a_fabricated_hazard_id_stays_exempt():
+    line = 'ids = ["SYN-HA-6237"]'
+    assert _HAZARD_AREA_ID.search(line) and _INVENTED.search(line)
+    assert _place_name_hits(line, []) == []
+
+
+def test_the_place_name_guard_skips_without_its_terms(guard_repo, monkeypatch):
+    monkeypatch.delenv(_GUARD_TERMS_ENV)
+    with pytest.raises(pytest.skip.Exception, match=_GUARD_TERMS_ENV):
+        test_no_corpus_place_names_are_committed()
 
 
 def test_no_hazard_evidence_is_committed():

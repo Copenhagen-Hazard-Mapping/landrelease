@@ -15,7 +15,7 @@ layer and is written next to it as JSON.
 
 Deduplication is the one non-obvious step. The corpus reports the same physical hazard area
 in several document sets - a completion form, its coordinate sidecar, an Arabic narrative -
-so 161 geometry-bearing records cover ~118 distinct locations. Left in, those areas would be
+so noticeably fewer distinct locations than geometry-bearing records. Left in, those areas would be
 weighted two or three times in training and would straddle any cross-validation fold.
 """
 

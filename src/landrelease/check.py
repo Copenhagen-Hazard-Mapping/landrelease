@@ -655,7 +655,7 @@ def check_config(cfg: Config) -> CheckReport:
     #: FSD/DMA, and `check` reports what the configured one does, not what it should be.
     policy_pointer = (
         f"the policy lives in sampling.positive_label_states (currently "
-        f"{list(cfg.sampling.positive_label_states)}); see reports/assumptions.md for what each "
+        f"{list(cfg.sampling.positive_label_states)}); see docs/assumptions.md for what each "
         f"state means"
     )
 

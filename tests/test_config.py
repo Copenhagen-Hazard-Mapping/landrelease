@@ -416,7 +416,7 @@ def test_a_missing_extends_target_explains_the_relative_path(tmp_path):
 
 
 def test_provenance_lists_every_documented_deviation():
-    """PROVENANCE.md points at `reports/assumptions.md`; the pointer must stay true.
+    """PROVENANCE.md points at `docs/assumptions.md`; the pointer must stay true.
 
     The list drifted once already: five deviations were named while the file documented
     eleven, so a reader of PROVENANCE.md would have believed the departures were fewer than
@@ -425,12 +425,10 @@ def test_provenance_lists_every_documented_deviation():
     import re
 
     provenance = re.sub(r"\s+", " ", (ROOT / "PROVENANCE.md").read_text().lower())
-    headings = re.findall(r"^### (.+)$", (ROOT / "reports" / "assumptions.md").read_text(), re.M)
+    headings = re.findall(r"^### (.+)$", (ROOT / "docs" / "assumptions.md").read_text(), re.M)
     assert headings, "assumptions.md has no ### sections; the check would pass vacuously"
     missing = [h for h in headings if h.strip().lower().split("(")[0].strip() not in provenance]
-    assert not missing, (
-        f"PROVENANCE.md does not mention these deviations documented in reports/assumptions.md: {missing}"
-    )
+    assert not missing, f"PROVENANCE.md does not mention these deviations documented in docs/assumptions.md: {missing}"
 
 
 def test_provenance_attributes_every_shipped_directory():

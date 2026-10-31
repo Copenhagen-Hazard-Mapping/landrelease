@@ -165,8 +165,9 @@ its projected edges keep their curvature.
 **All three fields are measured against that bounding box, not against the source's valid-data
 mask, so source nodata inside the box is not counted as uncovered.** Such cells become a count of
 zero before the sum, as `conservation` describes, and are written as a density of `0`. The
-difference is not small: on the PLACE deployment these fields report 9.6 km² uncovered, while
-9,128 km² inside the buffered boundary is source nodata written as `0` — water, and strips along
+difference is not small: on the one deployment measured these fields report only a few km²
+uncovered, while an area orders of magnitude larger inside the buffered boundary is source nodata
+written as `0` — water, and strips along
 the borders where the source's own country mask stops short of the boundary. Read these fields as
 what the source's *extent* misses, and nothing more.
 

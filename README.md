@@ -14,9 +14,8 @@ https://doi.org/10.48550/arXiv.2405.09444 — referred to throughout as
 > **This is not that system.** LandRelease is an independent implementation written from the
 > paper alone. No code from the authors' implementation was consulted, and none is included.
 > Where this pipeline departs from the paper — the coordinate reference system, the
-> hard-negative geometry, the graph edge weighting, the neural networks — the deviation and
-> its reasoning are listed in [`reports/assumptions.md`](reports/assumptions.md).
-> See [`PROVENANCE.md`](PROVENANCE.md).
+> hard-negative geometry, the graph edge weighting, the neural networks — the deviation is
+> listed in [`PROVENANCE.md`](PROVENANCE.md).
 
 ```
 raw layers ──▶ sampling ──▶ feature generation ──▶ model training ──▶ spatial evaluation ──▶ risk export
@@ -28,8 +27,7 @@ raw layers ──▶ sampling ──▶ feature generation ──▶ model train
    polygon size. Which records count as positive evidence is explicit:
    `sampling.positive_label_states` defaults to `[positive, unknown]` and **excludes `zero`**,
    a record whose findings list was parsed and was empty, i.e. ground that was surveyed and
-   found clear. Admitting `unknown` is a weak-supervision choice with consequences —
-   see [`reports/assumptions.md`](reports/assumptions.md).
+   found clear. Admitting `unknown` is a weak-supervision choice with consequences.
 3. Sample **negative** points with `random`, `hard` or `hybrid` strategies. Hard negatives sit
    at a fixed distance (50 / 500 / 5000 m) from a hazard, on the reasoning that ground close to
    a confirmed hazardous area was far more likely surveyed — and found clear — than remote ground.
@@ -667,14 +665,14 @@ landrelease/
 ├── parser/                     # FSD/DMA completion-report parser (.docx/.xlsx/.pdf)
 ├── scripts/                    # one-off audits and repository tooling
 ├── docs/                       # field-by-field references: metrics.md, check-report.md,
-│                               #   rasters-provenance.md
+│                               #   rasters-provenance.md; assumptions (incl. deviations
+│                               #   from the paper) + ethics
 ├── notebooks/                  # corpus overview
-├── reports/                    # assumptions (incl. deviations from the paper) + ethics
 └── tests/                      # pytest suite (runs on generated data only)
 ```
 
-See [`reports/assumptions.md`](reports/assumptions.md) — which lists where this implementation
-deliberately departs from the paper — and [`reports/ethics_and_risks.md`](reports/ethics_and_risks.md)
+See [`docs/assumptions.md`](docs/assumptions.md) — which lists where this implementation
+deliberately departs from the paper — and [`docs/ethics_and_risks.md`](docs/ethics_and_risks.md)
 before any operational use.
 
 ## Authors and license

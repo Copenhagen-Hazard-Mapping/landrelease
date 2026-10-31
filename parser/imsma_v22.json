@@ -1,5 +1,5 @@
 {
-  "_comment": "DMA IMSMA Completion Report v22 (2018-Jun). Marker positions verified against RECORD-A.pdf by cross-checking XObject state with the rendered page. Keys are p<page>_x<x0>_y<top> as emitted by _extract_checkboxes.",
+  "_comment": "DMA IMSMA Completion Report v22 (2018-Jun). Marker positions verified against one completion form by cross-checking XObject state with the rendered page. Keys are p<page>_x<x0>_y<top> as emitted by _extract_checkboxes.",
   "p1_x483_y244": {
     "field": "1.15 fundingSource",
     "value": "international"

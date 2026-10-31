@@ -671,7 +671,7 @@ def test_a_training_point_within_the_width_of_a_test_block_edge_leaves_training(
 def test_a_training_point_beside_an_edge_between_two_training_blocks_is_kept():
     """Only an edge shared with a *test* block counts - which is what the cost measurement assumed.
 
-    The 589-691 rows per fold recorded in `validation.md` were counted as
+    The rows per fold recorded in `validation.md` were counted as
     `drop |= (distance < w) & neighbour_block_is_in_the_test_half`. A zone that also cut
     training-to-training edges would remove more rows than this phase measured, so the code
     follows the measurement rather than the other way round.

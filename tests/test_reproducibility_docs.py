@@ -36,7 +36,7 @@ CHAIN_ORDER = [
 
 #: Directories and files a clone receives that hold text. ``data/``, ``inherited/``, ``specs/`` and the
 #: workspaces other than the template are never shipped.
-SHIPPED = ["src", "scripts", "tests", "docs", "configs", "parser", "reports", "notebooks", "workspaces/_template"]
+SHIPPED = ["src", "scripts", "tests", "docs", "configs", "parser", "notebooks", "workspaces/_template"]
 SHIPPED_FILES = ["README.md", "THIRD_PARTY_DATA.md", "PROVENANCE.md", "CITATION.cff", "pyproject.toml"]
 TEXT_SUFFIXES = {".py", ".md", ".yaml", ".yml", ".toml", ".cff", ".txt", ".json", ".ipynb"}
 
