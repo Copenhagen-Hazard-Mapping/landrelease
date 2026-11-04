@@ -58,7 +58,7 @@ from chm_geo import (  # noqa: E402
 
 # One definition of the formula defusing, shared with the package's CSV outputs (D7). Imported by name so
 # `parse_completion_reports.csv_safe` keeps working for callers of this module.
-from landrelease.safe_text import csv_safe  # noqa: E402
+from landrelease.safe_text import csv_safe, terminal_safe  # noqa: E402
 
 warnings.filterwarnings("ignore")
 
@@ -82,7 +82,11 @@ MGRS_HINT = re.compile(r"\d{1,2}\s*[C-HJ-NP-X]\s*[A-Z]{2}\s*[\d\s]{6,}", re.I)
 CORRIDOR_CLOSING_RATIO = 10.0
 
 AREA_RE = re.compile(r"(?:total\s*area|المساحة)\D{0,30}?([\d.,]+)", re.I)
-ID_RE = re.compile(r"\b((?:HA|HZ)(?:[\s\-./]*[A-Z]{1,4})*[\s\-./]*\d{3,6})\b", re.I)
+#: Bounded repetition (L-10): the unbounded ``(?:[\s\-./]*[A-Z]{1,4})*`` split a letter run in exponentially many
+#: ways when no digits followed - 3.5 s on a 42-character sentence of prose after "ha". Bounded at 24 letters and 6
+#: separators in a row, it extracts what the old pattern did within those bounds; the corpus differential is the
+#: acceptance test.
+ID_RE = re.compile(r"\b((?:HA|HZ)(?:[\s\-./]{0,6}[A-Z]){0,24}[\s\-./]{0,6}\d{3,6})\b", re.I)
 
 
 def normalize_point_label(raw: str | None) -> str | None:
@@ -793,6 +797,34 @@ def build_and_validate(rec: Record) -> dict | None:
 
 # ── driver ─────────────────────────────────────────────────────────────────
 
+
+def _build_or_quarantine(rec: Record) -> dict:
+    """:func:`build_and_validate`, with a failure turned into a quarantined record instead of an aborted batch.
+
+    The readers are already isolated per file; the assembly was not, so one record - a docx vertex label of more
+    than 4 300 digits, which ``int()`` refuses - stopped every output from being written. The record is flagged
+    ``build_error`` and quarantined with the fields the report needs; nothing else of it is assembled.
+    """
+    try:
+        return build_and_validate(rec)
+    except Exception as exc:  # noqa: BLE001 - any failure of one record is that record's, not the batch's
+        rec.flags.append(f"build_error:{type(exc).__name__}:{exc}")
+    props = {
+        "hazardId": rec.hazardId,
+        "areaReported": rec.areaReported,
+        "areaComputed": None,
+        "areaCheckType": rec.areaCheckType,
+        "vertexCount": 0,
+        "itemsFoundTotal": 0,
+        "geomSource": rec.geomSource,
+        "sourceDocs": rec.sourceDocs,
+        "sourceStem": rec.stem,
+        "validationStatus": "fail",
+        "validationFlags": rec.flags,
+    }
+    return {"type": "Feature", "geometry": None, "properties": props}
+
+
 READERS = {".xlsx": read_xlsx, ".docx": read_docx, ".pdf": read_pdf}
 STEM_CLEAN = re.compile(r"[_\-\s]+")
 
@@ -833,7 +865,7 @@ def main() -> int:
                 READERS[p.suffix.lower()](p, rec)
             except Exception as e:
                 rec.flags.append(f"reader_error:{p.suffix}:{type(e).__name__}:{e}")
-        feat = build_and_validate(rec)
+        feat = _build_or_quarantine(rec)
         st = feat["properties"]["validationStatus"]
         (passed if st != "fail" else quarantined).append(feat)
         rows.append(
@@ -851,10 +883,11 @@ def main() -> int:
                 "flags": "; ".join(feat["properties"]["validationFlags"] or []),
             }
         )
-        print(
+        line = (
             f"  [{st.upper():5}] {key}  {feat['properties']['hazardId'] or '(no id)'}"
             f"  {', '.join(feat['properties']['validationFlags'] or ['—'])}"
         )
+        print(terminal_safe(line))  # file stems, ids and flags come from the documents (L-11)
 
     for i, f in enumerate(passed, 1):
         f["properties"]["completionId"] = f"FSD-C-{i:04d}"
