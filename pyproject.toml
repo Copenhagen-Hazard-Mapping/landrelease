@@ -27,7 +27,10 @@ dependencies = [
     "rasterio>=1.4.4",
     "joblib>=1.5.3",
     "pyyaml>=6.0.3",
-    "pyarrow>=25.0.1"
+    "pyarrow>=25.0.1",
+    # Declared directly for its CA bundle (fetch_rasters builds its TLS context from it). 2026.10.19
+    # is the first release without the compromised emSign ECC Root CA - G3 that keeps the unaffected roots.
+    "certifi>=2026.10.19"
 ]
 
 [project.urls]
@@ -41,7 +44,9 @@ dev = ["pytest>=9.1.1", "ruff>=0.16.4"]
 # parser/parse_completion_reports.py reads .docx / .xlsx / .pdf supplied by partner
 # organisations. These were previously imported without being declared anywhere, which left
 # the project's highest-risk input path outside both this manifest and the lockfile.
-parser = ["openpyxl>=3.1.5", "python-docx>=1.2.0", "pdfplumber>=0.11.10"]
+# Pillow is not imported by the parser itself: openpyxl hands images embedded in an .xlsx to it,
+# and pdfplumber depends on it. The floor keeps pip users off 12.x and its known vulnerabilities.
+parser = ["openpyxl>=3.1.5", "python-docx>=1.2.0", "pdfplumber>=0.11.10", "pillow>=13"]
 
 # notebooks/01_corpus_overview.ipynb plots the corpus characterisation figures.
 analysis = ["matplotlib>=3.11.1"]
