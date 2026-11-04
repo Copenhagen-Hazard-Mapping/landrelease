@@ -196,7 +196,13 @@ def test_build_lulc_writes_one_share_raster_per_class_on_the_lattice(fr, lulc_sc
     lattice = _lattice_over(boundary)
     out = tmp_path / "rs"
     written, entry = fr.build_lulc(
-        _extent(fr, boundary), lattice, 2018, out, listing=_listing_of(paths), open_tile=_opener_of(paths)
+        _extent(fr, boundary),
+        lattice,
+        2018,
+        out,
+        listing=_listing_of(paths),
+        open_tile=_opener_of(paths),
+        root=tmp_path,
     )
 
     names = [f"lulc2018_{slug}.tif" for slug in fr.LULC_CLASSES.values()] + ["lulc2018_observed.tif"]
@@ -256,7 +262,7 @@ def test_build_ndvi_writes_p10_p50_p90_from_bands_3_2_1(fr, ndvi_scene, tmp_path
     out = tmp_path / "rs"
     written, entry = fr.build_ndvi(
         _extent(fr, boundary), lattice, 2020, out, listing=_listing_of(paths),
-        read_index=lambda bbox: _index(), open_tile=_opener_of(paths),
+        read_index=lambda bbox: _index(), open_tile=_opener_of(paths), root=tmp_path,
     )  # fmt: skip
 
     assert sorted(p.name for p in written) == ["ndvi2020_p10.tif", "ndvi2020_p50.tif", "ndvi2020_p90.tif"]
@@ -275,7 +281,7 @@ def test_build_ndvi_stops_below_the_coverage_threshold_and_writes_no_raster(fr, 
     with pytest.raises(fr.CoverageError) as caught:
         fr.build_ndvi(
             _extent(fr, boundary), _lattice_over(boundary), 2020, out, listing=_listing_of(paths),
-            read_index=lambda bbox: _index(), open_tile=_opener_of(paths),
+            read_index=lambda bbox: _index(), open_tile=_opener_of(paths), root=tmp_path,
         )  # fmt: skip
     assert caught.value.coverage["valid_share"] < 0.99
     assert "0.99" in str(caught.value) and f"{caught.value.coverage['valid_share']:.4f}" in str(caught.value)
@@ -325,14 +331,16 @@ def test_an_rs_run_writes_its_own_sidecar_and_leaves_the_raster_one_alone(fr, sc
 
     assert code == 0
     assert old.read_text() == '{"untouched": true}\n'
-    document = json.loads((elevation_dir / fr.RS_DIR_NAME / fr.RS_SIDECAR_NAME).read_text())
+    text = (elevation_dir / fr.RS_DIR_NAME / fr.RS_SIDECAR_NAME).read_text()
+    assert str(scene.root) not in text and str(scene.root.resolve()) not in text, "paths are relative (L-14)"
+    document = json.loads(text)
     assert document["status"] == "ok" and document["schema"] == fr.SIDECAR_SCHEMA
     entry = document["rasters"]["lulc2018"]
     assert entry["source"] == fr.LULC_SOURCE and entry["licence"] == "CC BY 4.0" and entry["year"] == 2018
     assert entry["keys"] == {k: {"size": p.stat().st_size, "etag": f"etag-{k}"} for k, p in paths.items()}
     assert len(entry["files"]) == len(fr.LULC_CLASSES) + 1
     for item in entry["files"]:
-        assert Path(item["written"]).exists() and len(item["sha256"]) == 64
+        assert (scene.root / item["written"]).exists() and len(item["sha256"]) == 64
 
 
 def test_a_dry_run_lists_the_keys_and_opens_no_tile(fr, scene, tmp_path, monkeypatch, capsys):

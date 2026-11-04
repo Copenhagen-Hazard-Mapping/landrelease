@@ -359,7 +359,7 @@ def test_download_tiles_reports_every_url_and_path(fr, tmp_path):
 def test_a_failed_download_leaves_no_file_behind(fr, tmp_path, monkeypatch):
     import urllib.error
 
-    def exploding(url, timeout=None):  # pragma: no cover - raises before returning
+    def exploding(url, timeout=None, context=None):  # pragma: no cover - raises before returning
         raise urllib.error.URLError("refused")
 
     monkeypatch.setattr(fr.urllib.request, "urlopen", exploding)
@@ -1153,7 +1153,7 @@ def test_a_dry_run_says_when_it_would_fall_back(fr, scene):
 
 def test_the_envelope_carries_the_boundary_digest_and_the_margin(fr, scene):
     extent = fr.buffered_extent(scene)
-    document = fr._envelope(extent, scene.path("boundary"))
+    document = fr._envelope(extent, scene.path("boundary"), scene.root)
 
     assert document["schema"] == fr.SIDECAR_SCHEMA
     assert document["status"] == "ok"
@@ -1265,28 +1265,30 @@ def test_provenance_lists_the_reference_and_the_script(fr):
 
 def test_the_shipped_schema_defines_every_field_the_script_writes(fr, scene, tmp_path):
     """Walks the emitted JSON rather than reading the document by eye."""
-    document = fr._envelope(fr.buffered_extent(scene), scene.path("boundary"))
+    document = fr._envelope(fr.buffered_extent(scene), scene.path("boundary"), scene.root)
     document["rasters"]["elevation"] = {
-        **fr._written_fields(scene.path("boundary")),
+        **fr._written_fields(scene.path("boundary"), scene.root),
         "source": "Copernicus DEM",
         "product": "GLO-30",
         "unit": "m",
         "nodata": fr.ELEVATION_NODATA,
         "version": "x",
         "urls": [],
+        "sources": [{"url": "x", "sha256": "x", "size_bytes": 1}],
         "tiles": [],
         "fallback": {"preferred": "GLO-30", "missing": []},
         "downloaded_utc": "x",
         "notes": [fr.DSM_NOTE],
     }
     document["rasters"]["population"] = {
-        **fr._written_fields(scene.path("boundary")),
+        **fr._written_fields(scene.path("boundary"), scene.root),
         "source": "WorldPop",
         "product": "x",
         "unit": "persons/km2",
         "nodata": fr.POPULATION_NODATA,
         "version": "x",
         "urls": [],
+        "sources": [{"url": "x", "sha256": "x", "size_bytes": 1}],
         "tiles": None,
         "fallback": None,
         "downloaded_utc": "x",

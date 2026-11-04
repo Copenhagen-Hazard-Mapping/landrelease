@@ -34,7 +34,7 @@ name present here means a file exists.
 
 | field | meaning |
 |---|---|
-| `path` | The boundary layer as resolved from the workspace config. |
+| `path` | The boundary layer as resolved from the workspace config, relative to the workspace root; a `--boundary` file outside the workspace is recorded as `<outside>/<name>`. |
 | `sha256` | Digest of that file. A different boundary is a different acquisition. |
 | `margin_m` | Metres the boundary was buffered by before anything was fetched, so that a cell on the edge still has raster underneath it after reprojection. Defaults to one grid cell. |
 | `bbox_wgs84` | `[minx, miny, maxx, maxy]` of the buffered boundary in EPSG:4326, which is what the tiles were enumerated from. **Not a promise about the written rasters' extent:** a written raster may be smaller than this box where its source does not reach, and the cells beyond the source are then absent from the file. `coverage` records how much. |
@@ -44,7 +44,7 @@ name present here means a file exists.
 
 | field | meaning |
 |---|---|
-| `written` | Path of the file this entry describes. |
+| `written` | Path of the file this entry describes, relative to the workspace root. |
 | `sha256` | Digest of the file **as written** — after mosaic, reproject and clip — not of the download. That is the file the pipeline reads. |
 | `size_bytes` | Size of the written file. |
 | `source` | The organisation or programme, e.g. `Copernicus DEM`, `WorldPop`. |
@@ -53,6 +53,7 @@ name present here means a file exists.
 | `nodata` | The nodata value written into the file. **Mandatory** — the pipeline maps it to NaN on read, so a reader has to know which value that was. |
 | `version` | The release or edition string, and for a tiled product the day its tile list was fetched. |
 | `urls` | Every URL actually fetched, in fetch order. |
+| `sources` | One object per downloaded file, in the order of `urls`: its `url`, and the `sha256` and `size_bytes` of the file **as downloaded**, before any processing. A source replaced at the same URL shows as a different digest between two runs. |
 | `tiles` | The validated tile names for a tiled product; **`null`** for a product that is not tiled. Never `[]`, which would read as "tiled, and none were needed". |
 | `fallback` | `null` when the product named above was the one preferred. Otherwise an object saying which product was tried first and which tiles it was missing. Below. |
 | `downloaded_utc` | When the fetch ran, UTC. |

@@ -26,13 +26,16 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime as dt
+import functools
 import hashlib
 import http.client
 import itertools
 import json
 import logging
 import math
+import os
 import re
+import ssl
 import sys
 import tempfile
 import urllib.error
@@ -43,6 +46,7 @@ from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+import certifi
 import geopandas as gpd
 import numpy as np
 import rasterio
@@ -56,6 +60,7 @@ from rasterio.warp import calculate_default_transform, reproject, transform_boun
 from landrelease import grid_aggregate, io
 from landrelease.config import Config, load_config
 from landrelease.heatmap import Lattice
+from landrelease.paths import shown
 from landrelease.safe_text import configure_logging, terminal_safe
 
 log = logging.getLogger(__name__)
@@ -73,6 +78,11 @@ TIMEOUT_S = 120
 #: Bytes per read when streaming a download to disk. A DEM tile runs to tens of megabytes and
 #: is not worth holding in memory to write it straight back out.
 CHUNK_BYTES = 1 << 20
+
+#: The most DEM tiles one run downloads unless ``--max-tiles`` raises it. Every tile lands in the system temp
+#: directory and the mosaic is one in-memory float64 array, so an extent nobody priced must stop before the
+#: first download, not after the disk or the memory runs out. ``--dry-run`` prints the count against it.
+MAX_TILES_DEFAULT = 150
 
 #: Tolerance when checking that a tile's bounds match the degree square its name claims.
 #: Copernicus tiles are pixel-centre registered, so their bounds sit half a pixel outside the
@@ -257,6 +267,17 @@ def _bucket(product: str) -> str:
     return "copernicus-dem-30m" if product == "GLO-30" else "copernicus-dem-90m"
 
 
+@functools.lru_cache(maxsize=1)
+def _tls_context() -> ssl.SSLContext:
+    """The trust store for this module's own HTTPS requests: certifi's bundle, or ``SSL_CERT_FILE`` when set.
+
+    Python's default context loads the operating system's bundle, which can still hold a root the
+    certifi release pinned in the project has withdrawn. ``SSL_CERT_FILE`` wins, as it does for the
+    GDAL reads, which rasterio and pyogrio point at certifi only when nothing else is set.
+    """
+    return ssl.create_default_context(cafile=os.environ.get("SSL_CERT_FILE") or certifi.where())
+
+
 def read_url(url: str) -> bytes:
     """Fetch a URL into memory.
 
@@ -266,7 +287,7 @@ def read_url(url: str) -> bytes:
     """
     log.debug("GET %s", url)
     try:
-        with urllib.request.urlopen(url, timeout=TIMEOUT_S) as response:
+        with urllib.request.urlopen(url, timeout=TIMEOUT_S, context=_tls_context()) as response:
             return response.read()
     # URLError and HTTPError are OSErrors, and so is a timeout or reset while the body is read.
     # A body cut short is not: `IncompleteRead` is an HTTPException, and escaped as a traceback.
@@ -302,7 +323,8 @@ def download(url: str, destination: Path) -> Path:
     destination.parent.mkdir(parents=True, exist_ok=True)
     partial = destination.with_name(destination.name + ".part")
     try:
-        with urllib.request.urlopen(url, timeout=TIMEOUT_S) as response, partial.open("wb") as handle:
+        context = _tls_context()
+        with urllib.request.urlopen(url, timeout=TIMEOUT_S, context=context) as response, partial.open("wb") as handle:
             for chunk in _read_chunks(response, url):
                 handle.write(chunk)
     except RuntimeError:  # raised by `_read_chunks`, already labelled as a read failure
@@ -407,6 +429,15 @@ def select_tiles(
         fell_back=True,
         missing_from_preferred=missing,
     )
+
+
+def check_tile_cap(selection: TileSelection, max_tiles: int) -> None:
+    """Refuse a selection above the cap, before any tile is downloaded (L-12)."""
+    if len(selection.tiles) > max_tiles:
+        raise RuntimeError(
+            f"the extent needs {len(selection.tiles)} tiles of {selection.product}, above the cap of {max_tiles}; "
+            f"check the count with --dry-run, then raise the cap with --max-tiles {len(selection.tiles)}"
+        )
 
 
 def download_tiles(
@@ -1016,7 +1047,7 @@ def write_sidecar(path: Path, document: dict[str, object]) -> Path:
     return path
 
 
-def _envelope(extent: Extent, boundary_path: Path) -> dict[str, object]:
+def _envelope(extent: Extent, boundary_path: Path, root: Path) -> dict[str, object]:
     minx, miny, maxx, maxy = extent.bbox_wgs84
     return {
         "schema": SIDECAR_SCHEMA,
@@ -1025,7 +1056,7 @@ def _envelope(extent: Extent, boundary_path: Path) -> dict[str, object]:
         "created_utc": _utc_now(),
         "landrelease_version": _package_version(),
         "boundary": {
-            "path": str(boundary_path),
+            "path": shown(boundary_path, root),
             "sha256": sha256_of(boundary_path),
             "margin_m": extent.margin_m,
             "bbox_wgs84": [minx, miny, maxx, maxy],
@@ -1045,19 +1076,30 @@ def _package_version() -> str:
         return "unknown"
 
 
-def _written_fields(path: Path) -> dict[str, object]:
-    return {"written": str(path), "sha256": sha256_of(path), "size_bytes": path.stat().st_size}
+def _written_fields(path: Path, root: Path) -> dict[str, object]:
+    return {"written": shown(path, root), "sha256": sha256_of(path), "size_bytes": path.stat().st_size}
+
+
+def _source_fields(url: str, path: Path) -> dict[str, object]:
+    """A downloaded source as fetched, so a file replaced at the same URL shows between runs (L-12)."""
+    return {"url": url, "sha256": sha256_of(path), "size_bytes": path.stat().st_size}
 
 
 # --------------------------------------------------------------------------- the two rasters
 
 
 def build_elevation(
-    extent: Extent, cfg: Config, workdir: Path, fetch: Callable[[str], bytes] = read_url
+    extent: Extent,
+    cfg: Config,
+    workdir: Path,
+    fetch: Callable[[str], bytes] = read_url,
+    max_tiles: int = MAX_TILES_DEFAULT,
 ) -> tuple[Path, dict[str, object]]:
     """Fetch, mosaic, reproject, clip and write the elevation model."""
     selection = select_tiles(extent.bbox_wgs84, fetch=fetch)
+    check_tile_cap(selection, max_tiles)
     paths, urls = download_tiles(selection, workdir)
+    sources = [_source_fields(url, path) for url, path in zip(urls, paths, strict=True)]
     array, transform = mosaic_tiles(paths, selection.tiles)
 
     reprojected = reproject_raster(array, transform, "EPSG:4326", extent.crs_metric, Resampling.bilinear)
@@ -1065,13 +1107,14 @@ def build_elevation(
     written = write_geotiff(output_path(cfg, "elevation"), clipped, ELEVATION_NODATA)
 
     entry = {
-        **_written_fields(written),
+        **_written_fields(written, cfg.root),
         "source": "Copernicus DEM",
         "product": selection.product,
         "unit": "m",
         "nodata": ELEVATION_NODATA,
         "version": f"COG, tileList.txt fetched {dt.datetime.now(dt.UTC).date().isoformat()}",
         "urls": urls,
+        "sources": sources,
         "tiles": list(selection.tiles),
         "fallback": (
             {"preferred": "GLO-30", "missing": list(selection.missing_from_preferred)} if selection.fell_back else None
@@ -1103,6 +1146,7 @@ def build_population(
     """
     url = worldpop_url(iso3, variant=variant, year=year, release=release)
     source = download(url, workdir / Path(url).name)
+    sources = [_source_fields(url, source)]
     coverage = verify_population(source, extent)
 
     with rasterio.open(source) as src:
@@ -1125,13 +1169,14 @@ def build_population(
     written = write_geotiff(output_path(cfg, "population"), clipped, POPULATION_NODATA)
 
     entry = {
-        **_written_fields(written),
+        **_written_fields(written, cfg.root),
         "source": "WorldPop",
         "product": worldpop_product(variant, year, release),
         "unit": "persons/km2",
         "nodata": POPULATION_NODATA,
         "version": f"{WORLDPOP_FILE_VERSION}, year {year}",
         "urls": [url],
+        "sources": sources,
         "tiles": None,
         "fallback": None,
         "downloaded_utc": _utc_now(),
@@ -1443,6 +1488,8 @@ def build_lulc(
     out_dir: Path,
     listing: Callable[[str], dict[str, dict]] | None = None,
     open_tile: Callable[[str], rasterio.io.DatasetReader] | None = None,
+    *,
+    root: Path,
 ) -> tuple[list[Path], dict[str, object]]:
     """Class shares of the land cover on the lattice: one raster per class, and the observed fraction."""
     keys = lulc_keys(extent.boundary, year)
@@ -1458,10 +1505,10 @@ def build_lulc(
     ]
     written.append(_write_on_lattice(out_dir / f"lulc{year}_observed.tif", observed, lattice, tags))
     seen = float(np.mean(np.nan_to_num(observed[inside]) > 0)) if inside.any() else 0.0
-    return written, _lulc_entry(year, found, written, seen)
+    return written, _lulc_entry(year, found, [_written_fields(path, root) for path in written], seen)
 
 
-def _lulc_entry(year: int, found: dict[str, dict], written: list[Path], seen: float) -> dict[str, object]:
+def _lulc_entry(year: int, found: dict[str, dict], files: list[dict], seen: float) -> dict[str, object]:
     return {
         "source": LULC_SOURCE,
         "product": LULC_PRODUCT,
@@ -1472,7 +1519,7 @@ def _lulc_entry(year: int, found: dict[str, dict], written: list[Path], seen: fl
         "nodata": RS_NODATA,
         "classes": {slug: value for value, slug in LULC_CLASSES.items()},
         "keys": found,
-        "files": [_written_fields(path) for path in written],
+        "files": files,
         "boundary_cells_observed_share": seen,
         "downloaded_utc": _utc_now(),
         "notes": [
@@ -1493,6 +1540,8 @@ def build_ndvi(
     listing: Callable[[str], dict[str, dict]] | None = None,
     read_index: Callable[[tuple[float, ...]], gpd.GeoDataFrame] | None = None,
     open_tile: Callable[[str], rasterio.io.DatasetReader] | None = None,
+    *,
+    root: Path,
 ) -> tuple[list[Path], dict[str, object]]:
     """The NDVI percentiles on the lattice by area-weighted mean; stops below the coverage threshold."""
     keys = ndvi_keys(extent.boundary, year, read_index or read_ndvi_index)
@@ -1513,11 +1562,11 @@ def build_ndvi(
         _write_on_lattice(out_dir / f"ndvi{year}_{name}.tif", means[i], lattice, tags | {"percentile": name})
         for i, name in enumerate(NDVI_BANDS)
     ]
-    entry = _ndvi_entry(year, found, written, coverage)
+    entry = _ndvi_entry(year, found, [_written_fields(path, root) for path in written], coverage)
     return written, entry
 
 
-def _ndvi_entry(year: int, found: dict[str, dict], written: list[Path], coverage: dict) -> dict[str, object]:
+def _ndvi_entry(year: int, found: dict[str, dict], files: list[dict], coverage: dict) -> dict[str, object]:
     return {
         "source": NDVI_SOURCE,
         "product": NDVI_PRODUCT,
@@ -1531,7 +1580,7 @@ def _ndvi_entry(year: int, found: dict[str, dict], written: list[Path], coverage
         "scale": NDVI_SCALE,
         "offset": NDVI_OFFSET,
         "keys": found,
-        "files": [_written_fields(path) for path in written],
+        "files": files,
         "coverage": coverage,
         "downloaded_utc": _utc_now(),
         "notes": [
@@ -1570,14 +1619,17 @@ def _lattice_record(lattice: Lattice) -> dict[str, object]:
     }
 
 
-def _run_rs(args: argparse.Namespace, extent: Extent, lattice: Lattice, out_dir: Path, document: dict) -> None:
+def _run_rs(
+    args: argparse.Namespace, extent: Extent, lattice: Lattice, out_dir: Path, document: dict, root: Path
+) -> None:
     """Build the selected rasters, adding each entry to ``document`` as it is written."""
     if "lulc" in args.rasters:
-        _, document["rasters"][f"lulc{args.lulc_year}"] = build_lulc(extent, lattice, args.lulc_year, out_dir)
+        name = f"lulc{args.lulc_year}"
+        _, document["rasters"][name] = build_lulc(extent, lattice, args.lulc_year, out_dir, root=root)
     if "ndvi" in args.rasters:
         name = f"ndvi{args.ndvi_year}"
         try:
-            _, entry = build_ndvi(extent, lattice, args.ndvi_year, out_dir)
+            _, entry = build_ndvi(extent, lattice, args.ndvi_year, out_dir, root=root)
         except CoverageError as exc:
             document["coverage"][name] = exc.coverage
             raise
@@ -1602,9 +1654,10 @@ def main_rs(args: argparse.Namespace, cfg: Config, extent: Extent) -> int:
     lattice = Pipeline(cfg).prediction_lattice()
     out_dir = output_path(cfg, "elevation").parent / RS_DIR_NAME
     sidecar_path = (args.out_dir or out_dir) / RS_SIDECAR_NAME
-    document = _envelope(extent, args.boundary or cfg.path("boundary")) | {"lattice": _lattice_record(lattice)}
+    boundary_path = args.boundary or cfg.path("boundary")
+    document = _envelope(extent, boundary_path, cfg.root) | {"lattice": _lattice_record(lattice)}
     try:
-        _run_rs(args, extent, lattice, out_dir, document)
+        _run_rs(args, extent, lattice, out_dir, document, cfg.root)
     except (RuntimeError, ValueError, OSError) as exc:
         return _record_failure(document, sidecar_path, exc)
     write_sidecar(sidecar_path, document)
@@ -1621,6 +1674,7 @@ def dry_run(
     year: int,
     release: str = WORLDPOP_RELEASE,
     fetch: Callable[[str], bytes] = read_url,
+    max_tiles: int = MAX_TILES_DEFAULT,
 ) -> list[str]:
     """Enumerate and validate without fetching a raster, returning the lines printed.
 
@@ -1635,8 +1689,10 @@ def dry_run(
             f"bbox (WGS84)   {extent.bbox_wgs84[0]:.3f} {extent.bbox_wgs84[1]:.3f} "
             f"{extent.bbox_wgs84[2]:.3f} {extent.bbox_wgs84[3]:.3f}"
         ),
-        f"elevation      {selection.product}, {len(selection.tiles)} tile(s)",
+        f"elevation      {selection.product}, {len(selection.tiles)} tile(s), cap {max_tiles}",
     ]
+    if len(selection.tiles) > max_tiles:
+        lines.append("  above the cap: a fetch would refuse; raise it with --max-tiles")
     if selection.fell_back:
         lines.append(f"  fell back from GLO-30, which is missing: {', '.join(selection.missing_from_preferred)}")
     lines += [f"    {tile_url(tile, selection.product)}" for tile in selection.tiles]
@@ -1678,11 +1734,27 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         "--out-dir", type=Path, default=None, help="where the sidecar goes (default: beside the rasters)"
     )
     parser.add_argument("--dry-run", action="store_true", help="enumerate and validate, download nothing")
+    parser.add_argument(
+        "--max-tiles",
+        type=_positive_int,
+        default=MAX_TILES_DEFAULT,
+        help=f"most DEM tiles one run downloads (default: {MAX_TILES_DEFAULT}); --dry-run shows the count",
+    )
     parser.add_argument("--verbose", action="store_true")
     _add_rs_arguments(parser)
     args = parser.parse_args(argv)
     _check_selection(parser, args)
     return args
+
+
+def _positive_int(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected a whole number of tiles, got {text!r}") from None
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"expected at least 1 tile, got {value}")
+    return value
 
 
 def _selection(text: str) -> tuple[str, ...]:
@@ -1746,7 +1818,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.dry_run:
         try:
-            lines = dry_run(extent, args.country, args.variant, args.year, args.release)
+            lines = dry_run(extent, args.country, args.variant, args.year, args.release, max_tiles=args.max_tiles)
         except (RuntimeError, ValueError) as exc:
             log.error("%s", exc)
             return 1
@@ -1757,12 +1829,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     boundary_path = args.boundary or cfg.path("boundary")
     out_dir = args.out_dir or output_path(cfg, "elevation").parent
     sidecar_path = out_dir / SIDECAR_NAME
-    document = _envelope(extent, boundary_path)
+    document = _envelope(extent, boundary_path, cfg.root)
 
     with tempfile.TemporaryDirectory(prefix="landrelease-rasters-") as tmp:
         workdir = Path(tmp)
         try:
-            _, document["rasters"]["elevation"] = build_elevation(extent, cfg, workdir)
+            _, document["rasters"]["elevation"] = build_elevation(extent, cfg, workdir, max_tiles=args.max_tiles)
             _, entry, coverage = build_population(
                 extent, cfg, workdir, args.country, args.variant, args.year, args.release
             )
