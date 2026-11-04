@@ -180,6 +180,14 @@ def test_formula_cells_are_defused(parser_module, cell):
     assert parser_module.csv_safe(cell) == "'" + cell
 
 
+def test_the_parser_uses_the_shared_csv_safe(parser_module):
+    """One definition of the formula defusing: the parser's report and describe's tables cannot drift apart."""
+    from landrelease import safe_text
+
+    assert parser_module.csv_safe is safe_text.csv_safe
+    assert not hasattr(parser_module, "_CSV_FORMULA_LEAD")
+
+
 @pytest.mark.parametrize("cell", ["1 NTS Survey Report.pdf", "HA-A", "self_intersecting"])
 def test_ordinary_cells_are_untouched(parser_module, cell):
     assert parser_module.csv_safe(cell) == cell

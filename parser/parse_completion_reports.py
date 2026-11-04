@@ -56,6 +56,10 @@ from chm_geo import (  # noqa: E402
     shoelace_area,
 )
 
+# One definition of the formula defusing, shared with the package's CSV outputs (D7). Imported by name so
+# `parse_completion_reports.csv_safe` keeps working for callers of this module.
+from landrelease.safe_text import csv_safe  # noqa: E402
+
 warnings.filterwarnings("ignore")
 
 DEFAULT_OUT = Path("DATASET/DATASET.geojson")
@@ -123,22 +127,8 @@ def classify_label(raw: str | None) -> tuple[str, str | None]:
 #: (or off the filesystem). Only these are escaped for spreadsheets - the numeric columns are
 #: left alone so a legitimately negative residual stays a number.
 CSV_TEXT_COLUMNS = ("stem", "files", "hazardId", "status", "geomSource", "areaCheckType", "flags")
-
-#: Leading characters that make Excel / LibreOffice treat a cell as a formula.
-_CSV_FORMULA_LEAD = ("=", "+", "-", "@", "\t", "\r")
-
-
-def csv_safe(value):
-    """Neutralise a spreadsheet formula in a free-text cell.
-
-    ``files`` carries partner-supplied filenames verbatim and ``flags`` carries reader
-    exception text, so a report named ``=cmd|'...'!A1.pdf`` would execute when an analyst opens
-    the validation report. Prefixing with an apostrophe is the standard defusing: the cell
-    still reads as the original string, it is simply no longer a formula.
-    """
-    if isinstance(value, str) and value.startswith(_CSV_FORMULA_LEAD):
-        return "'" + value
-    return value
+# ``files`` carries partner-supplied filenames verbatim and ``flags`` carries reader exception text,
+# so these columns go through `csv_safe` (landrelease.safe_text) when the report is written.
 
 
 def sha256(path: Path) -> str:

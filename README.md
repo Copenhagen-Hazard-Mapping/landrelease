@@ -644,6 +644,8 @@ landrelease/
 │   ├── check.py                # pre-flight validation of a deployment's input layers
 │   ├── crs.py                  # metric CRS resolution and validation
 │   ├── io.py                   # vector + raster read/write, geometry repair
+│   ├── paths.py                # how a path is recorded: relative to a base, never absolute
+│   ├── safe_text.py            # text made safe for CSV, Markdown tables and terminals
 │   ├── provenance.py           # real/synthetic guards, both directions
 │   ├── synthetic.py            # deterministic scene generator + overwrite guard
 │   ├── hazards.py              # FSD/DMA completion reports -> the hazard layer

@@ -42,12 +42,12 @@ from pathlib import Path
 
 from landrelease import __version__
 from landrelease.config import EXTENDS_KEY, Config, load_config, read_cfg
+from landrelease.paths import shown
 
 log = logging.getLogger(__name__)
 
 REPO = Path(__file__).resolve().parents[1]
 PROVENANCE_GLOB = "*.provenance.json"
-OUTSIDE = "<outside>"
 
 
 def sha256(path: Path) -> str:
@@ -56,15 +56,6 @@ def sha256(path: Path) -> str:
         for block in iter(lambda: handle.read(1 << 20), b""):
             digest.update(block)
     return digest.hexdigest()
-
-
-def shown(path: Path, *bases: Path) -> str:
-    """``path`` relative to the first of ``bases`` that holds it, else ``<outside>/<name>``."""
-    resolved = path.resolve()
-    for base in bases:
-        if resolved.is_relative_to(base.resolve()):
-            return resolved.relative_to(base.resolve()).as_posix()
-    return f"{OUTSIDE}/{resolved.name}"
 
 
 def input_record(cfg: Config, key: str) -> dict[str, object]:

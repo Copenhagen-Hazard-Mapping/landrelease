@@ -63,7 +63,9 @@ landrelease = "landrelease.cli:main"
 line-length = 120
 
 [tool.ruff.lint]
-extend-select = ["E", "W", "C901"]
+# PLE2502 and PLE2510-PLE2515: raw bidi and control characters in Python source. Ruff's default selection
+# includes them today; listed so they stay on whatever the defaults or this selection become.
+extend-select = ["E", "W", "C901", "PLE2502", "PLE2510", "PLE2512", "PLE2513", "PLE2514", "PLE2515"]
 
 [tool.ruff.lint.mccabe]
 max-complexity = 10
