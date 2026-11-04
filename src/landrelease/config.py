@@ -23,6 +23,7 @@ The feature block understands two spellings:
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any
@@ -58,9 +59,26 @@ CONFIG_DIR_NAME = "configs"
 LABEL_STATES = ("positive", "zero", "unknown")
 
 
+class _NoAliasLoader(yaml.SafeLoader):
+    """``SafeLoader`` refusing aliases (``*name``, and so the merge key ``<<: *name``).
+
+    ``safe_load`` keeps an alias as a shared reference; ``dataclasses.asdict`` and ``json.dumps`` in the settings
+    fingerprint expand every one, so a chain of aliases each doubling the last grows exponentially (L-07). An
+    anchor without an alias is harmless and loads.
+    """
+
+    def compose_node(self, parent: yaml.Node | None, index: object) -> yaml.Node | None:
+        if self.check_event(yaml.AliasEvent):
+            event = self.peek_event()
+            raise yaml.composer.ComposerError(
+                None, None, f"YAML aliases are not allowed ({event.anchor!r}); write the value out", event.start_mark
+            )
+        return super().compose_node(parent, index)
+
+
 def read_cfg(path: str | Path) -> dict[str, Any]:
-    """Return the raw YAML content of a single file, without resolving ``extends``."""
-    return yaml.safe_load(Path(path).read_text())
+    """Return the raw YAML content of a single file, without resolving ``extends``. Aliases are refused."""
+    return yaml.load(Path(path).read_text(), Loader=_NoAliasLoader)  # a SafeLoader subclass: safe_load's rules
 
 
 def deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
@@ -79,14 +97,14 @@ def deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]
     return merged
 
 
-def _load_layered(path: Path, _chain: list[Path] | None = None) -> dict[str, Any]:
-    """Load a config and everything it extends, nearest file winning.
+def _chain_link(path: Path, chain: list[Path]) -> Path:
+    """``path`` resolved, after checking it may follow ``chain`` (the files that led to it, top-level first).
 
-    ``extends`` is resolved against the directory of the file that declares it, so a chain
-    stays valid however the tree is relocated.
+    The one place an ``extends`` link is checked, for :func:`_load_layered` and :func:`config_files` alike: a file
+    already in the chain is a cycle (``ValueError`` naming the trail), a missing file a ``FileNotFoundError`` naming
+    the file that referenced it.
     """
     path = path.resolve()
-    chain = list(_chain or [])
     if path in chain:
         trail = " -> ".join(p.name for p in [*chain, path])
         raise ValueError(f"circular {EXTENDS_KEY!r} in config: {trail}")
@@ -100,7 +118,40 @@ def _load_layered(path: Path, _chain: list[Path] | None = None) -> dict[str, Any
                 f"workspaces inside the repository, or make the {EXTENDS_KEY!r} path absolute."
             )
         raise FileNotFoundError(f"config not found: {path}")
+    return path
 
+
+def _extends_target(path: Path, parent_ref: str) -> Path:
+    """The file ``extends: parent_ref`` in ``path`` names: relative to ``path``'s directory unless absolute."""
+    parent_path = Path(parent_ref)
+    return parent_path if parent_path.is_absolute() else path.parent / parent_path
+
+
+def config_files(path: str | Path) -> list[Path]:
+    """The config at ``path`` and every file it extends, nearest first, each resolved.
+
+    The same resolution, cycle check and errors as :func:`load_config`, which shares :func:`_chain_link` and
+    :func:`_extends_target` with it.
+    """
+    chain: list[Path] = []
+    current = Path(path)
+    while True:
+        current = _chain_link(current, chain)
+        chain.append(current)
+        parent_ref = (read_cfg(current) or {}).get(EXTENDS_KEY)
+        if parent_ref is None:
+            return chain
+        current = _extends_target(current, parent_ref)
+
+
+def _load_layered(path: Path, _chain: list[Path] | None = None) -> dict[str, Any]:
+    """Load a config and everything it extends, nearest file winning.
+
+    ``extends`` is resolved against the directory of the file that declares it, so a chain
+    stays valid however the tree is relocated.
+    """
+    chain = list(_chain or [])
+    path = _chain_link(path, chain)
     data = read_cfg(path) or {}
     parent_ref = data.pop(EXTENDS_KEY, None)
     if parent_ref is None:
@@ -110,10 +161,7 @@ def _load_layered(path: Path, _chain: list[Path] | None = None) -> dict[str, Any
             f"{path.name}: {ROOT_KEY!r} may only be set in the top-level config, not in one "
             f"reached through {EXTENDS_KEY!r}; it would silently re-root the caller."
         )
-    parent_path = Path(parent_ref)
-    if not parent_path.is_absolute():
-        parent_path = path.parent / parent_path
-    base = _load_layered(parent_path, [*chain, path])
+    base = _load_layered(_extends_target(path, parent_ref), [*chain, path])
     base.pop(ROOT_KEY, None)  # a base config never dictates the caller's root
     return deep_merge(base, data)
 
@@ -295,6 +343,32 @@ def resolve_stem(path: Path) -> Path | None:
     )
 
 
+def _is_finite_number(value: object) -> bool:
+    """An ``int`` or ``float`` (never a ``bool``) that is not NaN or infinite."""
+    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _require_at_least(key: str, value: object, minimum: float) -> None:
+    """Refuse anything but a finite number ``>= minimum``, naming the key. ``int`` passes for a float key."""
+    if not _is_finite_number(value) or value < minimum:
+        raise ValueError(f"{key} must be >= {minimum:g} and finite, got {value!r}")
+
+
+def _require_positive(key: str, value: object) -> None:
+    """Refuse anything but a finite number ``> 0``, naming the key."""
+    if not _is_finite_number(value) or value <= 0:
+        raise ValueError(f"{key} must be > 0 and finite, got {value!r}")
+
+
+def _require_int(key: str, value: object, low: int, high: int | None = None) -> None:
+    """Refuse anything but an integer in ``[low, high]`` (``high`` ``None``: no upper bound), naming the key."""
+    is_int = isinstance(value, int) and not isinstance(value, bool)
+    if is_int and value >= low and (high is None or value <= high):
+        return
+    allowed = f">= {low}" if high is None else f"from {low} to {high}"
+    raise ValueError(f"{key} must be an integer {allowed}, got {value!r}")
+
+
 def _require_fraction(key: str, value: float) -> None:
     """Refuse a ``sampling`` share outside ``[0, 1]``, naming the key."""
     if not 0.0 <= value <= 1.0:
@@ -357,14 +431,13 @@ class SamplingCfg:
             raise ValueError(f"sampling.hard_mode must be 'ring_line' or 'annulus', got {self.hard_mode!r}")
         _require_fraction("random_fraction", self.random_fraction)
         _require_fraction("zero_land_fraction", self.zero_land_fraction)
-        if self.positives_per_polygon < 1:
-            raise ValueError("sampling.positives_per_polygon must be >= 1")
-        if self.negatives_per_positive < 0:
-            raise ValueError("sampling.negatives_per_positive must be >= 0")
-        if any(float(b) <= 0 for b in self.hard_buffers_m):
-            raise ValueError("sampling.hard_buffers_m must all be > 0")
-        if self.ring_spacing_m <= 0:
-            raise ValueError("sampling.ring_spacing_m must be > 0")
+        _require_int("sampling.positives_per_polygon", self.positives_per_polygon, 1)
+        # A count of negatives per positive: the samplers take whole numbers, and 0 leaves one class (D15).
+        _require_int("sampling.negatives_per_positive", self.negatives_per_positive, 1)
+        _require_at_least("sampling.exclusion_buffer_m", self.exclusion_buffer_m, 0)
+        if any(not math.isfinite(float(b)) or float(b) <= 0 for b in self.hard_buffers_m):
+            raise ValueError(f"sampling.hard_buffers_m must all be finite and > 0, got {self.hard_buffers_m!r}")
+        _require_at_least("sampling.ring_spacing_m", self.ring_spacing_m, 5)
         unknown_states = [s for s in self.positive_label_states if s not in LABEL_STATES]
         if unknown_states:
             raise ValueError(
@@ -448,8 +521,8 @@ class GraphCfg:
     weight_scale_m: float = 500.0
 
     def __post_init__(self) -> None:
-        if self.k < 1:
-            raise ValueError("graph.k must be >= 1")
+        _require_int("graph.k", self.k, 1, 50)
+        _require_positive("graph.weight_scale_m", self.weight_scale_m)
         if self.weight not in {"inverse", "none", "raw"}:
             raise ValueError("graph.weight must be one of 'inverse', 'none', 'raw'")
 
@@ -489,8 +562,7 @@ class PermutationImportanceCfg:
     n_repeats: int = 5
 
     def __post_init__(self) -> None:
-        if self.n_repeats < 1:
-            raise ValueError("evaluation.permutation_importance.n_repeats must be >= 1")
+        _require_int("evaluation.permutation_importance.n_repeats", self.n_repeats, 1)
 
 
 @dataclass(frozen=True)
@@ -528,10 +600,9 @@ class EvaluationCfg:
     permutation_importance: PermutationImportanceCfg = field(default_factory=PermutationImportanceCfg)
 
     def __post_init__(self) -> None:
-        if self.n_splits < 2:
-            raise ValueError("evaluation.n_splits must be >= 2")
-        if self.block_buffer_m < 0:
-            raise ValueError(f"evaluation.block_buffer_m must be >= 0, got {self.block_buffer_m}")
+        _require_int("evaluation.n_splits", self.n_splits, 2)
+        _require_positive("evaluation.block_size_m", self.block_size_m)
+        _require_at_least("evaluation.block_buffer_m", self.block_buffer_m, 0)
         if self.block_buffer_m >= self.block_size_m / 2:
             raise ValueError(
                 f"evaluation.block_buffer_m {self.block_buffer_m} leaves nothing to train on: no point in a "
@@ -566,6 +637,11 @@ class PredictCfg:
     #: Points per feature-building chunk, bounding peak memory on country-scale grids.
     chunk_size: int = 50_000
 
+    def __post_init__(self) -> None:
+        # A step below 10 m grows the grid with 1/step^2; 0 divides by zero in `check`.
+        _require_at_least("predict.grid_resolution_m", self.grid_resolution_m, 10)
+        _require_int("predict.chunk_size", self.chunk_size, 1)
+
 
 @dataclass(frozen=True)
 class SyntheticCfg:
@@ -583,6 +659,20 @@ class SyntheticCfg:
     n_conflicts: int = 60
     n_control_areas: int = 12
     raster_size: int = 200
+
+    def __post_init__(self) -> None:
+        _require_int("synthetic.raster_size", self.raster_size, 10, 2_000)
+        _require_int("synthetic.n_hazards", self.n_hazards, 1, 10_000)
+        for key in ("n_roads", "n_waterways", "n_buildings", "n_pois", "n_conflicts", "n_control_areas"):
+            _require_int(f"synthetic.{key}", getattr(self, key), 0, 10_000)
+        bounds = list(self.bounds) if isinstance(self.bounds, list | tuple) else []
+        if len(bounds) != 4 or not all(_is_finite_number(b) for b in bounds):
+            raise ValueError(
+                f"synthetic.bounds must be four finite numbers [minx, miny, maxx, maxy], got {self.bounds!r}"
+            )
+        minx, miny, maxx, maxy = bounds
+        if not (minx < maxx and miny < maxy):
+            raise ValueError(f"synthetic.bounds must have minx < maxx and miny < maxy, got {self.bounds!r}")
 
 
 @dataclass(frozen=True)
@@ -757,7 +847,20 @@ def load_config(path: str | Path, root: str | Path | None = None) -> Config:
     data = _load_layered(path)
     if root is None:
         root = _resolve_root(path, data)
-    return Config.from_dict(data, root=root)
+    cfg = Config.from_dict(data, root=root)
+    _check_path_keys(cfg)
+    return cfg
+
+
+def _check_path_keys(cfg: Config) -> None:
+    """Refuse a feature layer or raster whose ``path_key`` names no path, before a stage looks it up."""
+    declared = [("layers", item) for item in cfg.features.layers] + [("rasters", item) for item in cfg.features.rasters]
+    for kind, item in declared:
+        if not cfg.paths.has(item.path_key):
+            raise ValueError(
+                f"features.{kind}.{item.name}: path_key {item.path_key!r} is not a path key or a paths.rasters "
+                f"name; expected one of {sorted(cfg.paths.keys() | set(cfg.paths.rasters))}"
+            )
 
 
 def _resolve_root(path: Path, data: dict[str, Any]) -> Path:

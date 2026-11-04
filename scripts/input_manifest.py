@@ -41,7 +41,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from landrelease import __version__
-from landrelease.config import EXTENDS_KEY, Config, load_config, read_cfg
+from landrelease.config import Config, config_files, load_config
 from landrelease.paths import shown
 
 log = logging.getLogger(__name__)
@@ -76,14 +76,9 @@ def provenance_records(cfg: Config, inputs: Sequence[dict[str, object]]) -> list
 
 def config_chain(cfg: Config, config: Path) -> list[dict[str, str]]:
     """The config and every file it extends, nearest first, each relative to the repository (or the
-    workspace, for a workspace outside it)."""
-    chain = []
-    current: Path | None = config.resolve()
-    while current is not None:
-        chain.append({"path": shown(current, REPO, cfg.root), "sha256": sha256(current)})
-        parent = (read_cfg(current) or {}).get(EXTENDS_KEY)
-        current = (current.parent / parent).resolve() if parent else None
-    return chain
+    workspace, for a workspace outside it). The chain is :func:`landrelease.config.config_files`', the one
+    resolution of ``extends``."""
+    return [{"path": shown(path, REPO, cfg.root), "sha256": sha256(path)} for path in config_files(config)]
 
 
 def installed_packages() -> list[dict[str, str]]:

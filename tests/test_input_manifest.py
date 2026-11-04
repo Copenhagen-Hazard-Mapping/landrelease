@@ -192,3 +192,20 @@ def test_two_runs_differ_only_in_the_time(input_manifest, scene_config):
     first.pop("created_utc"), second.pop("created_utc")
     assert first == second
     assert not list(cfg.path("metrics").parent.glob("*.partial"))
+
+
+def test_the_config_chain_of_a_two_file_chain_names_both_nearest_first(input_manifest, tmp_path):
+    """Pinned before `config_chain` moved onto `config.config_files` (L-05): the entries must not change."""
+    from landrelease.config import load_config
+
+    base = tmp_path / "configs" / "method.yaml"
+    base.parent.mkdir()
+    base.write_text("project: {seed: 3}\n")
+    run = tmp_path / "workspaces" / "org" / "configs" / "run.yaml"
+    run.parent.mkdir(parents=True)
+    run.write_text("extends: ../../../configs/method.yaml\n")
+    cfg = load_config(run)
+    assert input_manifest.config_chain(cfg, run) == [
+        {"path": "configs/run.yaml", "sha256": _sha256(run)},
+        {"path": "<outside>/method.yaml", "sha256": _sha256(base)},
+    ]

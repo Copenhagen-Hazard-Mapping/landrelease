@@ -777,3 +777,29 @@ def test_paths_crs_with_an_unknown_key_or_an_unparseable_crs_is_refused_by_load_
     run = _write(tmp_path / "configs/run.yaml", yaml.safe_dump({"paths": {"crs": crs}}))
     with pytest.raises(ValueError, match=message):
         load_config(run)
+
+
+# --------------------------------------------------------------- one `extends` resolution (L-05)
+
+
+def test_config_files_lists_the_chain_nearest_first(tmp_path):
+    from landrelease.config import config_files
+
+    base = _write(tmp_path / "configs/base.yaml", "project: {seed: 1}\n")
+    run = _write(tmp_path / "workspaces/org/configs/run.yaml", "extends: ../../../configs/base.yaml\n")
+    assert config_files(run) == [run.resolve(), base.resolve()]
+    assert config_files(base) == [base.resolve()]
+
+
+def test_a_self_referential_config_raises_the_cycle_error_from_the_shared_function(tmp_path):
+    from landrelease.config import config_files
+
+    looped = _write(tmp_path / "configs/self.yaml", "extends: self.yaml\nproject: {seed: 1}\n")
+    message = r"circular 'extends' in config: self\.yaml -> self\.yaml"
+    with pytest.raises(ValueError, match=message):
+        config_files(looped)
+    with pytest.raises(ValueError, match=message):
+        load_config(looped)
+    _write(tmp_path / "configs/orphan.yaml", "extends: gone.yaml\n")
+    with pytest.raises(FileNotFoundError, match=r"referenced by 'extends' in .*orphan\.yaml"):
+        config_files(tmp_path / "configs/orphan.yaml")
