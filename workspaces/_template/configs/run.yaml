@@ -39,6 +39,10 @@ paths:
   # control_areas: data/raw/control_areas
   # conflicts:     data/raw/conflicts
   # financial:     data/raw/financial
+  # A layer whose file declares no CRS is refused, never guessed. Declare its CRS here, by path
+  # key or paths.rasters name; the entry applies only to a file that declares none.
+  # crs:
+  #   roads: EPSG:32638
 
 evaluation:
   # Regions held out of training entirely, then scored - the honest answer to "would this

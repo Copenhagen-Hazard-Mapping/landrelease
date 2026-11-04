@@ -165,7 +165,9 @@ python scripts/fetch_rasters.py --config workspaces/fsd_PLACE_north/configs/run.
 ```
 
 The dry run enumerates the tiles, validates them against the published tile list and prints
-what it would fetch, without downloading. Drop `--dry-run` to fetch for real. `--variant` and
+what it would fetch, without downloading, with the tile count against the cap: a run needing more
+than 150 elevation tiles is refused before the first download unless `--max-tiles <n>` raises the cap.
+Drop `--dry-run` to fetch for real. `--variant` and
 `--year` are required and have no default: which population variant to use is a domain decision
 rather than an acquisition one, and the release publishes projections beside observations.
 
@@ -260,7 +262,7 @@ python scripts/input_manifest.py --config $W --run-revision <commit of the run> 
    by default) with **path contributions** of the random forest: per cell its rank, its heat-map class,
    compared with the country average (a random sample of assessed cells) the features or groups that
    raise its score most and the one that lowers it most, and a sentence. It recomputes those cells'
-   features, and refuses unless every explained score equals the mapped `risk` to 1e-12. No feature value is written. `--sample <n>` explains only the n best-ranked cells, to time
+   features, and refuses unless every explained score equals the mapped `risk` to 1e-12. No per-cell feature value is written. `--sample <n>` explains only the n best-ranked cells, to time
    a run. Writes `data/outputs/explanations_<config>.gpkg` and `.json`; method and limits in
    [`docs/metrics.md`](docs/metrics.md), "Per-cell path contributions".
 10. **`scripts/describe_run.py`** writes the descriptive statistics and correlation matrices of the
@@ -589,6 +591,19 @@ Every geometric quantity — buffers, distances, block sizes, grid step — is i
 working CRS must be projected and metre-denominated. `project.crs_metric: auto` resolves the
 UTM zone covering the data; an explicit national grid overrides it.
 
+**An input without a CRS is refused, never assumed.** If a file declares none, state its CRS in the
+workspace config under `paths.crs`, by path key or `paths.rasters` name:
+
+```yaml
+paths:
+  crs:
+    roads: EPSG:32638
+```
+
+The entry applies only to a file that declares no CRS of its own. One that declares a different CRS
+is refused, and so is a raster whose CRS differs from the working CRS. `check` reports each of these as
+an error naming the file. `paths.crs` is not part of the run's settings fingerprint.
+
 **Do not use `EPSG:3857` (Web Mercator) for real data.** Its scale factor is `1 / cos(latitude)`,
 so a "500 m" buffer is 412 real metres at Kabul (34.5°N) and 490 at Phnom Penh (11.6°N) — and the
 error varies across a single country. The pipeline warns when it sees one.
@@ -683,6 +698,18 @@ landrelease/
 See [`docs/assumptions.md`](docs/assumptions.md) — which lists where this implementation
 deliberately departs from the paper — and [`docs/ethics_and_risks.md`](docs/ethics_and_risks.md)
 before any operational use.
+
+## Security model
+
+LandRelease runs on your own machine, and treats configs, model artefacts and input data as trusted
+input, like code. A config's paths are used as given. A `.joblib` model bundle is a pickle and runs code
+when it is loaded, so load only bundles you created yourself or received from someone you trust. Inputs
+must be local GeoPackage, GeoJSON or GeoTIFF files; the readers refuse some malformed files but are no
+defence against a crafted one. The completion-report parser (`parser/`) is for files from a trusted
+source only. This trust model covers local use.
+
+To report a vulnerability, use GitHub's private vulnerability reporting, as described in
+[`SECURITY.md`](SECURITY.md).
 
 ## Authors and license
 

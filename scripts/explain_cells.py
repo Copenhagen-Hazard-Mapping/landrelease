@@ -24,7 +24,7 @@ if fewer, are explained with the budget's cells and pass the same check. Their m
 feature or group is subtracted from every explained cell's, so the named factors are those that set the
 cell apart from the country average, not from the model's bias (the training balance, about 0.5).
 
-**No feature value is written.** A distance to an AOAV-derived town point would give the town away, and
+**No per-cell feature value is written.** A distance to an AOAV-derived town point would give the town away, and
 the sentence needs only directions. ``--sample n`` explains only the n highest-ranked cells, to time a run.
 
 Refused, with exit 1 and nothing written: a budget that is not one of the four; a sample below 1; a
@@ -166,7 +166,10 @@ def check_scores(cells: gpd.GeoDataFrame, score: np.ndarray, total: np.ndarray) 
 def build_layer(
     cells: gpd.GeoDataFrame, bias: float, ref: explain.Reference, centred: pd.DataFrame, count: int, share: float
 ):
-    """The output layer: the cells, bias and reference, the named factors and the sentence. No feature value."""
+    """The output layer: the cells, bias and reference, the named factors and the sentence.
+
+    No per-cell feature value.
+    """
     top = explain.strongest(centred.reset_index(drop=True))
     layer = cells[["cell_id", "risk", "budget_rank", "budget_class"]].copy()
     layer["bias"] = bias
