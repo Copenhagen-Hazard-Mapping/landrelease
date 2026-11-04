@@ -154,6 +154,17 @@ def test_refuses_an_output_that_is_not_geojson(filter_layer, source, tmp_path):
 # --------------------------------------------------------------- T8: generic
 
 
+def test_a_virtual_source_exits_1_before_gdal_and_writes_nothing(filter_layer, tmp_path, monkeypatch):
+    """`--source` reaches GDAL; a `/vsi` URL there is refused by the input guard first."""
+    calls = []
+    monkeypatch.setattr(gpd, "read_file", lambda path, *a, **k: calls.append(str(path)))
+    out = tmp_path / "out" / "kept.geojson"
+    virtual = Path("/vsicurl/http://127.0.0.1:9/points.geojson")
+    assert _run(filter_layer, virtual, out, "--field", "kind", "--value", "beta") == 1
+    assert calls == []
+    assert not out.parent.exists()
+
+
 def test_the_script_names_no_particular_source():
     text = SCRIPT.read_text().lower()
     assert not [word for word in ("SOURCE", "SOURCE", "aoav", "ucdp", "SOURCE") if word in text]

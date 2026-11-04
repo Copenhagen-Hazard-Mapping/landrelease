@@ -35,7 +35,6 @@ from typing import Any
 import geopandas as gpd
 import numpy as np
 import pandas as pd
-import rasterio
 from scipy.spatial import cKDTree
 
 from landrelease import crs as crs_mod
@@ -496,7 +495,7 @@ def _check_raster(report: CheckReport, cfg: Config, key: str, required: bool) ->
         )
         return
     try:
-        with rasterio.open(path) as src:
+        with io.open_raster(path) as src:
             if src.crs is None:
                 report.add(WARN, key, "raster has no CRS; sampling assumes it matches the working CRS")
             report.add(

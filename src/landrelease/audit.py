@@ -7,7 +7,8 @@
 :mod:`landrelease.areal`, :mod:`~landrelease.evaluation`, :mod:`~landrelease.oof`,
 :mod:`~landrelease.oof_metrics`, :mod:`~landrelease.oof_io`, :mod:`~landrelease.pipeline`,
 :mod:`~landrelease.models` or :mod:`~landrelease.heatmap` - and no statistics library: numpy,
-pandas, pyogrio and rasterio only, and the config for where the files are. So it catches a wrong
+pandas, pyogrio and rasterio only, the config for where the files are, and io's input guard for the one
+config path it opens through GDAL without an ``exists()`` check. So it catches a wrong
 formula, not only a nondeterministic one.
 
 It reads ``oof_metrics.json``, ``oof_predictions.parquet``, ``oof_surface.parquet``,
@@ -42,6 +43,7 @@ import pyogrio
 import rasterio
 
 from landrelease.config import Config
+from landrelease.io import require_local_file
 
 #: The shared header of every metrics artefact: parameters and provenance, not results.
 HEADER_KEYS = (
@@ -138,8 +140,11 @@ def _run_ids(frame: pd.DataFrame) -> set[str | None]:
 
 
 def _layer_run_id(path: Path) -> str | None:
-    """The run id in a GeoPackage's layer metadata - not a column, so the layer gains none."""
-    return (pyogrio.read_info(path).get("layer_metadata") or {}).get("run_id")
+    """The run id in a GeoPackage's layer metadata - not a column, so the layer gains none.
+
+    ``path`` comes from the config, so it passes io's input guard before GDAL sees it.
+    """
+    return (pyogrio.read_info(require_local_file(path)).get("layer_metadata") or {}).get("run_id")
 
 
 def _refusal(runs: dict[str, set[str | None]]) -> str:

@@ -144,6 +144,31 @@ def featured(scene):
 
 
 @pytest.fixture
+def disguised_vrt():
+    """A factory writing GDAL VRT XML that points at ``source`` under ``path`` - a `.tif` name, VRT content.
+
+    GDAL picks a driver by content, not by extension, so without a driver restriction such a file opens as VRT and
+    reads whatever its source names. ``source`` must be a real GeoTIFF; the VRT copies its grid and CRS.
+    """
+    import rasterio
+
+    def write(path: Path, source: Path) -> Path:
+        with rasterio.open(source) as src:
+            transform = ",".join(repr(v) for v in src.transform.to_gdal())
+            width, height, crs = src.width, src.height, src.crs.to_string()
+        path.write_text(
+            f'<VRTDataset rasterXSize="{width}" rasterYSize="{height}"><SRS>{crs}</SRS>'
+            f"<GeoTransform>{transform}</GeoTransform>"
+            '<VRTRasterBand dataType="Float32" band="1"><SimpleSource>'
+            f'<SourceFilename relativeToVRT="0">{source}</SourceFilename><SourceBand>1</SourceBand>'
+            "</SimpleSource></VRTRasterBand></VRTDataset>"
+        )
+        return path
+
+    return write
+
+
+@pytest.fixture
 def stem_cfg(tmp_path) -> Config:
     """The same scene, declared by extension-less stem instead of by filename.
 

@@ -11,7 +11,8 @@ target CRS, which keeps all downstream geometry in the metric CRS declared in th
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 
 import geopandas as gpd
@@ -37,6 +38,36 @@ VECTOR_SUFFIXES = frozenset({".gpkg", ".geojson", ".json", ".shp", ".fgb", ".gml
 #: Raster extensions, kept apart because a raster carries no attribute table: probing one for a
 #: field would only log a failed read.
 RASTER_SUFFIXES = frozenset({".tif", ".tiff"})
+
+#: The one GDAL driver an input raster is opened with, matching :data:`RASTER_SUFFIXES`. GDAL picks a driver by a
+#: file's content, not its name: without this, a ``.tif`` holding VRT XML would open as VRT and read whatever its
+#: sources name - another file, or a URL.
+RASTER_DRIVER = "GTiff"
+
+#: Path prefix of GDAL's virtual file systems (``/vsicurl/``, ``/vsis3/``, ``/vsizip/``, ...).
+_GDAL_VIRTUAL_PREFIX = "/vsi"
+
+
+class InputPathError(ValueError):
+    """Raised for an input path that names a GDAL virtual file system or a URL instead of a local file."""
+
+
+def require_local_file(path: str | Path) -> Path:
+    """``path`` as a :class:`Path`, after checking that it names a local file that exists.
+
+    The guard every input reader applies before GDAL sees a path. A config path such as
+    ``/vsicurl/http://host/x.gpkg`` would otherwise make GDAL fetch it; inputs are local files only.
+    Raises :class:`InputPathError` for a GDAL virtual path and :class:`FileNotFoundError` for a path that
+    does not exist, both naming the path.
+    """
+    path = Path(path)
+    if str(path).startswith(_GDAL_VIRTUAL_PREFIX):
+        raise InputPathError(
+            f"{path}: GDAL virtual file systems and URLs are not accepted as inputs; name a local file instead"
+        )
+    if not path.exists():
+        raise FileNotFoundError(f"input not found: {path}")
+    return path
 
 
 def matches_stem(candidate: Path, stem: str) -> bool:
@@ -92,7 +123,7 @@ def repair_geometries(gdf: gpd.GeoDataFrame, label: str = "layer") -> gpd.GeoDat
 
 def read_vec(path: str | Path, crs: str | None = None, repair: bool = True) -> gpd.GeoDataFrame:
     """Read a vector file, repairing invalid geometry and optionally reprojecting to ``crs``."""
-    path = Path(path)
+    path = require_local_file(path)
     gdf = gpd.read_file(path)
     if repair:
         gdf = repair_geometries(gdf, label=path.name)
@@ -180,15 +211,27 @@ def write_raster(path: str | Path, array: np.ndarray, transform: Affine, crs: st
     return path
 
 
+@contextmanager
+def open_raster(path: str | Path) -> Iterator[rasterio.io.DatasetReader]:
+    """Open an input raster with the rules every raster reader applies: the input guard and :data:`RASTER_DRIVER`.
+
+    One place for those rules, shared by the readers below and by ``check``, so ``check`` refuses exactly what a
+    run would refuse. A file that is not a GeoTIFF - whatever its name - raises ``RasterioIOError``.
+    """
+    with rasterio.open(require_local_file(path), driver=RASTER_DRIVER) as src:
+        yield src
+
+
 def sample_raster(path: str | Path, xy: Sequence[tuple[float, float]]) -> np.ndarray:
     """Sample band-1 raster values at the given ``(x, y)`` coordinates.
 
-    Points outside the raster (or on nodata) are returned as ``np.nan``.
+    Points outside the raster (or on nodata) are returned as ``np.nan``. The raster is opened, and so checked,
+    even when there is nothing to sample.
     """
     coords: list[tuple[float, float]] = [(float(x), float(y)) for x, y in xy]
-    if not coords:
-        return np.empty(0, dtype="float64")
-    with rasterio.open(Path(path)) as src:
+    with open_raster(path) as src:
+        if not coords:
+            return np.empty(0, dtype="float64")
         nodata = src.nodata
         values = np.array([v[0] for v in src.sample(coords)], dtype="float64")
     if nodata is not None:
@@ -198,7 +241,7 @@ def sample_raster(path: str | Path, xy: Sequence[tuple[float, float]]) -> np.nda
 
 def read_raster(path: str | Path) -> tuple[np.ndarray, Affine, str | None]:
     """Read band-1 of a raster as ``(array, transform, crs)`` with nodata as NaN."""
-    with rasterio.open(Path(path)) as src:
+    with open_raster(path) as src:
         array = src.read(1).astype("float64")
         if src.nodata is not None:
             array = np.where(array == src.nodata, np.nan, array)
@@ -208,13 +251,13 @@ def read_raster(path: str | Path) -> tuple[np.ndarray, Affine, str | None]:
 
 def raster_grid(path: str | Path) -> tuple[int, int, Affine]:
     """``(height, width, transform)`` of a raster, without reading its pixels."""
-    with rasterio.open(Path(path)) as src:
+    with open_raster(path) as src:
         return src.height, src.width, src.transform
 
 
 def read_band_rows(path: str | Path, start: int, stop: int) -> np.ndarray:
     """Rows ``[start, stop)`` of band 1 as float64 with nodata as NaN: :func:`read_raster`'s rule on a window."""
-    with rasterio.open(Path(path)) as src:
+    with open_raster(path) as src:
         array = src.read(1, window=Window(0, start, src.width, stop - start)).astype("float64")
         if src.nodata is not None:
             array = np.where(array == src.nodata, np.nan, array)

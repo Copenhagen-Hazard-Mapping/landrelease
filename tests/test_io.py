@@ -3,9 +3,13 @@
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
 import geopandas as gpd
 import numpy as np
 import pytest
+import rasterio
 from shapely.geometry import Point, Polygon
 
 from landrelease import io
@@ -85,6 +89,75 @@ def test_sample_raster_on_empty_input(tmp_path):
     path = tmp_path / "r.tif"
     io.write_raster(path, np.ones((2, 2)), io.transform_from_bounds([0, 0, 2, 2], 2, 2), "EPSG:32642")
     assert io.sample_raster(path, []).shape == (0,)
+
+
+# --------------------------------------------------------------------------- input guard (L-03)
+
+#: A GDAL virtual-file-system URL as a config would carry it. Port 9 (discard): nothing may be sent there anyway.
+VIRTUAL = Path("/vsicurl/http://127.0.0.1:9/x.gpkg")
+
+#: Every input reader, called the way the pipeline calls it.
+READERS = {
+    "read_vec": lambda path: io.read_vec(path),
+    "sample_raster": lambda path: io.sample_raster(path, [(0.0, 0.0)]),
+    "read_raster": lambda path: io.read_raster(path),
+    "raster_grid": lambda path: io.raster_grid(path),
+    "read_band_rows": lambda path: io.read_band_rows(path, 0, 1),
+}
+RASTER_READERS = {name: reader for name, reader in READERS.items() if name != "read_vec"}
+
+
+@pytest.fixture
+def gdal_calls(monkeypatch):
+    """Every call that reaches GDAL's open entry points, recorded instead of made."""
+    calls: list[tuple[str, str]] = []
+
+    def recorder(name):
+        def record(target, *args, **kwargs):
+            calls.append((name, str(target)))
+            raise RuntimeError(f"GDAL was reached through {name}({target})")
+
+        return record
+
+    monkeypatch.setattr(gpd, "read_file", recorder("gpd.read_file"))
+    monkeypatch.setattr(rasterio, "open", recorder("rasterio.open"))
+    return calls
+
+
+@pytest.mark.parametrize("reader", sorted(READERS))
+def test_a_virtual_file_system_path_is_refused_before_gdal(reader, gdal_calls):
+    with pytest.raises(io.InputPathError, match="not accepted as inputs"):
+        READERS[reader](VIRTUAL)
+    assert gdal_calls == []
+
+
+@pytest.mark.parametrize("reader", sorted(READERS))
+def test_a_missing_local_file_raises_file_not_found_naming_it(reader, tmp_path, gdal_calls):
+    missing = tmp_path / "absent" / "layer.tif"
+    with pytest.raises(FileNotFoundError, match=re.escape(str(missing))):
+        READERS[reader](missing)
+    assert gdal_calls == []
+
+
+def test_read_field_values_returns_none_for_a_virtual_path_without_opening_it(gdal_calls):
+    assert io.read_field_values(VIRTUAL, "dataProvenance") is None
+    assert gdal_calls == []
+
+
+def test_require_local_file_returns_an_existing_path(tmp_path):
+    path = tmp_path / "r.tif"
+    path.write_bytes(b"")
+    assert io.require_local_file(str(path)) == path
+
+
+@pytest.mark.parametrize("reader", sorted(RASTER_READERS))
+def test_a_tif_holding_vrt_xml_is_refused_by_every_raster_reader(reader, tmp_path, disguised_vrt):
+    source = tmp_path / "source.tif"
+    io.write_raster(source, np.full((2, 2), 7.0), io.transform_from_bounds([0, 0, 2, 2], 2, 2), "EPSG:32642")
+    disguised = disguised_vrt(tmp_path / "elevation.tif", source)
+    with pytest.raises(rasterio.errors.RasterioIOError):
+        RASTER_READERS[reader](disguised)
+    assert io.read_raster(source)[0].tolist() == [[7.0, 7.0], [7.0, 7.0]]
 
 
 def test_driver_is_chosen_from_the_suffix(tmp_path):

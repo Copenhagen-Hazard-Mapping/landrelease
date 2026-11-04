@@ -63,6 +63,17 @@ def test_an_unreadable_layer_is_an_error(scene):
     assert any("unreadable" in m for m in _messages(report, ERROR, "buildings"))
 
 
+def test_a_raster_holding_vrt_xml_is_an_error_as_the_run_would_refuse_it(scene, disguised_vrt):
+    """`check` opens rasters with the readers' rules (D11): a `.tif` that is VRT XML is refused, not followed."""
+    source = scene.root / "elsewhere" / "elevation_source.tif"
+    source.parent.mkdir()
+    scene.path("elevation").rename(source)
+    disguised_vrt(scene.path("elevation"), source)
+    report = check_config(scene)
+    assert not report.ok
+    assert any("unreadable" in m for m in _messages(report, ERROR, "elevation"))
+
+
 def test_hazards_that_miss_the_boundary_are_an_error(scene):
     """The fault this command exists for: the run completes and the model is meaningless."""
     hazards = io.read_vec(scene.path("hazards"))

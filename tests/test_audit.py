@@ -103,6 +103,23 @@ def test_one_changed_probability_in_the_samples_fails(predicted):
     assert audit.run(predicted).differences
 
 
+def test_a_virtual_predictions_path_is_refused_before_gdal(predicted, monkeypatch):
+    """`paths.predictions` comes from the config: a `/vsi` URL there must not reach `pyogrio.read_info`."""
+    import dataclasses
+
+    import pyogrio
+
+    from landrelease.io import InputPathError
+
+    calls = []
+    monkeypatch.setattr(pyogrio, "read_info", lambda path, *a, **k: calls.append(str(path)) or {})
+    virtual = Path("/vsicurl/http://127.0.0.1:9/predictions.gpkg")
+    cfg = dataclasses.replace(predicted, paths=dataclasses.replace(predicted.paths, predictions=virtual))
+    with pytest.raises(InputPathError, match="not accepted as inputs"):
+        audit.run(cfg)
+    assert calls == []
+
+
 def test_the_audit_imports_none_of_the_code_it_checks():
     source = (Path(audit.__file__)).read_text()
     imported = set()
