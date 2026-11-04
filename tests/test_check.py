@@ -63,6 +63,22 @@ def test_an_unreadable_layer_is_an_error(scene):
     assert any("unreadable" in m for m in _messages(report, ERROR, "buildings"))
 
 
+def test_a_shapefile_layer_is_an_error_with_the_conversion_hint(scene):
+    """Vector inputs are GeoPackage or GeoJSON (D14): a shapefile is refused, and the report says what to do."""
+    import dataclasses
+
+    shapefile = scene.root / "data" / "raw" / "roads_shp" / "roads.shp"
+    shapefile.parent.mkdir()
+    io.read_vec(scene.path("roads")).to_file(shapefile, driver="ESRI Shapefile")
+    cfg = dataclasses.replace(scene, paths=dataclasses.replace(scene.paths, roads=shapefile))
+
+    report = check_config(cfg)
+    assert not report.ok
+    errors = _messages(report, ERROR, "roads")
+    assert any(str(shapefile) in m and "convert" in m and "GeoPackage" in m for m in errors), errors
+    assert not any("ogr2ogr" in m for m in errors)
+
+
 def test_a_raster_holding_vrt_xml_is_an_error_as_the_run_would_refuse_it(scene, disguised_vrt):
     """`check` opens rasters with the readers' rules (D11): a `.tif` that is VRT XML is refused, not followed."""
     source = scene.root / "elsewhere" / "elevation_source.tif"
@@ -286,8 +302,9 @@ def test_a_missing_stem_names_the_accepted_extensions(tmp_path):
 
     first = _missing("boundary", raw / "boundary")[0]
     assert "a stem" in first.message
-    for suffix in (".gpkg", ".geojson", ".shp"):
+    for suffix in (".gpkg", ".geojson"):
         assert suffix in first.message
+    assert ".shp" not in first.message
     assert first.fix and "boundary" in first.fix
 
 

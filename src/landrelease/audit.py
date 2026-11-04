@@ -7,9 +7,9 @@
 :mod:`landrelease.areal`, :mod:`~landrelease.evaluation`, :mod:`~landrelease.oof`,
 :mod:`~landrelease.oof_metrics`, :mod:`~landrelease.oof_io`, :mod:`~landrelease.pipeline`,
 :mod:`~landrelease.models` or :mod:`~landrelease.heatmap` - and no statistics library: numpy,
-pandas, pyogrio and rasterio only, the config for where the files are, and io's input guard for the one
-config path it opens through GDAL without an ``exists()`` check. So it catches a wrong
-formula, not only a nondeterministic one.
+pandas, pyogrio and rasterio only, the config for where the files are, and io's input guard for
+what it opens through GDAL (``vector_source`` for the GeoPackage, ``open_raster`` for the heat-map
+rasters). So it catches a wrong formula, not only a nondeterministic one.
 
 It reads ``oof_metrics.json``, ``oof_predictions.parquet``, ``oof_surface.parquet``,
 ``hazard_cells.parquet``, ``final_surface.parquet``, the cell points of ``predictions.gpkg`` (where
@@ -40,10 +40,10 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import pyogrio
-import rasterio
+from rasterio.errors import RasterioIOError
 
 from landrelease.config import Config
-from landrelease.io import require_local_file
+from landrelease.io import open_raster, vector_source
 
 #: The shared header of every metrics artefact: parameters and provenance, not results.
 HEADER_KEYS = (
@@ -144,7 +144,7 @@ def _layer_run_id(path: Path) -> str | None:
 
     ``path`` comes from the config, so it passes io's input guard before GDAL sees it.
     """
-    return (pyogrio.read_info(require_local_file(path)).get("layer_metadata") or {}).get("run_id")
+    return (pyogrio.read_info(vector_source(path)).get("layer_metadata") or {}).get("run_id")
 
 
 def _refusal(runs: dict[str, set[str | None]]) -> str:
@@ -175,9 +175,13 @@ def _raster(path: Path, run_id: str, counts: np.ndarray | None, result: AuditRes
     if not path.exists():
         result.differences.append(f"{label}: missing")
         return
-    with rasterio.open(path) as src:
-        tag = src.tags().get("run_id")
-        found = None if counts is None else np.bincount(src.read(1).ravel(), minlength=len(BUDGETS) + 1)[1:]
+    try:
+        with open_raster(path) as src:
+            tag = src.tags().get("run_id")
+            found = None if counts is None else np.bincount(src.read(1).ravel(), minlength=len(BUDGETS) + 1)[1:]
+    except RasterioIOError as exc:
+        result.differences.append(f"{label}: unreadable as a GeoTIFF ({exc})")
+        return
     result.checked.append(f"{label}.run_id")
     if tag != run_id:
         result.differences.append(f"{label}: run_id tag {tag!r}, the run is {run_id!r}")
@@ -193,7 +197,7 @@ def _raster(path: Path, run_id: str, counts: np.ndarray | None, result: AuditRes
 
 
 def _ground(cfg: Config, surface: pd.DataFrame, hazard: pd.DataFrame) -> _Ground:
-    points = pyogrio.read_dataframe(cfg.path("predictions"), columns=["cell_id"])
+    points = pyogrio.read_dataframe(vector_source(cfg.path("predictions")), columns=["cell_id"])
     order = np.argsort(points["cell_id"].to_numpy())
     x, y = points.geometry.x.to_numpy()[order], points.geometry.y.to_numpy()[order]
     xs = np.unique(x)

@@ -78,8 +78,9 @@ def read_mapped(cfg: Config) -> tuple[gpd.GeoDataFrame, str, str]:
     path = cfg.path("predictions")
     if not path.exists():
         raise Refused(f"no predictions at {path.name}: run `landrelease predict` first")
-    run_id = (pyogrio.read_info(path).get("layer_metadata") or {}).get("run_id")
-    mapped = gpd.read_file(path, columns=["cell_id", "risk", "model"])
+    source = io.vector_source(path)
+    run_id = (pyogrio.read_info(source).get("layer_metadata") or {}).get("run_id")
+    mapped = gpd.read_file(source, columns=["cell_id", "risk", "model"])
     models = sorted(set(mapped["model"]))
     if not run_id or len(models) != 1:
         raise Refused(f"{path.name} carries run id {run_id!r} and models {models}; expected one run and one model")

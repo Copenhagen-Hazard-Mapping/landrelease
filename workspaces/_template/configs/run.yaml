@@ -18,10 +18,12 @@ extends: ../../../configs/ml_phase.yaml
 # ---------------------------------------------------------------------------- inputs
 # Relative paths resolve against the workspace. Point these at absolute paths on a controlled
 # mount if the corpus must not live inside the checkout.
-# No extensions: each name is a *stem*, and the run uses whichever file carries it -
-# hazards.gpkg, hazards.geojson, hazards.shp and the rest are all read. Drop your layers in
-# under these names and nothing here needs editing. Two files under one stem is an error
-# naming both, never a guess. Name a file outright (`hazards.gpkg`) to pin one exactly.
+# No extensions: each name is a *stem*, and the run uses whichever file carries it.
+# Vector inputs are GeoPackage (.gpkg) or GeoJSON (.geojson), rasters are GeoTIFF (.tif, .tiff);
+# other vector formats (Shapefile, KML, GML, FlatGeobuf, ...) must be converted to GeoPackage
+# first. Drop your layers in under these names and nothing here needs editing. Two files under
+# one stem is an error naming both, never a guess. Name a file outright (`hazards.gpkg`) to pin
+# one exactly.
 paths:
   hazards:    data/raw/hazards
   boundary:   data/raw/boundary

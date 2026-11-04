@@ -436,6 +436,17 @@ def _state_is_admitted(declared: pd.Series, admitted: pd.Series, state: str) -> 
 # --------------------------------------------------------------------------- probes
 
 
+def _read_layer(report: CheckReport, key: str, path: Path) -> gpd.GeoDataFrame | None:
+    """The layer at ``path``, or ``None`` after an ERROR saying why it cannot be read."""
+    try:
+        return io.read_vec(path, repair=False)
+    except io.InputPathError as exc:  # refused before GDAL: the message names the path and what to do
+        report.add(ERROR, key, str(exc))
+    except Exception as exc:  # noqa: BLE001 - any reader failure is the same finding
+        report.add(ERROR, key, f"unreadable ({type(exc).__name__}): {path}")
+    return None
+
+
 def _check_vector(report: CheckReport, cfg: Config, key: str, spec: dict[str, Any]) -> gpd.GeoDataFrame | None:
     path = cfg.path(key)
     roles = ", ".join(spec["roles"])
@@ -449,10 +460,8 @@ def _check_vector(report: CheckReport, cfg: Config, key: str, spec: dict[str, An
             raster=False,
         )
         return None
-    try:
-        gdf = io.read_vec(path, repair=False)
-    except Exception as exc:  # noqa: BLE001 - any reader failure is the same finding
-        report.add(ERROR, key, f"unreadable ({type(exc).__name__}): {path}")
+    gdf = _read_layer(report, key, path)
+    if gdf is None:
         return None
 
     if len(gdf) == 0:

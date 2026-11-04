@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import json
 import re
+import sqlite3
 from pathlib import Path
 
 import geopandas as gpd
@@ -160,6 +162,129 @@ def test_a_tif_holding_vrt_xml_is_refused_by_every_raster_reader(reader, tmp_pat
     assert io.read_raster(source)[0].tolist() == [[7.0, 7.0], [7.0, 7.0]]
 
 
+# --------------------------------------------------------------------------- vector formats (D14)
+
+#: OGR VRT XML whose source is a URL. GDAL picks the VRT driver by this text anywhere in a file's first kilobyte.
+VRT_TO_URL = (
+    "<OGRVRTDataSource><OGRVRTLayer name='x'><SrcDataSource>/vsicurl/http://127.0.0.1:9/x.geojson"
+    "</SrcDataSource></OGRVRTLayer></OGRVRTDataSource>"
+)
+
+
+def _point_layer(crs: str = "EPSG:4326") -> gpd.GeoDataFrame:
+    return gpd.GeoDataFrame({"id": [1]}, geometry=[Point(1.0, 2.0)], crs=crs)
+
+
+def test_a_geojson_holding_vrt_xml_in_a_string_is_read_as_geojson(tmp_path):
+    """Valid GeoJSON whose `name` holds OGR VRT XML: without a forced driver GDAL opens it as VRT."""
+    vrt = VRT_TO_URL.replace("/vsicurl/http://127.0.0.1:9/x.geojson", str(tmp_path / "absent.geojson"))
+    feature = {"type": "Feature", "properties": {"id": 1}, "geometry": {"type": "Point", "coordinates": [1.0, 2.0]}}
+    path = tmp_path / "roads.geojson"
+    path.write_text(json.dumps({"type": "FeatureCollection", "name": vrt, "features": [feature]}))
+
+    loaded = io.read_vec(path)
+    assert loaded["id"].tolist() == [1]
+    assert (loaded.geometry.x.tolist(), loaded.geometry.y.tolist()) == ([1.0], [2.0])
+
+
+def test_gdal_receives_the_forced_driver_prefix(tmp_path, gdal_calls):
+    """`GPKG:` names are split on `:` unless quoted, so the GeoPackage path is double-quoted; GeoJSON is not split."""
+    gpkg = io.write_vec(_point_layer(), tmp_path / "roads.gpkg")
+    geojson = io.write_vec(_point_layer(), tmp_path / "roads.geojson")
+    for path in (gpkg, geojson):
+        with pytest.raises(RuntimeError, match="GDAL was reached"):
+            io.read_vec(path)
+    assert gdal_calls == [
+        ("gpd.read_file", 'GPKG:"' + gpkg.as_posix() + '"'),
+        ("gpd.read_file", f"GeoJSON:{geojson}"),
+    ]
+
+
+def test_a_geopackage_under_a_directory_with_a_colon_reads_that_file(tmp_path):
+    """Unquoted, `GPKG:<dir>/run:2026/x.gpkg` would open `<dir>/run`; a decoy GeoPackage sits there."""
+    decoy = tmp_path / "run"
+    gpd.GeoDataFrame({"marker": [99]}, geometry=[Point(0, 0)], crs="EPSG:4326").to_file(decoy, driver="GPKG")
+    target = tmp_path / "run:2026" / "x.gpkg"
+    io.write_vec(gpd.GeoDataFrame({"marker": [26]}, geometry=[Point(0, 0)], crs="EPSG:4326"), target)
+    assert io.read_vec(target)["marker"].tolist() == [26]
+
+
+@pytest.mark.parametrize("directory", ['a"b', "a" + chr(0x5C) + "b"])
+def test_a_geopackage_path_with_a_double_quote_or_backslash_is_refused(directory, tmp_path, gdal_calls):
+    """Either would break or escape the quoted `GPKG:"<path>"` name."""
+    path = tmp_path / directory / "roads.gpkg"
+    path.parent.mkdir()
+    path.write_bytes(b"")
+    with pytest.raises(io.InputPathError, match="double quote or a backslash"):
+        io.read_vec(path)
+    assert gdal_calls == []
+
+
+@pytest.mark.parametrize(
+    ("name", "content"),
+    [
+        ("layer.gpkg", VRT_TO_URL),
+        ("roads.gpkg", "<OGRWFSDataSource><URL>http://127.0.0.1:9/wfs</URL></OGRWFSDataSource>"),
+        ("roads.geojson", "<OGRWFSDataSource><URL>http://127.0.0.1:9/wfs</URL></OGRWFSDataSource>"),
+    ],
+)
+def test_xml_under_an_accepted_name_is_refused_before_gdal(name, content, tmp_path, gdal_calls):
+    path = tmp_path / name
+    path.write_text(content)
+    with pytest.raises(io.InputPathError, match=re.escape(str(path))):
+        io.read_vec(path)
+    assert io.read_field_values(path, "dataProvenance") is None
+    assert gdal_calls == []
+
+
+@pytest.mark.parametrize("suffix", [".shp", ".kml", ".gml", ".fgb", ".json", ".sqlite"])
+def test_other_vector_formats_are_refused_with_the_conversion_hint(suffix, tmp_path, gdal_calls):
+    path = tmp_path / f"roads{suffix}"
+    path.write_bytes(b"\x00\x00\x27\x0a" if suffix == ".shp" else b"{}")
+    with pytest.raises(io.InputPathError) as excinfo:
+        io.read_vec(path)
+    message = str(excinfo.value)
+    assert str(path) in message
+    assert "GeoPackage" in message and "GeoJSON" in message and "convert" in message
+    assert "ogr2ogr" not in message
+    assert gdal_calls == []
+
+
+def test_a_geopackage_without_a_geopackage_application_id_is_refused(tmp_path, gdal_calls):
+    """`SQLite format 3` alone is any SQLite database; `application_id` at offset 68 names a GeoPackage."""
+    real = io.write_vec(_point_layer(), tmp_path / "real.gpkg")
+    data = bytearray(real.read_bytes())
+    assert bytes(data[68:72]) == b"GPKG"
+    data[68:72] = b"XXXX"
+    forged = tmp_path / "forged.gpkg"
+    forged.write_bytes(bytes(data))
+    plain = tmp_path / "plain.gpkg"
+    sqlite3.connect(plain).execute("CREATE TABLE t (x)").connection.close()
+
+    for path in (forged, plain):
+        with pytest.raises(io.InputPathError, match="application_id"):
+            io.read_vec(path)
+    assert gdal_calls == []
+
+
+def test_a_directory_is_refused_naming_it(tmp_path, gdal_calls):
+    for name in ("roads.gpkg", "elevation.tif"):
+        directory = tmp_path / name
+        directory.mkdir()
+        with pytest.raises(io.InputPathError, match=re.escape(str(directory))):
+            io.require_local_file(directory)
+    with pytest.raises(io.InputPathError):
+        io.read_vec(tmp_path / "roads.gpkg")
+    assert gdal_calls == []
+
+
+def test_a_geojson_with_a_byte_order_mark_and_leading_whitespace_reads(tmp_path):
+    source = io.write_vec(_point_layer(), tmp_path / "plain.geojson")
+    path = tmp_path / "bom.geojson"
+    path.write_bytes(bytes([0xEF, 0xBB, 0xBF]) + b" \n\t" + source.read_bytes())
+    assert io.read_vec(path)["id"].tolist() == [1]
+
+
 def test_driver_is_chosen_from_the_suffix(tmp_path):
     gdf = gpd.GeoDataFrame({"id": [1]}, geometry=[Point(0, 0)], crs="EPSG:32642")
     for name in ["out.gpkg", "out.geojson"]:
@@ -180,7 +305,7 @@ def test_the_extension_allowlist_has_exactly_one_definition():
     from landrelease import synthetic
 
     assert not hasattr(synthetic, "_VECTOR_SUFFIXES")
-    assert io.VECTOR_SUFFIXES == frozenset({".gpkg", ".geojson", ".json", ".shp", ".fgb", ".gml", ".kml", ".sqlite"})
+    assert io.VECTOR_SUFFIXES == frozenset({".gpkg", ".geojson"})
     assert io.RASTER_SUFFIXES == frozenset({".tif", ".tiff"})
     assert not (io.VECTOR_SUFFIXES & io.RASTER_SUFFIXES), "a suffix cannot be both"
 

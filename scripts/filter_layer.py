@@ -30,7 +30,7 @@ from pathlib import Path
 
 import geopandas as gpd
 
-from landrelease.io import require_local_file
+from landrelease.io import vector_source
 
 log = logging.getLogger(__name__)
 
@@ -89,7 +89,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     try:
-        layer = gpd.read_file(require_local_file(args.source))
+        layer = gpd.read_file(vector_source(args.source))
         selected = select(layer, args.field, args.value, args.keep)
     except (RuntimeError, ValueError, OSError) as exc:
         log.error("%s", exc)

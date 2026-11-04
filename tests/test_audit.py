@@ -120,6 +120,20 @@ def test_a_virtual_predictions_path_is_refused_before_gdal(predicted, monkeypatc
     assert calls == []
 
 
+def test_a_heat_map_raster_holding_vrt_xml_is_a_difference_not_followed(predicted, tmp_path, disguised_vrt):
+    """The audit opens heat-map rasters with the readers' rules (D10/D11): a `.tif` that is VRT XML is refused."""
+    model = predicted.models.enabled[0]
+    raster = predicted.path("heatmap") / f"final_{model}_score.tif"
+    source = tmp_path / "elsewhere.tif"
+    shutil.copyfile(raster, source)
+    disguised_vrt(raster, source)
+
+    differences = audit.run(predicted).differences
+    assert len(differences) == 1, differences
+    assert differences[0].startswith(f"heatmap/final_{model}_score.tif: unreadable as a GeoTIFF ("), differences
+    assert "not recognized as being in a supported file format" in differences[0], differences
+
+
 def test_the_audit_imports_none_of_the_code_it_checks():
     source = (Path(audit.__file__)).read_text()
     imported = set()

@@ -24,16 +24,13 @@ from rasterio.windows import Window
 
 log = logging.getLogger(__name__)
 
-#: Primary file extensions a layer may arrive as. **One definition, imported everywhere.**
-#:
-#: These are *primary* extensions, never a denylist of sidecars: a shapefile arrives as ``.shp``
-#: plus ``.dbf``, ``.shx``, ``.prj``, ``.cpg`` and sometimes more, and a denylist would fail open
-#: on whichever sidecar somebody adds next. Anything not listed here is not a layer, so the
-#: sidecars are excluded by saying nothing about them.
+#: File extensions a vector layer may arrive as: GeoPackage and GeoJSON, nothing else (D14). **One definition,
+#: imported everywhere.** Every other vector format - Shapefile, KML, GML, FlatGeobuf, ... - is converted to
+#: GeoPackage before it is used. An allowlist, never a denylist: anything not listed here is not a layer.
 #:
 #: Comparison is always against ``path.suffix.lower()``: macOS is case-insensitive and Linux is
 #: not, so a ``.GeoJSON`` that works on one machine must work on the other.
-VECTOR_SUFFIXES = frozenset({".gpkg", ".geojson", ".json", ".shp", ".fgb", ".gml", ".kml", ".sqlite"})
+VECTOR_SUFFIXES = frozenset({".gpkg", ".geojson"})
 
 #: Raster extensions, kept apart because a raster carries no attribute table: probing one for a
 #: field would only log a failed read.
@@ -48,17 +45,34 @@ RASTER_DRIVER = "GTiff"
 _GDAL_VIRTUAL_PREFIX = "/vsi"
 
 
+#: What a vector input's content must start with. GDAL picks a vector driver by content - OGR VRT claims any file
+#: whose first kilobyte holds ``<OGRVRTDataSource``, even valid GeoJSON - so the content is checked here and the
+#: driver is then forced (:func:`vector_source`).
+_SQLITE_HEADER = b"SQLite format 3\x00"
+#: GeoPackage's ``application_id`` at byte offset 68 of the SQLite header: 1.2 and later, 1.0, 1.1.
+_GPKG_APPLICATION_IDS = (b"GPKG", b"GP10", b"GP11")
+_UTF8_BOM = b"\xef\xbb\xbf"
+#: Bytes read to find a GeoJSON file's first non-whitespace character.
+_SNIFF_BYTES = 4096
+
+_ACCEPTED_VECTORS = "vector inputs are GeoPackage (.gpkg) or GeoJSON (.geojson)"
+
+
 class InputPathError(ValueError):
-    """Raised for an input path that names a GDAL virtual file system or a URL instead of a local file."""
+    """Raised for an input path that is not a local file in an accepted format.
+
+    A GDAL virtual file system or URL, a directory, a vector format other than GeoPackage or GeoJSON, or a file
+    whose content does not match its extension.
+    """
 
 
 def require_local_file(path: str | Path) -> Path:
-    """``path`` as a :class:`Path`, after checking that it names a local file that exists.
+    """``path`` as a :class:`Path`, after checking that it names a local regular file.
 
     The guard every input reader applies before GDAL sees a path. A config path such as
     ``/vsicurl/http://host/x.gpkg`` would otherwise make GDAL fetch it; inputs are local files only.
-    Raises :class:`InputPathError` for a GDAL virtual path and :class:`FileNotFoundError` for a path that
-    does not exist, both naming the path.
+    Raises :class:`InputPathError` for a GDAL virtual path or a directory, and :class:`FileNotFoundError` for a
+    path that does not exist, each naming the path.
     """
     path = Path(path)
     if str(path).startswith(_GDAL_VIRTUAL_PREFIX):
@@ -67,7 +81,57 @@ def require_local_file(path: str | Path) -> Path:
         )
     if not path.exists():
         raise FileNotFoundError(f"input not found: {path}")
+    if not path.is_file():
+        raise InputPathError(f"{path}: not a regular file (a directory?); inputs are single files")
     return path
+
+
+def vector_source(path: str | Path) -> str:
+    """What to hand GDAL for a vector input: ``"GPKG:<path>"`` or ``"GeoJSON:<path>"``, after every check.
+
+    The one way a vector file reaches GDAL. :func:`require_local_file` first; then the extension must be an
+    accepted one and the content must match it (:func:`_signature_problem`); then the driver is forced by the
+    prefix, so GDAL never chooses one by content. Raises :class:`InputPathError` naming the path otherwise.
+    """
+    path = require_local_file(path)
+    driver = _DRIVERS.get(path.suffix.lower())
+    if driver is None:
+        raise InputPathError(
+            f"{path}: {_ACCEPTED_VECTORS}; convert other vector formats (Shapefile, KML, GML, FlatGeobuf, ...) "
+            "to GeoPackage first"
+        )
+    name = _quoted_gpkg_name(path) if driver == "GPKG" else f"{driver}:{path}"
+    problem = _signature_problem(path, driver)
+    if problem is not None:
+        raise InputPathError(f"{path}: {problem}; {_ACCEPTED_VECTORS}")
+    return name
+
+
+def _quoted_gpkg_name(path: Path) -> str:
+    """``GPKG:"<path>"``: GDAL splits a ``GPKG:`` name on ``:`` into file and table unless the file is quoted.
+
+    Unquoted, ``GPKG:/data/run:2026/x.gpkg`` opens ``/data/run``, and ``GPKG:C:/x.gpkg`` opens ``C``. A path
+    holding a double quote or a backslash could break or escape the quoting, so it is refused.
+    """
+    posix = path.as_posix()
+    if '"' in posix or "\\" in posix:
+        raise InputPathError(f"{path}: a GeoPackage path may not contain a double quote or a backslash; rename it")
+    return f'GPKG:"{posix}"'
+
+
+def _signature_problem(path: Path, driver: str) -> str | None:
+    """Why ``path``'s first bytes are not those of ``driver``'s format, or ``None`` when they are."""
+    with path.open("rb") as handle:
+        head = handle.read(_SNIFF_BYTES)
+    if driver == "GPKG":
+        if not head.startswith(_SQLITE_HEADER):
+            return "the content is not a GeoPackage (no SQLite header)"
+        if head[68:72] not in _GPKG_APPLICATION_IDS:
+            return f"the content is an SQLite database but not a GeoPackage (application_id {head[68:72]!r})"
+        return None
+    if not head.removeprefix(_UTF8_BOM).lstrip(b" \t\r\n").startswith(b"{"):
+        return "the content is not GeoJSON (its first non-whitespace character is not '{')"
+    return None
 
 
 def matches_stem(candidate: Path, stem: str) -> bool:
@@ -123,8 +187,8 @@ def repair_geometries(gdf: gpd.GeoDataFrame, label: str = "layer") -> gpd.GeoDat
 
 def read_vec(path: str | Path, crs: str | None = None, repair: bool = True) -> gpd.GeoDataFrame:
     """Read a vector file, repairing invalid geometry and optionally reprojecting to ``crs``."""
-    path = require_local_file(path)
-    gdf = gpd.read_file(path)
+    path = Path(path)
+    gdf = gpd.read_file(vector_source(path))
     if repair:
         gdf = repair_geometries(gdf, label=path.name)
     if crs is not None and gdf.crs is not None and str(gdf.crs) != str(crs):
@@ -151,11 +215,16 @@ def read_field_values(path: str | Path, field: str) -> list | None:
     if not path.exists():
         return None
     try:
-        frame = gpd.read_file(path, columns=[field], ignore_geometry=True)
+        source = vector_source(path)
+    except (InputPathError, OSError) as exc:
+        log.warning("%s is not read while checking for %r: %s", path.name, field, exc)
+        return None
+    try:
+        frame = gpd.read_file(source, columns=[field], ignore_geometry=True)
     except (TypeError, ValueError):
         # An engine that does not accept `columns=`; fall back to a full read.
         try:
-            frame = gpd.read_file(path)
+            frame = gpd.read_file(source)
         except Exception:  # noqa: BLE001 - see docstring: unreadable means "no claim"
             log.warning("%s could not be read while checking for %r", path.name, field)
             return None
@@ -176,10 +245,10 @@ def write_vec(gdf: gpd.GeoDataFrame, path: str | Path, **kwargs) -> Path:
     return path
 
 
-#: GDAL driver per extension. Deliberately *not* the same thing as :data:`VECTOR_SUFFIXES`: a
-#: format can be readable without this project ever writing it. Every key here must be an
-#: allowed suffix, which a test asserts, so a new suffix cannot arrive with no driver behind it.
-_DRIVERS = {".gpkg": "GPKG", ".geojson": "GeoJSON", ".json": "GeoJSON", ".shp": "ESRI Shapefile"}
+#: GDAL driver per extension: the driver a vector file is written with, and the one forced when it is read
+#: (:func:`vector_source`). Every key here must be an allowed suffix, which a test asserts, so a new suffix cannot
+#: arrive with no driver behind it.
+_DRIVERS = {".gpkg": "GPKG", ".geojson": "GeoJSON"}
 
 
 def _driver_for(path: Path) -> str:

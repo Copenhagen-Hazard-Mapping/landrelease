@@ -140,10 +140,12 @@ workspaces/fsd_PLACE_north/
                         areal_metrics.json, models/
 ```
 
-**Input layers are named by stem, so the file format is yours to choose.** The template
-declares `data/raw/hazards`, and the run reads whichever file carries that name -
-`hazards.gpkg`, `hazards.geojson`, `hazards.shp` and the other formats GDAL opens are treated
-identically, with no preferred one. Name a file outright to pin it. Two files under one stem
+**Input layers are named by stem, so the extension is yours to choose.** Vector inputs are
+GeoPackage (`.gpkg`) or GeoJSON (`.geojson`), rasters are GeoTIFF (`.tif`, `.tiff`); other
+vector formats (Shapefile, KML, GML, FlatGeobuf, ...) must be converted to GeoPackage first.
+The template declares `data/raw/hazards`, and the run reads whichever file carries that name -
+`hazards.gpkg` or `hazards.geojson`, treated identically, with no preferred one. Each file's
+content is checked against its extension before it is read. Name a file outright to pin it. Two files under one stem
 is an error naming both candidates rather than a guess, because the two would train different
 models. GeoJSON is WGS84 by specification (RFC 7946) and is reprojected on read like any other
 layer; GeoPackage carries a spatial index where GeoJSON does not, which is worth knowing only

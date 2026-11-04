@@ -497,16 +497,16 @@ def test_two_matches_raise_naming_both(tmp_path):
     assert "hazards.gpkg" in message and "hazards.geojson" in message
 
 
-def test_four_matches_name_every_candidate(tmp_path):
-    """Every candidate, not the first two: the analyst has to see the whole directory."""
+def test_every_candidate_is_named_and_other_formats_are_no_candidates(tmp_path):
+    """Every accepted candidate is named; a `.fgb` or `.shp` beside them is not a layer (D14) and is not named."""
     cfg = _stem_cfg(tmp_path)
-    names = ["hazards.gpkg", "hazards.geojson", "hazards.fgb", "hazards.shp"]
-    for name in names:
+    for name in ["hazards.gpkg", "hazards.geojson", "hazards.fgb", "hazards.shp"]:
         _touch(tmp_path, name)
     with pytest.raises(AmbiguousLayerPathError) as excinfo:
         cfg.path("hazards")
-    for name in names:
-        assert name in str(excinfo.value), f"{name} missing from the error"
+    message = str(excinfo.value)
+    assert "hazards.gpkg" in message and "hazards.geojson" in message
+    assert "hazards.fgb" not in message and "hazards.shp" not in message
 
 
 def test_no_preference_order_exists(tmp_path, monkeypatch):
@@ -548,12 +548,13 @@ def test_an_explicit_extension_stays_literal(tmp_path):
     assert cfg.path("hazards") == tmp_path / "data" / "raw" / "hazards.gpkg"
 
 
-def test_a_shapefile_with_sidecars_is_one_match(tmp_path):
+def test_a_shapefile_with_sidecars_is_no_match(tmp_path):
+    """Shapefile is not an accepted input (D14): the stem stays unresolved, and `check` names the file beside it."""
     cfg = _stem_cfg(tmp_path)
     _touch(tmp_path, "hazards.shp")
     for sidecar in ("hazards.dbf", "hazards.shx", "hazards.prj", "hazards.cpg"):
         _touch(tmp_path, sidecar)
-    assert cfg.path("hazards") == tmp_path / "data" / "raw" / "hazards.shp"
+    assert cfg.path("hazards") == tmp_path / "data" / "raw" / "hazards"
 
 
 def test_a_mixed_case_extension_resolves(tmp_path):
