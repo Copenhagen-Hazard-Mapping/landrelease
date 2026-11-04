@@ -32,6 +32,7 @@ from landrelease import io
 from landrelease.check import ERROR, WARN, check_config
 from landrelease.config import INPUT_KEYS, Config, load_config
 from landrelease.features import feature_spec
+from landrelease.paths import shown
 from landrelease.pipeline import Pipeline, _development_fingerprint
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -242,7 +243,7 @@ def test_input_record_names_the_llm_layer_only_in_its_arm(scene):
     llm = _with_shipped(scene, "ml_phase_rs_llm.yaml")
     _write_incident_layer(llm, "aoav_mine")
     resolved, _ = Pipeline(llm)._input_provenance()
-    assert resolved["aoav_mine"] == str(llm.path("aoav_mine"))
+    assert resolved["aoav_mine"] == shown(llm.path("aoav_mine"), llm.root)  # relative to the root (L-14)
     assert set(resolved) == set(INPUT_KEYS) | set(RS_RASTERS) | {"aoav_mine"}
 
     rs = _with_shipped(scene, "ml_phase_rs.yaml")

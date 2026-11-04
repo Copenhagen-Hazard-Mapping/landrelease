@@ -56,6 +56,7 @@ from rasterio.warp import calculate_default_transform, reproject, transform_boun
 from landrelease import grid_aggregate, io
 from landrelease.config import Config, load_config
 from landrelease.heatmap import Lattice
+from landrelease.safe_text import configure_logging, terminal_safe
 
 log = logging.getLogger(__name__)
 
@@ -1592,8 +1593,8 @@ def main_rs(args: argparse.Namespace, cfg: Config, extent: Extent) -> int:
         except (RuntimeError, ValueError, OSError) as exc:
             log.error("%s", exc)
             return 1
-        for line in lines:
-            print(line)
+        for line in lines:  # carry config values such as crs_metric: escaped for the terminal (L-16)
+            print(terminal_safe(line))
         return 0
 
     from landrelease.pipeline import Pipeline  # deferred, as in `target_crs`
@@ -1730,10 +1731,7 @@ def _record_failure(document: dict[str, object], sidecar_path: Path, exc: Except
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
-    logging.basicConfig(
-        level=logging.DEBUG if args.verbose else logging.INFO,
-        format="%(levelname)s %(message)s",
-    )
+    configure_logging(logging.DEBUG if args.verbose else logging.INFO, "%(levelname)s %(message)s")
 
     cfg = load_config(args.config)
     extent = buffered_extent(cfg, margin_m=args.margin_m, boundary_path=args.boundary)
@@ -1752,8 +1750,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         except (RuntimeError, ValueError) as exc:
             log.error("%s", exc)
             return 1
-        for line in lines:
-            print(line)
+        for line in lines:  # carry config values such as crs_metric: escaped for the terminal (L-16)
+            print(terminal_safe(line))
         return 0
 
     boundary_path = args.boundary or cfg.path("boundary")

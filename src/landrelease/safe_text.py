@@ -5,13 +5,20 @@
 
 Layer attributes, file names and model names come from files a run reads, so they can hold a spreadsheet
 formula, a ``|`` that breaks a Markdown table, or control and bidi characters that forge a terminal line.
-Each helper neutralises exactly one of these for one medium.
+Each helper neutralises exactly one of these for one medium. Logging output reaches the same terminal, so the
+logging formatter every entry point installs (:func:`configure_logging`, D16) escapes the same characters, keeping
+the newlines and tabs of multi-line messages and tracebacks; Python warnings and uncaught exceptions go the same way.
 
 What this module deliberately does not do: it does not validate or reject text, it does not touch numbers
 (a negative value must stay a number in a CSV), and it does not escape JSON - ``json.dumps`` already does.
 """
 
 from __future__ import annotations
+
+import logging
+import sys
+import traceback
+from types import TracebackType
 
 #: Leading characters that make Excel / LibreOffice treat a cell as a formula.
 _CSV_FORMULA_LEAD = ("=", "+", "-", "@", "\t", "\r")
@@ -44,3 +51,59 @@ def terminal_safe(text: str) -> str:
     ``str.isprintable()`` being false.
     """
     return "".join(char if char.isprintable() else repr(char)[1:-1] for char in text)
+
+
+#: Unprintable characters a log line keeps as they are: the line breaks and indentation of multi-line messages and
+#: tracebacks.
+_LOG_LAYOUT = frozenset("\n\t")
+
+
+def log_safe(text: str) -> str:
+    """:func:`terminal_safe`, keeping ``\\n`` and ``\\t``: for a whole formatted log record."""
+    return "".join(char if char.isprintable() or char in _LOG_LAYOUT else repr(char)[1:-1] for char in text)
+
+
+class TerminalSafeFormatter(logging.Formatter):
+    """A :class:`logging.Formatter` whose whole output - message, arguments, exception text - is :func:`log_safe`.
+
+    Log lines interpolate file names, layer values and config values; ESC, bidi and other control characters among
+    them are written as escapes, so a value cannot drive the terminal or reorder what is displayed (D16).
+    """
+
+    def format(self, record: logging.LogRecord) -> str:
+        return log_safe(super().format(record))
+
+
+def _excepthook(exc_type: type[BaseException], exc: BaseException, tb: TracebackType | None) -> None:
+    """``sys.excepthook``: the traceback Python would print, through :func:`log_safe`.
+
+    Our own errors name input paths (``InputPathError``, ``FileNotFoundError``, ``MissingCRSError``). A
+    ``KeyboardInterrupt`` keeps the default hook. The interpreter still exits with status 1 after the hook.
+    """
+    if issubclass(exc_type, KeyboardInterrupt):
+        sys.__excepthook__(exc_type, exc, tb)
+        return
+    sys.stderr.write(log_safe("".join(traceback.format_exception(exc_type, exc, tb))))
+    sys.stderr.flush()
+
+
+def configure_logging(level: int, fmt: str) -> None:
+    """``logging.basicConfig(level=level, format=fmt)``, with everything that reaches the terminal escaped (D16).
+
+    The one way an entry point configures logging:
+
+    - the handler's output goes through :class:`TerminalSafeFormatter`;
+    - Python warnings (``warnings.warn``, from a library naming a file) are routed into logging
+      (``logging.captureWarnings``), so they pass the same formatter;
+    - an uncaught exception is printed by :func:`_excepthook`.
+
+    Like ``basicConfig``, it does nothing when the root logger already has a handler. That includes the warning
+    capture and the hook: a host that configured its own logging - pytest, for one - keeps its own.
+    """
+    if logging.root.handlers:
+        return
+    handler = logging.StreamHandler()
+    handler.setFormatter(TerminalSafeFormatter(fmt))
+    logging.basicConfig(level=level, handlers=[handler])
+    logging.captureWarnings(True)
+    sys.excepthook = _excepthook

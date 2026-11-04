@@ -205,7 +205,8 @@ def report(result: dict[str, Any], verbose: bool = False) -> None:
         print("  areaBeforeRepair/areaAfterRepair, so the change is recorded, not inferred.")
         for row in result["rows"]:
             if row["repair_stamped"]:
-                print(f"    {row['id']}: geometry area {row['area_geom']}")
+                # repr: the id is a layer attribute, and repr escapes every unprintable character (L-16)
+                print(f"    {row['id']!r}: geometry area {row['area_geom']}")
     else:
         print("\n  No repair stamps found. Either nothing was repaired, or this file predates")
         print("  the fix. The two cannot be told apart from the output alone.")

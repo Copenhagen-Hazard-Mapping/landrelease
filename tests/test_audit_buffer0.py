@@ -124,3 +124,14 @@ def test_cli_runs_and_reports(audit, tmp_path, capsys):
 
 def test_cli_reports_missing_file(audit, tmp_path, capsys):
     assert audit.main([str(tmp_path / "nope.geojson")]) == 1
+
+
+def test_cli_prints_a_feature_id_with_control_characters_escaped(audit, tmp_path, capsys):
+    """The id is a layer attribute; it must not start a forged line or drive the terminal (L-16)."""
+    newline, esc = chr(0x0A), chr(0x1B)
+    stamped = {"areaBeforeRepair": 2500.0, "areaAfterRepair": 5000.0, "geometryRepair": "make_valid"}
+    path = _write(tmp_path / "f.geojson", [make_valid(BOWTIE)], {**stamped, "hazardId": "HZ" + newline + esc + "[2J"})
+    assert audit.main([str(path)]) == 0
+    out = capsys.readouterr().out
+    assert esc not in out and newline + esc not in out
+    assert "HZ\\n\\x1b[2J" in out

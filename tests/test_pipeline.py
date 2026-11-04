@@ -15,6 +15,7 @@ import pytest
 from landrelease import io
 from landrelease.config import StudyAreaCfg
 from landrelease.evaluation import RISK_LEVELS
+from landrelease.paths import shown
 from landrelease.pipeline import Pipeline
 
 
@@ -449,12 +450,26 @@ def test_both_artefacts_record_every_input_key(featured):
     for artefact in ("metrics", "areal_metrics"):
         recorded = _strict(scene.path(artefact))["resolved_inputs"]
         assert set(recorded) == set(INPUT_KEYS), f"{artefact} does not name every input key"
-        assert recorded["hazards"] == str(scene.path("hazards"))
+        assert recorded["hazards"] == shown(scene.path("hazards"), scene.root)  # relative to the workspace (L-14)
 
     scene.path("conflicts").unlink()
     Pipeline(scene).run_predict()
     after = _strict(scene.path("areal_metrics"))["resolved_inputs"]
     assert "conflicts" in after and after["conflicts"] is None
+
+
+def test_no_run_artefact_holds_the_workspace_s_absolute_path(featured):
+    """Model bundles, fold bundles and the metrics files name inputs relative to the workspace root (L-14)."""
+    scene, feats = featured
+    Pipeline(scene).run_training(features=feats)
+    Pipeline(scene).run_predict()
+
+    roots = {str(scene.root).encode(), str(scene.root.resolve()).encode()}
+    folders = {scene.path("metrics").parent, scene.path("models")}
+    files = sorted({p for folder in folders for p in folder.rglob("*") if p.is_file()})
+    assert any(p.suffix == ".joblib" for p in files) and any(p.name == "oof_metrics.json" for p in files)
+    offenders = [p.relative_to(scene.root).as_posix() for p in files if any(r in p.read_bytes() for r in roots)]
+    assert offenders == []
 
 
 def test_the_digests_cover_hazards_and_boundary_and_match_the_files(featured):
@@ -478,7 +493,7 @@ def test_the_model_bundle_records_the_files_it_was_fitted_on(featured):
     Pipeline(scene).run_training(features=feats)
     bundle = _load_model(_model_path(scene.path("models"), "random_forest"))
 
-    assert bundle["resolved_inputs"]["hazards"] == str(scene.path("hazards"))
+    assert bundle["resolved_inputs"]["hazards"] == shown(scene.path("hazards"), scene.root)  # relative (L-14)
     assert set(bundle["input_digests"]) == {"hazards", "boundary"}
 
 
@@ -547,7 +562,7 @@ def test_a_layer_that_was_read_is_never_recorded_as_null(stem_cfg):
     hazards.unlink()  # the file goes away mid-run
     resolved, digests = pipe._input_provenance()
 
-    assert resolved["hazards"] == str(hazards), "a layer that was read was recorded as absent"
+    assert resolved["hazards"] == shown(hazards, stem_cfg.root), "a layer that was read was recorded as absent"
     assert "hazards" not in digests, "an unreadable file cannot be hashed"
     assert "boundary" in digests, "the layers still present are still hashed"
 

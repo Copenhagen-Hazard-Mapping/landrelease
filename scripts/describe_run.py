@@ -39,6 +39,8 @@ from landrelease import describe as D
 from landrelease import io
 from landrelease.config import Config, load_config
 from landrelease.features import feature_columns
+from landrelease.pipeline import MODEL_NAME_RE
+from landrelease.safe_text import configure_logging, csv_safe
 
 log = logging.getLogger(__name__)
 
@@ -56,10 +58,19 @@ def _write(path: Path, text: str) -> None:
 
 
 def run_record(cfg: Config) -> dict:
-    """The run's ``metrics`` record. Raises ``ValueError`` if it names no run_id or hazard digest."""
+    """The run's ``metrics`` record. Raises ``ValueError`` if it names no run_id or hazard digest.
+
+    The run_id goes into every output file name, so one that is no safe file name (``MODEL_NAME_RE``) is refused
+    before anything is written.
+    """
     record = json.loads(cfg.path("metrics").read_text())
     if not record.get("run_id") or "hazards" not in record.get("input_digests", {}):
         raise ValueError(f"{cfg.path('metrics').name} names no run_id or hazard digest; run `train` first")
+    if not MODEL_NAME_RE.fullmatch(str(record["run_id"])):
+        raise ValueError(
+            f"{cfg.path('metrics').name}: run_id {record['run_id']!r} is no safe file name "
+            f"(letters, digits, '_' and '-' only)"
+        )
     return record
 
 
@@ -106,9 +117,30 @@ def tables(features: pd.DataFrame, kinds: D.FeatureKinds, summary: D.HazardSumma
     return named
 
 
+def _csv_labels(index: pd.Index) -> pd.Index:
+    """Index or column labels through :func:`csv_safe`, every level of a MultiIndex; level names kept."""
+    if isinstance(index, pd.MultiIndex):
+        levels = [index.get_level_values(i).map(csv_safe) for i in range(index.nlevels)]
+        return pd.MultiIndex.from_arrays(levels, names=index.names)
+    return index.map(csv_safe).rename(index.name)
+
+
+def csv_frame(frame: pd.DataFrame) -> pd.DataFrame:
+    """``frame`` as it may go into a CSV an analyst opens in a spreadsheet: text that would run as a formula
+    defused in every non-numeric cell, index level and column label. Numeric columns are never touched - a
+    negative correlation must stay a number."""
+    safe = frame.copy()
+    for column in safe.columns:
+        if not pd.api.types.is_numeric_dtype(safe[column]):
+            safe[column] = safe[column].map(csv_safe)
+    safe.index = _csv_labels(safe.index)
+    safe.columns = _csv_labels(safe.columns)
+    return safe
+
+
 def write_tables(out: Path, prefix: str, named: dict[str, pd.DataFrame]) -> None:
     for name, frame in named.items():
-        _write(out / f"{prefix}_{name}.csv", frame.to_csv())
+        _write(out / f"{prefix}_{name}.csv", csv_frame(frame).to_csv())
         _write(out / f"{prefix}_{name}.md", D.markdown_table(frame))
 
 
@@ -187,7 +219,7 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    configure_logging(logging.INFO, "%(levelname)s %(message)s")
     args = _parse_args(argv)
     try:
         out = run(load_config(args.config), args.revision)

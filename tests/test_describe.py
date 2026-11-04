@@ -363,3 +363,70 @@ def test_two_runs_write_byte_identical_tables(describe_run, on_disk):
     assert first == second
     assert len(first) == 2 * len(TABLES)
     assert not list(_outputs(cfg).glob("*.partial"))
+
+
+# --------------------------------------------------------------------------- text from the data (L-08)
+
+
+def _csv_rows(path: Path) -> list[list[str]]:
+    import csv
+
+    with path.open(newline="", encoding="utf-8") as handle:
+        return list(csv.reader(handle))
+
+
+def test_text_from_the_data_is_written_to_csv_as_text_in_cells_and_header(describe_run, on_disk):
+    """A category and a `source_org` value that a spreadsheet would run as formulas reach the CSV defused."""
+    from landrelease import io
+
+    config, cfg = on_disk
+    formula = '=HYPERLINK("http://x","y")'
+    features = pd.read_parquet(cfg.path("features"))
+    column = next(c for c in features.columns if c.startswith(D.NOMINAL_PREFIX))
+    features[column] = features[column].astype(object)
+    features.loc[features.index[0], column] = formula
+    features.to_parquet(cfg.path("features"), index=False)
+    hazards = io.read_vec(cfg.path("hazards"), repair=False)
+    io.write_vec(hazards.assign(source_org="=1+1"), cfg.path("hazards"))
+    record = json.loads(cfg.path("metrics").read_text())
+    record["input_digests"]["hazards"]["sha256"] = _sha256(cfg.path("hazards"))
+    cfg.path("metrics").write_text(json.dumps(record))
+
+    assert describe_run.main(["--config", str(config)]) == 0
+    shares = [cell for row in _csv_rows(_outputs(cfg) / f"describe_{RUN_ID}_nominal_shares.csv") for cell in row]
+    assert "'" + formula in shares and formula not in shares
+    header = _csv_rows(_outputs(cfg) / f"describe_{RUN_ID}_hazards_by_state_org.csv")[0]
+    assert "'=1+1" in header and "=1+1" not in header
+
+
+def test_a_negative_number_stays_a_number_and_an_index_level_is_defused(describe_run, tmp_path):
+    frame = pd.DataFrame(
+        {"rho": [-0.25, 0.5], "note": ["-x", "plain"]},
+        index=pd.MultiIndex.from_tuples([("a", "+b"), ("@c", "d")], names=["feature", "category"]),
+    )
+    describe_run.write_tables(tmp_path, "t", {"table": frame})
+    assert _csv_rows(tmp_path / "t_table.csv") == [
+        ["feature", "category", "rho", "note"],
+        ["a", "'+b", "-0.25", "'-x"],
+        ["'@c", "d", "0.5", "plain"],
+    ]
+
+
+def test_a_pipe_or_a_line_break_does_not_break_the_markdown_table():
+    frame = pd.DataFrame({"x|y": ["a|b", "c" + chr(0x0A) + "d"]}, index=pd.Index(["r|1", "r2"], name="k|ey"))
+    assert D.markdown_table(frame).splitlines() == [
+        "| k\\|ey | x\\|y |",
+        "|---|---|",
+        "| r\\|1 | a\\|b |",
+        "| r2 | c d |",
+    ]
+
+
+def test_a_run_id_that_is_no_safe_file_name_exits_1_and_writes_nothing(describe_run, on_disk):
+    config, cfg = on_disk
+    record = json.loads(cfg.path("metrics").read_text())
+    record["run_id"] = "../x"
+    cfg.path("metrics").write_text(json.dumps(record))
+    before = sorted(p.relative_to(cfg.root) for p in cfg.root.rglob("*"))
+    assert describe_run.main(["--config", str(config)]) == 1
+    assert sorted(p.relative_to(cfg.root) for p in cfg.root.rglob("*")) == before

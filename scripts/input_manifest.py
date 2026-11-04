@@ -43,6 +43,7 @@ from pathlib import Path
 from landrelease import __version__
 from landrelease.config import Config, config_files, load_config
 from landrelease.paths import shown
+from landrelease.safe_text import configure_logging
 
 log = logging.getLogger(__name__)
 
@@ -121,7 +122,7 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    configure_logging(logging.INFO, "%(levelname)s %(message)s")
     args = _parse_args(argv)
     try:
         cfg = load_config(args.config)

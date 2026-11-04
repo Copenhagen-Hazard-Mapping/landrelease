@@ -239,3 +239,15 @@ def test_a_changed_class_pixel_or_a_raster_of_another_run_fails_naming_the_file(
     assert len(differences) == 2, differences
     assert f"final_{model}_class.tif" in differences[0] and "stale" in differences[0]
     assert f"oof_{model}_class.tif" in differences[1] and "class 1" in differences[1]
+
+
+def test_the_cli_prints_a_difference_with_control_characters_escaped(monkeypatch, capsys, tmp_path):
+    """A difference names files and values read from the artefacts; it must not drive the terminal (L-16)."""
+    from landrelease.cli import _run_audit
+
+    esc = chr(0x1B)
+    found = audit.AuditResult(differences=["heatmap" + esc + "[2J/x.tif: missing"])
+    monkeypatch.setattr(audit, "run", lambda cfg: found)
+    assert _run_audit(None) == 1
+    out = capsys.readouterr().out
+    assert esc not in out and "heatmap\\x1b[2J/x.tif: missing" in out

@@ -19,7 +19,9 @@ its plain-language label, both values and its group. For the chosen model it als
 permutation is listed per member and **not summed**, because correlated columns stand in for each other.
 It also writes ``importance_<model>.png``, the permutation ranking as a bar chart.
 
-It does not compute any importance; it reformats what the run recorded. Exit codes: 0 written; 1 refused.
+Model names become file names, so each must match ``MODEL_NAME_RE``; text from the file reaches the Markdown
+through ``md_cell``. It does not compute any importance; it reformats what the run recorded. Exit codes: 0 written;
+1 refused.
 """
 
 from __future__ import annotations
@@ -32,6 +34,8 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from landrelease import explain
+from landrelease.pipeline import MODEL_NAME_RE
+from landrelease.safe_text import configure_logging, md_cell
 
 log = logging.getLogger(__name__)
 
@@ -96,8 +100,9 @@ def model_table(name: str, run_id: str, importance: dict, table: list[dict[str, 
         f"# Feature importance — {name}",
         "",
         (
-            f"Run `{run_id}`. Permutation: {importance['units']}; {importance['computed_on']}; "
-            f"{importance['n_repeats']} repeats, seed {importance['seed']}. Impurity: the final model, fitted on "
+            f"Run `{md_cell(run_id)}`. Permutation: {md_cell(importance['units'])}; "
+            f"{md_cell(importance['computed_on'])}; {md_cell(importance['n_repeats'])} repeats, seed "
+            f"{md_cell(importance['seed'])}. Impurity: the final model, fitted on "
             "every sample (in-sample); one-hot columns summed to their feature."
         ),
         "",
@@ -105,9 +110,9 @@ def model_table(name: str, run_id: str, importance: dict, table: list[dict[str, 
         "|---:|---|---|---:|---:|---|",
     ]
     for i, row in enumerate(table, start=1):
-        group = "" if row["group"] is None else explain.label(row["group"])
+        group = "" if row["group"] is None else md_cell(explain.label(row["group"]))
         lines.append(
-            f"| {i} | `{row['feature']}` | {row['label']} | {row['permutation']:.6f} | "
+            f"| {i} | `{md_cell(row['feature'])}` | {md_cell(row['label'])} | {row['permutation']:.6f} | "
             f"{_number(row['impurity'], missing)} | {group} |"
         )
     return "\n".join(lines) + "\n"
@@ -131,11 +136,11 @@ def groups_table(name: str, table: list[dict[str, object]]) -> str:
         present = [by_feature[m] for m in members if m in by_feature]
         if not present:
             continue
-        perms = " / ".join(f"`{r['feature']}` {r['permutation']:.6f}" for r in present)
+        perms = " / ".join(f"`{md_cell(r['feature'])}` {r['permutation']:.6f}" for r in present)
         impurities = [r["impurity"] for r in present]
         total = None if any(v is None for v in impurities) else sum(impurities)
-        names = ", ".join(f"`{r['feature']}`" for r in present)
-        lines.append(f"| {explain.label(group)} | {names} | {perms} | {_number(total, '—')} |")
+        names = ", ".join(f"`{md_cell(r['feature'])}`" for r in present)
+        lines.append(f"| {md_cell(explain.label(group))} | {names} | {perms} | {_number(total, '—')} |")
     return "\n".join(lines) + "\n"
 
 
@@ -179,6 +184,9 @@ def figure(table: list[dict[str, object]], title: str, caption: str, path: Path)
 def write_report(metrics: dict, chart_model: str, out: Path) -> list[Path]:
     """Every output into ``out``; returns the paths written."""
     models = metrics["models"]
+    unsafe = sorted(str(name) for name in {*models, chart_model} if not MODEL_NAME_RE.fullmatch(str(name)))
+    if unsafe:
+        raise Refused(f"model name(s) {unsafe} cannot go into file names: letters, digits, '_' and '-' only")
     if chart_model not in models:
         raise Refused(f"model {chart_model!r} is not in the metrics file; it holds {sorted(models)}")
     out.mkdir(parents=True, exist_ok=True)
@@ -211,7 +219,7 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    configure_logging(logging.INFO, "%(levelname)s %(message)s")
     args = _parse_args(argv)
     try:
         metrics = json.loads(args.metrics.read_text(encoding="utf-8"))

@@ -24,6 +24,7 @@ import yaml
 from landrelease.check import ERROR, check_config
 from landrelease.config import FEATURE_SETS, INPUT_KEYS, Config, PathsCfg, load_config
 from landrelease.features import feature_spec
+from landrelease.paths import shown
 from landrelease.pipeline import Pipeline, _development_fingerprint
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -199,7 +200,7 @@ def test_input_record_names_the_declared_rs_rasters(scene):
     _write_rs_rasters(rs, LULC)
     resolved, digests = Pipeline(rs)._input_provenance()
     assert set(resolved) == set(INPUT_KEYS) | set(LULC + NDVI)
-    assert all(resolved[name] == str(rs.path(name)) for name in LULC)
+    assert all(resolved[name] == shown(rs.path(name), rs.root) for name in LULC)  # relative to the root (L-14)
     assert all(resolved[name] is None for name in NDVI)  # declared, not there: recorded as absent
     assert set(digests) == {"hazards", "boundary"}
 

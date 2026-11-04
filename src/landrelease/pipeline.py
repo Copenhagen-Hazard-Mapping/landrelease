@@ -36,6 +36,7 @@ from landrelease import evaluation as E
 from landrelease import features as F
 from landrelease.config import FEATURE_SETS, AmbiguousLayerPathError, Config
 from landrelease.models import build_model
+from landrelease.paths import shown
 
 log = logging.getLogger(__name__)
 
@@ -235,7 +236,9 @@ class Pipeline:
             if path is None:
                 resolved[key] = None
                 continue
-            resolved[key] = str(path)
+            # Relative to the workspace root, never absolute (L-14): the artefacts are shared, and an absolute
+            # path carries the home directory. An input outside the root is `<outside>/<name>`.
+            resolved[key] = shown(path, self.cfg.root)
             # `exists` is checked again only to decide whether the file can still be hashed: a
             # layer read earlier in the run and removed since is still the layer that was read,
             # and recording it as absent would be a lie about what produced these numbers.

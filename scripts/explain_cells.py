@@ -56,6 +56,7 @@ from landrelease import features as F
 from landrelease.config import Config, load_config
 from landrelease.models import Model
 from landrelease.pipeline import ModelIntegrityError, Pipeline, load_model
+from landrelease.safe_text import configure_logging
 
 log = logging.getLogger(__name__)
 
@@ -269,7 +270,7 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    configure_logging(logging.INFO, "%(levelname)s %(message)s")
     args = _parse_args(argv)
     started = time.perf_counter()
     try:

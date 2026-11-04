@@ -39,6 +39,7 @@ from pathlib import Path
 import geopandas as gpd
 
 from landrelease import io
+from landrelease.safe_text import configure_logging
 
 log = logging.getLogger(__name__)
 
@@ -509,7 +510,7 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
-    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO, format="%(levelname)s %(message)s")
+    configure_logging(logging.DEBUG if args.verbose else logging.INFO, "%(levelname)s %(message)s")
     try:
         frames, repairs = read_layers(args.layers)
         merged = merge_layers(frames)

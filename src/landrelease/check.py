@@ -28,6 +28,7 @@ Findings are graded by what they cost:
 from __future__ import annotations
 
 import logging
+import shlex
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -46,6 +47,7 @@ from landrelease import features as F
 from landrelease import io
 from landrelease import provenance as prov
 from landrelease.config import Config
+from landrelease.safe_text import terminal_safe
 
 log = logging.getLogger(__name__)
 
@@ -87,9 +89,12 @@ class Finding:
     message: str
     fix: str | None = None
 
-    def __str__(self) -> str:  # pragma: no cover - formatting only
-        line = f"{self.level.upper():5}  {self.scope:14}  {self.message}"
-        return f"{line}\n{'':21}  fix: {self.fix}" if self.fix else line
+    def __str__(self) -> str:
+        """The finding for a terminal: each field through ``terminal_safe``, so a file name holding a newline or
+        an escape sequence cannot forge a report line or control the terminal. The line break before ``fix`` is
+        this method's own."""
+        line = f"{self.level.upper():5}  {terminal_safe(self.scope):14}  {terminal_safe(self.message)}"
+        return f"{line}\n{'':21}  fix: {terminal_safe(self.fix)}" if self.fix else line
 
 
 @dataclass
@@ -265,13 +270,28 @@ def _missing_layer_findings(report: CheckReport, key: str, path: Path, *, level:
                 fix=f"rename it to {path.name}, or declare the stem {path.with_suffix('')} and let it resolve",
             )
         else:
-            target = miss.path.with_suffix(".gpkg")
             report.add(
                 WARN,
                 key,
                 f"{miss.path.name} is in that folder but {miss.path.suffix} is not a format this pipeline reads",
-                fix=f"convert it: ogr2ogr -f GPKG {target} {miss.path}",
+                fix=_conversion_fix(miss.path),
             )
+
+
+def _conversion_fix(source: Path) -> str:
+    """The ogr2ogr command converting ``source`` to GeoPackage - only when neither path needs shell quoting.
+
+    The name comes from the data folder and the reader is invited to paste the command: a name such as
+    ``roads.x;<cmd>`` would run ``<cmd>``. Quoting differs between shells (D5: Windows users expected), so a path
+    that needs any gets the advice without a command.
+    """
+    paths = (str(source.with_suffix(".gpkg")), str(source))
+    if all(shlex.quote(p) == p for p in paths):
+        return f"convert it: ogr2ogr -f GPKG {paths[0]} {paths[1]}"
+    return (
+        "convert it to GeoPackage, e.g. with ogr2ogr; the file name holds characters a shell would interpret, "
+        "so no command is printed - rename the file first or quote it for your shell"
+    )
 
 
 # --------------------------------------------------------------------------- hazard spacing

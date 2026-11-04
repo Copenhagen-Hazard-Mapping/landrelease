@@ -55,7 +55,7 @@ hazard layers can carry the same `run_id`. `resolved_inputs` closes that gap.
 
 | | |
 |---|---|
-| `resolved_inputs` | Every input key, mapped to the absolute path it resolved to. **A key that resolved to nothing is `null`, never omitted** — so "this deployment has no conflict data" is distinguishable from "nobody looked". |
+| `resolved_inputs` | Every input key, mapped to the path it resolved to, relative to the workspace root; an input outside it as `<outside>/<name>` — such inputs are named explicitly in the config, and `input_digests` covers `hazards` and `boundary`. **A key that resolved to nothing is `null`, never omitted** — so "this deployment has no conflict data" is distinguishable from "nobody looked". |
 | `input_digests` | For `hazards` and `boundary` only: `size_bytes` and a `sha256` of the resolved file. These two decide what the model learned and where it looked, which is why they are worth hashing; digesting a country-scale raster on every run is not. |
 
 `resolved_inputs` records which file each input key resolves to for the process that wrote the

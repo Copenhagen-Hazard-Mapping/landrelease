@@ -31,6 +31,7 @@ from scipy.stats import chi2_contingency
 from sklearn.metrics import roc_auc_score
 
 from landrelease.areal import prepare_hazards
+from landrelease.safe_text import md_cell
 from landrelease.sampling import FOLD_COL, GROUP_COL, KIND_COL, LABEL_COL, LABEL_STATE_COL, hazard_label_states
 
 POSITIVE = "positive"
@@ -285,7 +286,7 @@ def hazard_summary(hazards: gpd.GeoDataFrame, crs_metric: str) -> HazardSummary:
 def markdown_table(frame: pd.DataFrame, digits: int = 3) -> str:
     """A GitHub-flavoured Markdown table of ``frame`` with its index; floats rounded to ``digits``."""
     shown = frame.reset_index()
-    header = "| " + " | ".join(str(c) for c in shown.columns) + " |"
+    header = "| " + " | ".join(md_cell(c) for c in shown.columns) + " |"
     rule = "|" + "|".join("---" for _ in shown.columns) + "|"
     lines = [header, rule]
     for row in shown.itertuples(index=False):
@@ -297,4 +298,4 @@ def markdown_table(frame: pd.DataFrame, digits: int = 3) -> str:
 def _cell(value: object, digits: int) -> str:
     if isinstance(value, float | np.floating):
         return "" if math.isnan(value) else f"{value:.{digits}f}"
-    return str(value)
+    return md_cell(value)

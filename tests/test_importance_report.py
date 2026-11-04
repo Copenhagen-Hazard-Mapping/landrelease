@@ -128,3 +128,48 @@ def test_a_model_not_in_the_file_is_refused(report, tmp_path):
     out = tmp_path / "report"
     assert report.main(["--metrics", str(metrics), "--out", str(out), "--model", "xgboost"]) == 1
     assert not out.exists()
+
+
+# --------------------------------------------------------------------------- names from the file (L-09)
+
+
+@pytest.mark.parametrize("chart", ["random_forest", "../x"])
+def test_a_model_named_like_a_path_is_refused_before_any_write(report, tmp_path, chart):
+    """The model names are keys of the metrics file and go into file names; `--model` names the chart's files."""
+    metrics = _metrics()
+    metrics["models"]["../x"] = metrics["models"]["random_forest"]
+    path = tmp_path / "metrics.json"
+    path.write_text(json.dumps(metrics))
+    out = tmp_path / "report"
+    assert report.main(["--metrics", str(path), "--out", str(out), "--model", chart]) == 1
+    assert not out.exists()
+    assert sorted(p.name for p in tmp_path.rglob("*")) == ["metrics.json"]
+
+
+def _cells(line: str) -> list[str]:
+    """The cells of a Markdown table row, split on the pipes that are not escaped."""
+    import re
+
+    return re.split(r"(?<!\\)\|", line.strip())[1:-1]
+
+
+def test_a_feature_name_with_a_pipe_or_a_line_break_keeps_the_table_intact(report, tmp_path, monkeypatch):
+    """A name needs a label to be reported (`explain.label` refuses one without), so the test gives it one."""
+    metrics = _metrics()
+    odd = "dist|roads" + chr(0x0A) + "x"
+    monkeypatch.setitem(report.explain.LABELS, odd, "a label | with a pipe")
+    for model in metrics["models"].values():
+        model["cv"]["importance"] = {**PERMUTATION, "ranking": [{"feature": odd, "value": 0.02}, *RANKING[1:]]}
+        model["impurity_importance"] = None
+    metrics["run_id"] = "abc" + chr(0x0A) + "# forged heading"
+    path = tmp_path / "metrics.json"
+    path.write_text(json.dumps(metrics))
+    out = tmp_path / "report"
+    assert report.main(["--metrics", str(path), "--out", str(out)]) == 0
+
+    lines = (out / "importance_random_forest.md").read_text(encoding="utf-8").splitlines()
+    header = next(line for line in lines if line.startswith("| # |"))
+    row = next(line for line in lines if "dist" in line and "roads" in line)
+    assert len(_cells(row)) == len(_cells(header)) == 6
+    assert "`dist\\|roads x`" in row and "a label \\| with a pipe" in row
+    assert not any(line.startswith("# forged") for line in lines)

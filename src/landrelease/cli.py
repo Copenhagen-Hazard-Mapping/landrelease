@@ -27,6 +27,7 @@ from landrelease import __version__
 from landrelease import evaluation as E
 from landrelease.config import FEATURE_SETS, load_config
 from landrelease.pipeline import Pipeline
+from landrelease.safe_text import configure_logging, terminal_safe
 
 log = logging.getLogger("landrelease")
 
@@ -153,17 +154,17 @@ def _run_audit(cfg) -> int:
     from landrelease.audit import run
 
     result = run(cfg)
-    for difference in result.differences:
-        print(f"DIFFERENT  {difference}")
+    for difference in result.differences:  # names files and values read from the artefacts: escaped (L-16)
+        print(f"DIFFERENT  {terminal_safe(difference)}")
     print(f"audit: {len(result.checked)} value(s) checked, {len(result.differences)} different")
     return 1 if result.differences else 0
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    logging.basicConfig(
-        level=logging.DEBUG if getattr(args, "verbose", False) else logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    configure_logging(
+        logging.DEBUG if getattr(args, "verbose", False) else logging.INFO,
+        "%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
 
     cfg = load_config(args.config)

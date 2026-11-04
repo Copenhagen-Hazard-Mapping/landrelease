@@ -1433,3 +1433,24 @@ def test_the_cli_accepts_a_boundary_override(fr):
         ]
     )
     assert args.boundary == Path("/elsewhere/adm1.geojson")
+
+
+def test_a_dry_run_prints_its_lines_with_control_characters_escaped(fr, scene, capsys, monkeypatch):
+    """The lines carry config values such as `crs_metric`; they must not drive the terminal (L-16)."""
+    esc = chr(0x1B)
+    monkeypatch.setattr(fr, "validate_release", lambda release: (release,))
+    monkeypatch.setattr(fr, "dry_run", lambda *args, **kwargs: ["target CRS     x" + esc + "[2Jy"])
+    argv = ["--config", str(_config_path(scene)), "--country", "PLACE", "--variant", "constrained", "--year", "2020"]
+    assert fr.main([*argv, "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert esc not in out and "x\\x1b[2Jy" in out
+
+
+def test_a_remote_sensing_dry_run_prints_its_lines_with_control_characters_escaped(fr, capsys, monkeypatch):
+    import argparse
+
+    esc = chr(0x1B)
+    monkeypatch.setattr(fr, "rs_dry_run", lambda extent, args: ["target CRS     x" + esc + "[2Jy"])
+    assert fr.main_rs(argparse.Namespace(dry_run=True), None, None) == 0
+    out = capsys.readouterr().out
+    assert esc not in out and "x\\x1b[2Jy" in out
