@@ -76,26 +76,34 @@ def check_hazards(cfg: Config, record: dict) -> str:
 
 
 def tables(features: pd.DataFrame, kinds: D.FeatureKinds, summary: D.HazardSummary) -> dict[str, pd.DataFrame]:
-    """Every table, by the name that goes into its file names. Appendix tables say so in the name."""
+    """Every table, by the name that goes into its file names. Appendix tables say so in the name.
+
+    The two nominal tables are left out when the feature set holds no nominal feature (``base``): there is
+    nothing to tabulate, and the JSON record's ``features.nominal`` already says so.
+    """
     spearman = {
         name: D.correlation(part, D.varying(part, kinds.numeric), "spearman") for name, part in D.class_parts(features)
     }
     pearson = D.correlation(features, kinds.numeric, "pearson")
-    return {
+    named = {
         "summary_by_label": D.summary_by_label(features, kinds.numeric).set_index(["feature", "class"]),
         "single_feature_auc": D.single_feature_auc(features, kinds.numeric).set_index("feature"),
         "spearman": spearman[D.ALL],
         "spearman_positive": spearman[D.POSITIVE],
         "spearman_negative": spearman[D.NEGATIVE],
         "strong_pairs_spearman": D.strong_pairs(spearman[D.ALL]),
-        "nominal_shares": D.nominal_shares(features, kinds.nominal).set_index(["feature", "category"]),
-        "cramers_v": D.cramers_v(features, kinds.nominal).set_index("feature"),
+    }
+    if kinds.nominal:
+        named["nominal_shares"] = D.nominal_shares(features, kinds.nominal).set_index(["feature", "category"])
+        named["cramers_v"] = D.cramers_v(features, kinds.nominal).set_index("feature")
+    named |= {
         "hazards_by_state_org": summary.by_state_org,
         "hazards_by_layer": summary.by_layer,
         "hazard_areas_m2": summary.areas,
         "appendix_pearson": pearson,
         "appendix_strong_pairs_pearson": D.strong_pairs(pearson),
     }
+    return named
 
 
 def write_tables(out: Path, prefix: str, named: dict[str, pd.DataFrame]) -> None:

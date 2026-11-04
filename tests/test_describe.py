@@ -273,6 +273,24 @@ def test_the_script_writes_every_table_the_json_and_the_figure(describe_run, on_
     assert names == sorted(expected)
 
 
+def test_a_feature_set_without_nominal_features_writes_every_other_table(describe_run, on_disk, caplog):
+    """`base` holds no `cat_*` feature: the nominal tables are left out, everything else is written."""
+    config, cfg = on_disk
+    record = json.loads(cfg.path("metrics").read_text())
+    record["feature_set"] = "base"
+    cfg.path("metrics").write_text(json.dumps(record))
+
+    assert describe_run.main(["--config", str(config)]) == 0, caplog.text
+    names = sorted(p.name for p in _outputs(cfg).iterdir())
+    kept = [table for table in TABLES if table not in ("nominal_shares", "cramers_v")]
+    expected = [f"describe_{RUN_ID}.json", f"describe_{RUN_ID}_spearman.png"]
+    expected += [f"describe_{RUN_ID}_{table}.{ext}" for table in kept for ext in ("csv", "md")]
+    assert names == sorted(expected)
+    written = json.loads((_outputs(cfg) / f"describe_{RUN_ID}.json").read_text())
+    assert written["feature_set"] == "base"
+    assert written["features"]["nominal"] == []
+
+
 def _keys(value: object) -> set[str]:
     if isinstance(value, dict):
         return set(value) | set().union(*(_keys(v) for v in value.values()))

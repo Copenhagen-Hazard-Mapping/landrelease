@@ -521,8 +521,8 @@ landrelease audit    --config $W
 
 After `train`, `scripts/describe_run.py --config $W` describes the run's training data for a report:
 statistics of each numeric feature by class, Spearman correlation matrices (Pearson as an
-appendix), class shares and Cramér's V of the nominal `cat_*` features, and counts and areas of the
-hazard layer. Aggregates only, no p-values: the samples are a spatially clustered design, not a
+appendix), class shares and Cramér's V of the nominal `cat_*` features (written only when the feature
+set has nominal features), and counts and areas of the hazard layer. Aggregates only, no p-values: the samples are a spatially clustered design, not a
 population. It refuses a hazard layer whose sha256 differs from the one the run recorded.
 
 Outputs, all relative to the workspace:
