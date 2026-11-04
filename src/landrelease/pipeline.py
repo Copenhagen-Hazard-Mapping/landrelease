@@ -171,7 +171,7 @@ class Pipeline:
         if self._crs is None:
             reference = None
             if str(self.cfg.project.crs_metric).strip().lower() == "auto":
-                reference = io.read_vec(self.cfg.path("hazards"))
+                reference = io.read_vec(self.cfg.path("hazards"), assume_crs=self.cfg.declared_crs("hazards"))
             self._crs = crs_mod.resolve(self.cfg.project.crs_metric, reference, strict=self.cfg.project.strict_crs)
         return self._crs
 
@@ -640,7 +640,7 @@ class Pipeline:
             )
             log.warning("areal metrics skipped: %s", payload["reason"])
         else:
-            hazards = io.read_vec(hazards_path, crs=self.crs)
+            hazards = io.read_vec(hazards_path, crs=self.crs, assume_crs=self.cfg.declared_crs("hazards"))
             payload["status"] = "ok"
             payload.update(
                 areal.areal_metrics(
@@ -986,7 +986,7 @@ class Pipeline:
         return heatmap.Lattice(*heatmap.grid_axes(self._prediction_area().bounds, step), step, self.crs)
 
     def _prediction_area(self) -> shapely.Geometry:
-        boundary = io.read_vec(self.cfg.path("boundary"), crs=self.crs)
+        boundary = io.read_vec(self.cfg.path("boundary"), crs=self.crs, assume_crs=self.cfg.declared_crs("boundary"))
         return (
             boundary.geometry.union_all() if hasattr(boundary.geometry, "union_all") else boundary.geometry.unary_union
         )

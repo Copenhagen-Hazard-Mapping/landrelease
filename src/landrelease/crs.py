@@ -15,7 +15,8 @@ turn a 500 m buffer into a ~414 m buffer, and would do so by a different amount 
 of a country than in the south. This module therefore
 
 * resolves ``crs_metric: auto`` to the UTM zone covering the data, and
-* warns when a configured CRS is geographic or a known non-conformal global mercator.
+* refuses a CRS whose units are not metres, and warns about a known non-conformal global mercator
+  (refusing it too when ``strict``).
 
 Synthetic scenes are generated directly in the configured CRS as a flat plane, so they are
 unaffected either way.
@@ -74,24 +75,26 @@ def describe(crs: str) -> tuple[bool, str | None]:
 
 
 def validate(crs: str, *, strict: bool = False) -> None:
-    """Warn (or raise, when ``strict``) if ``crs`` is unsuitable for metric work."""
+    """Raise if ``crs`` is not metre-denominated; warn about a global Mercator, raising instead when ``strict``.
+
+    A CRS in degrees is refused whatever ``strict`` says: every buffer, distance and grid step would be read as
+    degrees, which no run can be right with.
+    """
     metric, units = describe(crs)
     if not metric:
-        msg = (
+        raise ValueError(
             f"crs_metric={crs!r} has units {units!r}, not metres. Buffers, distances and the "
             "prediction grid step are all interpreted as metres and would be wrong."
+        )
+    if _normalise(crs) in _DISTORTED_GLOBAL:
+        msg = (
+            f"crs_metric={crs!r} is a global Mercator: its scale factor is 1/cos(latitude), so "
+            "metre-denominated buffers and distances are inflated away from the equator. Use "
+            "'auto' (UTM) or an appropriate national grid for real data."
         )
         if strict:
             raise ValueError(msg)
         warnings.warn(msg, stacklevel=2)
-        return
-    if _normalise(crs) in _DISTORTED_GLOBAL:
-        warnings.warn(
-            f"crs_metric={crs!r} is a global Mercator: its scale factor is 1/cos(latitude), so "
-            "metre-denominated buffers and distances are inflated away from the equator. Use "
-            "'auto' (UTM) or an appropriate national grid for real data.",
-            stacklevel=2,
-        )
 
 
 def _normalise(crs: str) -> str:

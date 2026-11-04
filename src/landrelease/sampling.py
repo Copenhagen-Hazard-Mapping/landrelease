@@ -585,9 +585,9 @@ def _to_gdf(
 
 def _read_hazards(cfg: Config) -> gpd.GeoDataFrame:
     """The hazard layer in the metric CRS the config resolves, as every sampling step reads it."""
-    hazards_native = io.read_vec(cfg.path("hazards"))
+    hazards_native = io.read_vec(cfg.path("hazards"), assume_crs=cfg.declared_crs("hazards"))
     crs = crs_mod.resolve(cfg.project.crs_metric, hazards_native, strict=cfg.project.strict_crs)
-    return hazards_native.to_crs(crs) if hazards_native.crs is not None else hazards_native.set_crs(crs)
+    return hazards_native.to_crs(crs)
 
 
 def hazard_record_overlaps(cfg: Config) -> list[tuple[str, str]]:
@@ -599,7 +599,7 @@ def build_samples(cfg: Config) -> gpd.GeoDataFrame:
     """Run the full sampling stage and return labelled points with ``x``/``y`` columns."""
     hazards = _read_hazards(cfg)
     crs = hazards.crs
-    boundary = io.read_vec(cfg.path("boundary"), crs=crs)
+    boundary = io.read_vec(cfg.path("boundary"), crs=crs, assume_crs=cfg.declared_crs("boundary"))
     rng = np.random.default_rng(cfg.project.seed)
 
     positives = sample_positives(

@@ -514,3 +514,17 @@ def test_the_cap_leaves_the_quota_negatives_untouched(scene):
         runs.append(_xy(samples[samples[sampling.SOURCE_COL] != sampling.ZERO_LAND]))
 
     assert runs[0] == runs[1]
+
+
+def test_a_hazard_layer_without_a_crs_is_refused_unless_declared(scene):
+    """Sampling used to give such a layer the working CRS without a word (L-15)."""
+    import geopandas as gpd
+
+    hazards = io.read_vec(scene.path("hazards"), repair=False)
+    io.write_vec(
+        gpd.GeoDataFrame(hazards.drop(columns="geometry"), geometry=hazards.geometry.to_numpy()), scene.path("hazards")
+    )
+    with pytest.raises(io.MissingCRSError, match=r"hazards\.\w+ has no CRS.*paths\.crs"):
+        sampling.build_samples(scene)
+    declared = dataclasses.replace(scene, paths=dataclasses.replace(scene.paths, crs={"hazards": "EPSG:32642"}))
+    assert len(sampling.build_samples(declared)) > 0

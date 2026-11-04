@@ -144,7 +144,7 @@ def run(cfg: Config, revision: str) -> Path:
     hazards_sha = check_hazards(cfg, record)
     features = pd.read_parquet(cfg.path("features"))
     kinds = D.split_features(features, feature_columns(cfg, record["feature_set"]))
-    hazards = io.read_vec(cfg.path("hazards"), repair=False)
+    hazards = io.read_vec(cfg.path("hazards"), repair=False, assume_crs=cfg.declared_crs("hazards"))
     crs_metric = crs_mod.resolve(cfg.project.crs_metric, hazards, strict=cfg.project.strict_crs)
     summary = D.hazard_summary(hazards, crs_metric)
     named = tables(features, kinds, summary)

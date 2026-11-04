@@ -47,11 +47,18 @@ def test_web_mercator_warns_about_scale_distortion():
         crs_mod.validate("EPSG:3857")
 
 
-def test_geographic_crs_warns_and_can_raise():
-    with pytest.warns(UserWarning, match="not metres"):
-        crs_mod.validate("EPSG:4326")
-    with pytest.raises(ValueError):
-        crs_mod.validate("EPSG:4326", strict=True)
+def test_a_geographic_crs_is_refused_whether_or_not_strict():
+    """Tightened in Phase 3b (L-15): it used to warn when not strict, and the run went on in degrees."""
+    for strict in (False, True):
+        with pytest.raises(ValueError, match="not metres"):
+            crs_mod.validate("EPSG:4326", strict=strict)
+    with pytest.raises(ValueError, match="not metres"):
+        crs_mod.resolve("EPSG:4326", None, strict=False)
+
+
+def test_web_mercator_raises_when_strict():
+    with pytest.raises(ValueError, match="scale factor"):
+        crs_mod.validate("EPSG:3857", strict=True)
 
 
 def test_auto_without_reference_raises():

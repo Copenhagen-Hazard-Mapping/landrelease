@@ -743,3 +743,37 @@ def test_the_shipped_configs_carry_the_buffer_so_a_workspace_need_not():
 
     workspace = load_config(ROOT / "workspaces" / "_template" / "configs" / "run.yaml")
     assert workspace.evaluation.block_buffer_m == 50, "a workspace inherits it and sets nothing"
+
+
+# --------------------------------------------------------------- declared CRS (L-15, D3)
+
+
+def test_paths_crs_declares_a_crs_per_input_and_stays_outside_the_fingerprint(tmp_path):
+    from landrelease.config import PathsCfg
+    from landrelease.pipeline import _development_fingerprint
+
+    paths = {"rasters": {"ndvi": "data/raw/ndvi.tif"}}
+    plain = Config.from_dict({"paths": paths}, root=tmp_path)
+    declared = Config.from_dict(
+        {"paths": {**paths, "crs": {"roads": "EPSG:32642", "ndvi": "EPSG:4326"}}}, root=tmp_path
+    )
+    assert declared.declared_crs("roads") == "EPSG:32642"
+    assert declared.declared_crs("ndvi") == "EPSG:4326"
+    assert declared.declared_crs("hazards") is None
+    assert plain.declared_crs("roads") is None
+    path_keys = PathsCfg.keys()  # a classmethod returning a frozenset, not dict.keys()
+    assert "crs" not in path_keys and not declared.paths.has("crs")
+    assert _development_fingerprint(declared) == _development_fingerprint(plain)
+
+
+@pytest.mark.parametrize(
+    ("crs", "message"),
+    [
+        ({"nonsense": "EPSG:32642"}, r"paths\.crs.*'nonsense'.*not a path key"),
+        ({"roads": "not a crs"}, r"paths\.crs\.roads.*'not a crs'"),
+    ],
+)
+def test_paths_crs_with_an_unknown_key_or_an_unparseable_crs_is_refused_by_load_config(tmp_path, crs, message):
+    run = _write(tmp_path / "configs/run.yaml", yaml.safe_dump({"paths": {"crs": crs}}))
+    with pytest.raises(ValueError, match=message):
+        load_config(run)

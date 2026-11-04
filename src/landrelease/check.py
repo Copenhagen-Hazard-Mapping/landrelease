@@ -35,6 +35,9 @@ from typing import Any
 import geopandas as gpd
 import numpy as np
 import pandas as pd
+from pyproj import CRS
+from pyproj.aoi import AreaOfInterest
+from pyproj.transformer import TransformerGroup
 from scipy.spatial import cKDTree
 
 from landrelease import crs as crs_mod
@@ -54,6 +57,11 @@ _ORDER = {ERROR: 0, WARN: 1, INFO: 2}
 #: Largest raster window read when probing for an all-nodata band. A decimated read answers
 #: the question at constant cost, whatever the source resolution.
 _PROBE = 512
+
+#: Coarsest accepted accuracy, in metres, of a layer's transformation to WGS 84 (D4). A legacy datum whose best
+#: known transformation is coarser is a WARN: its features may sit that far from where WGS 84 layers put them.
+DATUM_ACCURACY_LIMIT_M = 10.0
+_WGS84 = CRS.from_epsg(4326)
 
 
 #: Version of the JSON report shape. Bumped when a consumer would have to change to read it;
@@ -436,11 +444,13 @@ def _state_is_admitted(declared: pd.Series, admitted: pd.Series, state: str) -> 
 # --------------------------------------------------------------------------- probes
 
 
-def _read_layer(report: CheckReport, key: str, path: Path) -> gpd.GeoDataFrame | None:
-    """The layer at ``path``, or ``None`` after an ERROR saying why it cannot be read."""
+def _read_layer(report: CheckReport, cfg: Config, key: str, path: Path) -> gpd.GeoDataFrame | None:
+    """The layer at ``path`` as the run reads it, or ``None`` after an ERROR saying why it cannot be read."""
     try:
-        return io.read_vec(path, repair=False)
-    except io.InputPathError as exc:  # refused before GDAL: the message names the path and what to do
+        return io.read_vec(path, repair=False, assume_crs=cfg.declared_crs(key))
+    except io.MissingCRSError as exc:
+        report.add(ERROR, key, str(exc), fix=_declare_crs_fix(key))
+    except (io.InputPathError, io.CRSMismatchError) as exc:  # the message names the path and what to do
         report.add(ERROR, key, str(exc))
     except Exception as exc:  # noqa: BLE001 - any reader failure is the same finding
         report.add(ERROR, key, f"unreadable ({type(exc).__name__}): {path}")
@@ -460,7 +470,7 @@ def _check_vector(report: CheckReport, cfg: Config, key: str, spec: dict[str, An
             raster=False,
         )
         return None
-    gdf = _read_layer(report, key, path)
+    gdf = _read_layer(report, cfg, key, path)
     if gdf is None:
         return None
 
@@ -469,11 +479,9 @@ def _check_vector(report: CheckReport, cfg: Config, key: str, spec: dict[str, An
         report.add(level, key, f"contains no features: {path}")
         return gdf
 
-    if gdf.crs is None:
-        level = ERROR if key == "hazards" and str(cfg.project.crs_metric).lower() == "auto" else WARN
-        report.add(level, key, "no CRS declared; it will be assumed to be the working CRS")
-    else:
-        report.add(INFO, key, f"{len(gdf)} feature(s), CRS {gdf.crs.to_string()}  ({roles})")
+    declared = " declared in paths.crs" if cfg.declared_crs(key) else ""
+    report.add(INFO, key, f"{len(gdf)} feature(s), CRS {gdf.crs.to_string()}{declared}  ({roles})")
+    _check_datum(report, key, gdf)
 
     geoms = gdf.geometry
     missing = int(geoms.isna().sum() + geoms.is_empty.sum())
@@ -491,7 +499,46 @@ def _check_vector(report: CheckReport, cfg: Config, key: str, spec: dict[str, An
     return gdf
 
 
-def _check_raster(report: CheckReport, cfg: Config, key: str, required: bool) -> None:
+def _declare_crs_fix(key: str) -> str:
+    return f"declare the file's CRS in the config: paths.crs: {{{key}: <EPSG code>}}"
+
+
+def _check_datum(report: CheckReport, key: str, gdf: gpd.GeoDataFrame) -> None:
+    """For a layer whose datum is not WGS 84: the transformation to WGS 84 PROJ will use, and how accurate it is.
+
+    INFO with the first transformer of the group for the layer's extent; WARN when its accuracy is unknown, coarser
+    than :data:`DATUM_ACCURACY_LIMIT_M`, or not the best PROJ knows (a grid it lacks). Nothing for WGS 84 layers.
+    """
+    layer_crs = CRS.from_user_input(gdf.crs)
+    geodetic = layer_crs.geodetic_crs
+    if geodetic is None or geodetic.equals(_WGS84, ignore_axis_order=True):
+        return
+    name = layer_crs.to_string()
+    area = AreaOfInterest(*gdf.to_crs(_WGS84).total_bounds)
+    group = TransformerGroup(layer_crs, _WGS84, always_xy=True, area_of_interest=area)
+    fix = "where a shift of that size matters, reproject the layer with a more accurate transformation first"
+    if not group.transformers:
+        report.add(WARN, key, f"CRS {name} is on a datum other than WGS 84 and PROJ knows no transformation", fix=fix)
+        return
+    first = group.transformers[0]
+    stated = "unknown" if first.accuracy < 0 else f"{first.accuracy:g} m"
+    message = f"CRS {name} is on a datum other than WGS 84; to WGS 84 by {first.description!r}, accuracy {stated}"
+    limit = f"{DATUM_ACCURACY_LIMIT_M:g} m"
+    reasons = []
+    if first.accuracy < 0:
+        reasons.append(f"an unknown accuracy cannot be held to the {limit} limit")
+    elif first.accuracy > DATUM_ACCURACY_LIMIT_M:
+        reasons.append(f"coarser than the {limit} limit")
+    if not group.best_available:
+        reasons.append(f"PROJ lacks a grid for a better transformation (limit {limit})")
+    if not reasons:
+        report.add(INFO, key, message)
+        return
+    report.add(WARN, key, f"{message}: {'; '.join(reasons)}", fix=fix)
+
+
+def _check_raster(report: CheckReport, cfg: Config, key: str, required: bool, expected_crs: str | None) -> None:
+    """One raster as the run opens it: with ``expected_crs`` (the working CRS) its CRS must be that one."""
     path = cfg.path(key)
     if not path.exists():
         _missing_layer_findings(
@@ -503,15 +550,14 @@ def _check_raster(report: CheckReport, cfg: Config, key: str, required: bool) ->
             raster=True,
         )
         return
+    declared = cfg.declared_crs(key)
     try:
-        with io.open_raster(path) as src:
-            if src.crs is None:
-                report.add(WARN, key, "raster has no CRS; sampling assumes it matches the working CRS")
+        with io.open_raster(path, expected_crs, declared) as src:
+            if src.crs is None and declared is None:  # only without a working CRS to compare against
+                report.add(WARN, key, "raster has no CRS; the run refuses it unless paths.crs declares one")
+            crs = src.crs.to_string() if src.crs else (f"{declared} declared in paths.crs" if declared else "none")
             report.add(
-                INFO,
-                key,
-                f"{src.width}x{src.height} raster, {src.count} band(s), CRS "
-                f"{src.crs.to_string() if src.crs else 'none'}, nodata {src.nodata}",
+                INFO, key, f"{src.width}x{src.height} raster, {src.count} band(s), CRS {crs}, nodata {src.nodata}"
             )
             step = max(src.width // _PROBE, src.height // _PROBE, 1)
             band = src.read(1, out_shape=(max(src.height // step, 1), max(src.width // step, 1)))
@@ -520,6 +566,10 @@ def _check_raster(report: CheckReport, cfg: Config, key: str, required: bool) ->
                 finite &= band != src.nodata
             if not finite.any():
                 report.add(WARN, key, "every sampled pixel is nodata; this feature will be entirely NaN")
+    except io.MissingCRSError as exc:
+        report.add(ERROR, key, str(exc), fix=_declare_crs_fix(key))
+    except io.CRSMismatchError as exc:
+        report.add(ERROR, key, str(exc))
     except Exception as exc:  # noqa: BLE001
         report.add(ERROR, key, f"unreadable ({type(exc).__name__}): {path}")
 
@@ -577,6 +627,20 @@ def _report_empty_columns(report: CheckReport, cfg: Config, spec: F.FeatureSpec)
 # --------------------------------------------------------------------------- report
 
 
+def _working_crs(report: CheckReport, cfg: Config, hazards: gpd.GeoDataFrame | None) -> str | None:
+    """The working (metric) CRS the run would resolve, or ``None`` after an ERROR saying why there is none."""
+    if hazards is None or len(hazards) == 0:
+        report.add(ERROR, "config", "no usable hazard layer; nothing downstream can run")
+        return None
+    try:
+        metric = crs_mod.resolve(cfg.project.crs_metric, hazards, strict=cfg.project.strict_crs)
+    except Exception as exc:  # noqa: BLE001 - surface whatever resolve refused, verbatim
+        report.add(ERROR, "config", f"cannot resolve a metric CRS: {exc}")
+        return None
+    report.add(INFO, "config", f"working (metric) CRS resolves to {metric}")
+    return metric
+
+
 def check_config(cfg: Config) -> CheckReport:
     """Validate every input a run of ``cfg`` would open, without running a stage."""
     report = CheckReport()
@@ -584,23 +648,14 @@ def check_config(cfg: Config) -> CheckReport:
 
     declared = _declared_layers(cfg)
     frames = {key: _check_vector(report, cfg, key, spec) for key, spec in declared.items()}
-    for raster in cfg.features.rasters:
-        _check_raster(report, cfg, raster.path_key, required=not raster.optional)
-
     hazards, boundary = frames.get("hazards"), frames.get("boundary")
-    if hazards is None or len(hazards) == 0:
-        report.add(ERROR, "config", "no usable hazard layer; nothing downstream can run")
+    metric = _working_crs(report, cfg, hazards)
+    for raster in cfg.features.rasters:  # after the working CRS, which each raster's CRS must equal
+        _check_raster(report, cfg, raster.path_key, required=not raster.optional, expected_crs=metric)
+    if metric is None:
         return report
 
-    # ------------------------------------------------------------------ working CRS
-    try:
-        metric = crs_mod.resolve(cfg.project.crs_metric, hazards, strict=cfg.project.strict_crs)
-        report.add(INFO, "config", f"working (metric) CRS resolves to {metric}")
-    except Exception as exc:  # noqa: BLE001 - surface whatever resolve refused, verbatim
-        report.add(ERROR, "config", f"cannot resolve a metric CRS: {exc}")
-        return report
-
-    hazards_m = hazards.to_crs(metric) if hazards.crs is not None else hazards.set_crs(metric)
+    hazards_m = hazards.to_crs(metric)
     hazards_m = io.repair_geometries(hazards_m, label="hazards")
     usable = hazards_m[hazards_m.geometry.area > 0] if len(hazards_m) else hazards_m
     if len(usable) == 0:
@@ -622,7 +677,7 @@ def check_config(cfg: Config) -> CheckReport:
 
     # ------------------------------------------------------------------ cross-layer
     if boundary is not None and len(boundary):
-        boundary_m = boundary.to_crs(metric) if boundary.crs is not None else boundary.set_crs(metric)
+        boundary_m = boundary.to_crs(metric)
         area = io.repair_geometries(boundary_m, label="boundary").geometry.union_all()
         hit = int(usable.geometry.intersects(area).sum())
         if hit == 0:

@@ -187,7 +187,7 @@ def _hazard_cells(
     if not hazards_path.exists():
         hazards = gpd.GeoDataFrame(geometry=[], crs=grid.crs)
         return hazards, oof_metrics.hazard_cells(squares, hazards, np.zeros(0, dtype=object))
-    raw = io.read_vec(hazards_path, crs=str(grid.crs))
+    raw = io.read_vec(hazards_path, crs=str(grid.crs), assume_crs=cfg.declared_crs("hazards"))
     hazards, _ = areal.prepare_hazards(raw.assign(_record_id=records.record_ids(raw)))
     return hazards, oof_metrics.hazard_cells(squares, hazards, hazards["_record_id"].to_numpy(dtype=object))
 

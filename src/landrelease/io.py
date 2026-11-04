@@ -19,6 +19,7 @@ import geopandas as gpd
 import numpy as np
 import rasterio
 import shapely
+from pyproj import CRS
 from rasterio.transform import Affine
 from rasterio.windows import Window
 
@@ -64,6 +65,14 @@ class InputPathError(ValueError):
     A GDAL virtual file system or URL, a directory, a vector format other than GeoPackage or GeoJSON, or a file
     whose content does not match its extension.
     """
+
+
+class MissingCRSError(ValueError):
+    """Raised for an input without a CRS that the config declares none for (``paths.crs``): a CRS is never guessed."""
+
+
+class CRSMismatchError(ValueError):
+    """Raised for an input in another CRS than the expected one, or whose CRS contradicts its ``paths.crs`` entry."""
 
 
 def require_local_file(path: str | Path) -> Path:
@@ -185,18 +194,53 @@ def repair_geometries(gdf: gpd.GeoDataFrame, label: str = "layer") -> gpd.GeoDat
     return gdf
 
 
-def read_vec(path: str | Path, crs: str | None = None, repair: bool = True) -> gpd.GeoDataFrame:
-    """Read a vector file, repairing invalid geometry and optionally reprojecting to ``crs``."""
+def read_vec(
+    path: str | Path, crs: str | None = None, repair: bool = True, assume_crs: str | None = None
+) -> gpd.GeoDataFrame:
+    """Read a vector file, repairing invalid geometry and optionally reprojecting to ``crs``.
+
+    ``assume_crs`` is the CRS the config declares for this file (``paths.crs``), ``None`` when it declares none. A
+    file without a CRS is read in it, and raises :class:`MissingCRSError` without one; a declaration contradicting
+    the file's own CRS raises :class:`CRSMismatchError`. The CRS is never taken from ``crs``: reading lon/lat as
+    metres, or one UTM zone as another, moves every geometry without an error.
+    """
     path = Path(path)
     gdf = gpd.read_file(vector_source(path))
+    own = _input_crs(path, gdf.crs, assume_crs)
+    if gdf.crs is None:
+        gdf = gdf.set_crs(own)
     if repair:
         gdf = repair_geometries(gdf, label=path.name)
-    if crs is not None and gdf.crs is not None and str(gdf.crs) != str(crs):
+    if crs is not None and str(gdf.crs) != str(crs):
         gdf = gdf.to_crs(crs)
-    elif crs is not None and gdf.crs is None:
-        log.warning("%s has no CRS; assuming %s", path.name, crs)
-        gdf = gdf.set_crs(crs)
     return gdf
+
+
+def _crs_text(crs: object) -> str:
+    """A CRS as its authority code where it has one (``EPSG:32642``), for messages."""
+    return CRS.from_user_input(crs).to_string()
+
+
+def _same_crs(a: object, b: object) -> bool:
+    """Whether two CRSs are the same, compared by pyproj rather than by their spelling."""
+    return CRS.from_user_input(a).equals(CRS.from_user_input(b), ignore_axis_order=True)
+
+
+def _input_crs(path: Path, own: object | None, assume_crs: str | None) -> object:
+    """The CRS an input is read in: its own, else the one ``paths.crs`` declares for it; never a guess."""
+    if own is None and assume_crs is None:
+        raise MissingCRSError(
+            f"{path} has no CRS; declare it in the config as paths.crs: {{<key>: <EPSG code>}}, <key> being the "
+            f"path key or paths.rasters name this file is configured under"
+        )
+    if own is None:
+        return assume_crs
+    if assume_crs is not None and not _same_crs(own, assume_crs):
+        raise CRSMismatchError(
+            f"{path} is in {_crs_text(own)}, but paths.crs declares {_crs_text(assume_crs)} for it: "
+            f"remove that paths.crs entry or correct it"
+        )
+    return own
 
 
 def read_field_values(path: str | Path, field: str) -> list | None:
@@ -281,24 +325,44 @@ def write_raster(path: str | Path, array: np.ndarray, transform: Affine, crs: st
 
 
 @contextmanager
-def open_raster(path: str | Path) -> Iterator[rasterio.io.DatasetReader]:
+def open_raster(
+    path: str | Path, expected_crs: str | None = None, assume_crs: str | None = None
+) -> Iterator[rasterio.io.DatasetReader]:
     """Open an input raster with the rules every raster reader applies: the input guard and :data:`RASTER_DRIVER`.
 
     One place for those rules, shared by the readers below and by ``check``, so ``check`` refuses exactly what a
     run would refuse. A file that is not a GeoTIFF - whatever its name - raises ``RasterioIOError``.
+
+    With ``expected_crs`` (the working CRS) the raster's CRS must equal it, compared by pyproj:
+    :class:`CRSMismatchError` otherwise, since working-CRS coordinates sampled from another CRS read the wrong
+    place, or nothing. A raster without a CRS is taken to be in ``assume_crs`` (its ``paths.crs`` entry) and raises
+    :class:`MissingCRSError` without one. Without ``expected_crs`` nothing is compared.
     """
-    with rasterio.open(require_local_file(path), driver=RASTER_DRIVER) as src:
+    path = require_local_file(path)
+    with rasterio.open(path, driver=RASTER_DRIVER) as src:
+        if expected_crs is not None:
+            own = _input_crs(path, src.crs, assume_crs)
+            if not _same_crs(own, expected_crs):
+                raise CRSMismatchError(
+                    f"{path} is in {_crs_text(own)}, the working CRS is {_crs_text(expected_crs)}: "
+                    f"re-run fetch_rasters or reproject the raster"
+                )
         yield src
 
 
-def sample_raster(path: str | Path, xy: Sequence[tuple[float, float]]) -> np.ndarray:
+def sample_raster(
+    path: str | Path,
+    xy: Sequence[tuple[float, float]],
+    expected_crs: str | None = None,
+    assume_crs: str | None = None,
+) -> np.ndarray:
     """Sample band-1 raster values at the given ``(x, y)`` coordinates.
 
     Points outside the raster (or on nodata) are returned as ``np.nan``. The raster is opened, and so checked,
-    even when there is nothing to sample.
+    even when there is nothing to sample; ``expected_crs`` and ``assume_crs`` as for :func:`open_raster`.
     """
     coords: list[tuple[float, float]] = [(float(x), float(y)) for x, y in xy]
-    with open_raster(path) as src:
+    with open_raster(path, expected_crs, assume_crs) as src:
         if not coords:
             return np.empty(0, dtype="float64")
         nodata = src.nodata
@@ -318,15 +382,25 @@ def read_raster(path: str | Path) -> tuple[np.ndarray, Affine, str | None]:
         return array, src.transform, crs
 
 
-def raster_grid(path: str | Path) -> tuple[int, int, Affine]:
-    """``(height, width, transform)`` of a raster, without reading its pixels."""
-    with open_raster(path) as src:
+def raster_grid(
+    path: str | Path, expected_crs: str | None = None, assume_crs: str | None = None
+) -> tuple[int, int, Affine]:
+    """``(height, width, transform)`` of a raster, without reading its pixels.
+
+    CRS keywords as for :func:`open_raster`.
+    """
+    with open_raster(path, expected_crs, assume_crs) as src:
         return src.height, src.width, src.transform
 
 
-def read_band_rows(path: str | Path, start: int, stop: int) -> np.ndarray:
-    """Rows ``[start, stop)`` of band 1 as float64 with nodata as NaN: :func:`read_raster`'s rule on a window."""
-    with open_raster(path) as src:
+def read_band_rows(
+    path: str | Path, start: int, stop: int, expected_crs: str | None = None, assume_crs: str | None = None
+) -> np.ndarray:
+    """Rows ``[start, stop)`` of band 1 as float64 with nodata as NaN: :func:`read_raster`'s rule on a window.
+
+    CRS keywords as for :func:`open_raster`.
+    """
+    with open_raster(path, expected_crs, assume_crs) as src:
         array = src.read(1, window=Window(0, start, src.width, stop - start)).astype("float64")
         if src.nodata is not None:
             array = np.where(array == src.nodata, np.nan, array)

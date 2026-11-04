@@ -168,7 +168,8 @@ def buffered_extent(cfg: Config, margin_m: float | None = None, boundary_path: P
     path = Path(boundary_path) if boundary_path is not None else cfg.path("boundary")
     if not path.exists():
         raise ValueError(f"boundary layer {path} does not exist")
-    boundary = io.read_vec(path, crs=crs)
+    declared = cfg.declared_crs("boundary") if boundary_path is None else None
+    boundary = io.read_vec(path, crs=crs, assume_crs=declared)
     if len(boundary) == 0:
         raise ValueError(f"boundary layer {path} has no geometry to fetch rasters for")
 

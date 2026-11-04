@@ -153,3 +153,30 @@ def test_save_load_features_roundtrip(featured):
     loaded = F.load_features(scene)
     assert list(loaded.columns) == list(feats.columns)
     assert len(loaded) == len(feats)
+
+
+# --------------------------------------------------------------------------- raster CRS (L-15)
+
+
+def _retag(path, crs: str) -> None:
+    """Label a raster with another CRS, keeping its pixels and transform: the wrong-CRS input in miniature."""
+    with rasterio.open(path, "r+") as dst:
+        dst.crs = crs
+
+
+@pytest.mark.parametrize("crs", ["EPSG:4326", "EPSG:32641"])
+def test_a_feature_raster_in_another_crs_is_refused(scene, crs):
+    _retag(scene.path("population"), crs)
+    builder = F.FeatureBuilder(scene)
+    assert builder.crs == "EPSG:32642"
+    points = gpd.GeoDataFrame(geometry=[Point(410_000, 3_710_000)], crs=builder.crs)
+    with pytest.raises(io.CRSMismatchError, match=rf"population\.tif is in {crs}, the working CRS is EPSG:32642"):
+        builder.transform(points)
+
+
+def test_the_slope_of_an_elevation_raster_in_another_crs_is_refused(scene):
+    _retag(scene.path("elevation"), "EPSG:32641")
+    with pytest.raises(io.CRSMismatchError, match=r"elevation\.tif is in EPSG:32641"):
+        F.FeatureBuilder(scene)._slope_strips()
+    with pytest.raises(io.CRSMismatchError):
+        F.sample_slope(scene.path("elevation"), np.zeros(1), np.zeros(1), expected_crs="EPSG:32642")

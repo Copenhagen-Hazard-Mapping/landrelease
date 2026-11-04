@@ -376,3 +376,84 @@ def test_both_callers_use_the_shared_stem_predicate():
         text = (root / module).read_text()
         assert "matches_stem" in text, f"{module} does not use the shared predicate"
         assert "candidate.stem ==" not in text, f"{module} keeps its own copy of the rule"
+
+
+# --------------------------------------------------------------------------- CRS rule (L-15)
+
+#: The working CRS of these tests, and a point inside the 4 x 4 raster below.
+WORKING = "EPSG:32642"
+INSIDE = (410_050.0, 3_709_950.0)
+
+#: Every raster reader the features read through, with the CRS rule's keywords passed on.
+CRS_RASTER_READERS = {
+    "sample_raster": lambda path, **kw: io.sample_raster(path, [INSIDE], **kw),
+    "raster_grid": lambda path, **kw: io.raster_grid(path, **kw),
+    "read_band_rows": lambda path, **kw: io.read_band_rows(path, 0, 1, **kw),
+}
+
+
+def _points_without_crs(path: Path) -> Path:
+    gpd.GeoDataFrame({"id": [1]}, geometry=[Point(*INSIDE)]).to_file(path)
+    assert gpd.read_file(path).crs is None
+    return path
+
+
+def _raster_in(path: Path, crs: str | None) -> Path:
+    """A 4 x 4 raster of 7.0 at 100 m around :data:`INSIDE`, labelled ``crs`` (or with no CRS)."""
+    transform = rasterio.transform.from_origin(410_000.0, 3_710_000.0, 100.0, 100.0)
+    with rasterio.open(
+        path, "w", driver="GTiff", width=4, height=4, count=1, dtype="float32", crs=crs, transform=transform
+    ) as dst:
+        dst.write(np.full((1, 4, 4), 7.0, dtype="float32"))
+    return path
+
+
+def test_a_layer_without_a_crs_is_refused_naming_the_file_and_the_key_to_set(tmp_path):
+    path = _points_without_crs(tmp_path / "roads.gpkg")
+    for kwargs in ({"crs": WORKING}, {}):
+        with pytest.raises(io.MissingCRSError, match=r"roads\.gpkg has no CRS.*paths\.crs"):
+            io.read_vec(path, **kwargs)
+
+
+def test_a_declared_crs_is_given_to_a_layer_without_one_and_then_reprojected(tmp_path):
+    path = _points_without_crs(tmp_path / "roads.gpkg")
+    assumed = io.read_vec(path, assume_crs=WORKING)
+    assert assumed.crs.to_epsg() == 32642
+    assert assumed.geometry.x.iloc[0] == 410_050.0
+    lonlat = io.read_vec(path, crs="EPSG:4326", assume_crs=WORKING)
+    assert lonlat.crs.to_epsg() == 4326
+    assert 67.0 < lonlat.geometry.x.iloc[0] < 69.0  # degrees, west of the zone's central meridian
+
+
+def test_a_declared_crs_contradicting_the_layers_own_is_refused(tmp_path):
+    path = tmp_path / "roads.gpkg"
+    gpd.GeoDataFrame({"id": [1]}, geometry=[Point(*INSIDE)], crs=WORKING).to_file(path)
+    with pytest.raises(io.CRSMismatchError, match=r"roads\.gpkg.*EPSG:32642.*EPSG:32641"):
+        io.read_vec(path, assume_crs="EPSG:32641")
+    assert io.read_vec(path, assume_crs=WORKING).crs.to_epsg() == 32642  # an agreeing declaration is fine
+
+
+@pytest.mark.parametrize("crs", ["EPSG:4326", "EPSG:32641"])
+@pytest.mark.parametrize("reader", sorted(CRS_RASTER_READERS))
+def test_a_raster_in_another_crs_than_the_working_one_is_refused(reader, crs, tmp_path):
+    path = _raster_in(tmp_path / "population.tif", crs)
+    with pytest.raises(io.CRSMismatchError, match=rf"population\.tif is in {crs}, the working CRS is {WORKING}"):
+        CRS_RASTER_READERS[reader](path, expected_crs=WORKING)
+
+
+@pytest.mark.parametrize("reader", sorted(CRS_RASTER_READERS))
+def test_a_raster_without_a_crs_needs_a_declaration_when_a_crs_is_expected(reader, tmp_path):
+    path = _raster_in(tmp_path / "population.tif", None)
+    with pytest.raises(io.MissingCRSError, match=r"population\.tif has no CRS.*paths\.crs"):
+        CRS_RASTER_READERS[reader](path, expected_crs=WORKING)
+    CRS_RASTER_READERS[reader](path, expected_crs=WORKING, assume_crs=WORKING)  # declared: read
+    with pytest.raises(io.CRSMismatchError):
+        CRS_RASTER_READERS[reader](path, expected_crs=WORKING, assume_crs="EPSG:32641")
+
+
+def test_a_raster_in_the_working_crs_samples_as_before(tmp_path):
+    path = _raster_in(tmp_path / "population.tif", WORKING)
+    assert io.sample_raster(path, [INSIDE], expected_crs=WORKING).tolist() == [7.0]
+    assert io.raster_grid(path, expected_crs=WORKING)[:2] == (4, 4)
+    with pytest.raises(io.CRSMismatchError):  # a declaration contradicting the raster's own CRS
+        io.sample_raster(path, [INSIDE], expected_crs=WORKING, assume_crs="EPSG:32641")

@@ -28,6 +28,8 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from pyproj import CRS
+from pyproj.exceptions import CRSError
 
 #: Paper feature sets (Table 1). ``base`` is the seven starred features, ``expanded`` adds
 #: the eleven remaining ones for eighteen in total.
@@ -123,7 +125,8 @@ class ProjectCfg:
     #: Projected, metre-denominated CRS for every geometric operation. ``auto`` picks the
     #: UTM zone covering the data (see :mod:`landrelease.crs`).
     crs_metric: str = "auto"
-    #: Raise instead of warning when the metric CRS is unsuitable.
+    #: Raise instead of warning when the metric CRS is a global Mercator. A CRS not in metres
+    #: is refused either way.
     strict_crs: bool = False
 
 
@@ -176,16 +179,30 @@ class PathsCfg:
     #: needs no code change; ``paths`` is not in the settings fingerprint, so declaring none leaves
     #: an existing config's digest as it was.
     rasters: dict[str, Path] = field(default_factory=dict)
+    #: The CRS of an input whose file declares none, by path key or ``paths.rasters`` name (D3, L-15), e.g.
+    #: ``{roads: "EPSG:32642"}``. A file without a CRS and without an entry here stops the run: a CRS is never
+    #: guessed. Like ``rasters``, outside the settings fingerprint.
+    crs: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         shadowed = sorted(set(self.rasters) & self.keys())
         if shadowed:
             raise ValueError(f"paths.rasters may not redeclare a path key: {shadowed}")
+        for key, value in self.crs.items():
+            if not self.has(key):
+                raise ValueError(
+                    f"paths.crs names {key!r}, which is not a path key or a paths.rasters name; "
+                    f"expected one of {sorted(self.keys() | set(self.rasters))}"
+                )
+            try:
+                CRS.from_user_input(value)
+            except (CRSError, TypeError) as exc:
+                raise ValueError(f"paths.crs.{key}: {value!r} is not a CRS pyproj can read ({exc})") from exc
 
     @classmethod
     def keys(cls) -> frozenset:
         """The declared path keys - the only names :meth:`get` will resolve besides ``rasters``'."""
-        return frozenset(f.name for f in fields(cls) if f.name != "rasters")
+        return frozenset(f.name for f in fields(cls) if f.name not in ("rasters", "crs"))
 
     def get(self, name: str) -> Path:
         """Look up a layer path by name (used by the feature builder).
@@ -632,6 +649,10 @@ class Config:
         """
         return [*sorted(INPUT_KEYS), *sorted(self.paths.rasters)]
 
+    def declared_crs(self, name: str) -> str | None:
+        """The CRS ``paths.crs`` declares for the input ``name``, or ``None`` when it declares none."""
+        return self.paths.crs.get(name)
+
     def forget_resolved(self, *names: str) -> None:
         """Drop cached resolutions, so the named keys are globbed again on the next lookup.
 
@@ -672,10 +693,11 @@ class Config:
 
 
 def _paths_from_dict(block: dict[str, Any]) -> PathsCfg:
-    """Every path key as a :class:`Path`; ``rasters`` as a map of them."""
+    """Every path key as a :class:`Path`; ``rasters`` as a map of them; ``crs`` as given."""
     block = dict(block)
     rasters = {name: Path(path) for name, path in (block.pop("rasters", None) or {}).items()}
-    return PathsCfg(**{k: Path(v) for k, v in block.items()}, rasters=rasters)
+    crs = dict(block.pop("crs", None) or {})
+    return PathsCfg(**{k: Path(v) for k, v in block.items()}, rasters=rasters, crs=crs)
 
 
 def _features_from_dict(block: dict[str, Any]) -> FeaturesCfg:

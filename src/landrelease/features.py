@@ -251,15 +251,25 @@ class SlopeStrips:
     raster's first and last rows stay the ends of their strips. The halo rows' own slope is
     discarded. The last strip computed is kept, so point batches on the same rows - ``predict``'s
     chunks walk the grid row by row - reuse it; nothing larger is held.
+
+    ``expected_crs`` and ``assume_crs`` are :func:`landrelease.io.open_raster`'s CRS rule, applied to every read.
     """
 
-    def __init__(self, path: str | Path, units: str = "percent", strip_rows: int = SLOPE_STRIP_ROWS):
+    def __init__(
+        self,
+        path: str | Path,
+        units: str = "percent",
+        strip_rows: int = SLOPE_STRIP_ROWS,
+        expected_crs: str | None = None,
+        assume_crs: str | None = None,
+    ):
         if strip_rows < 1:
             raise ValueError(f"strip_rows must be at least 1, got {strip_rows}")
         self.path = Path(path)
         self.units = units
         self.strip_rows = strip_rows
-        self.height, self.width, self.transform = io.raster_grid(self.path)
+        self._crs = (expected_crs, assume_crs)
+        self.height, self.width, self.transform = io.raster_grid(self.path, *self._crs)
         self._last: tuple[int, np.ndarray] | None = None
 
     def strip(self, first_row: int) -> np.ndarray:
@@ -268,7 +278,8 @@ class SlopeStrips:
             return self._last[1]
         start = max(first_row - 1, 0)
         stop = min(first_row + self.strip_rows + 1, self.height)
-        slope = slope_from_elevation(io.read_band_rows(self.path, start, stop), self.transform, self.units)
+        rows = io.read_band_rows(self.path, start, stop, *self._crs)
+        slope = slope_from_elevation(rows, self.transform, self.units)
         block = slope[first_row - start : first_row - start + self.strip_rows]
         self._last = (first_row, block)
         return block
@@ -294,17 +305,22 @@ class SlopeStrips:
 
 
 def slope_strips(
-    path: str | Path, units: str = "percent", strip_rows: int = SLOPE_STRIP_ROWS
+    path: str | Path, units: str = "percent", strip_rows: int = SLOPE_STRIP_ROWS, expected_crs: str | None = None
 ) -> Iterator[tuple[int, np.ndarray]]:
     """``(first_row, slope)`` for each row strip of the elevation raster at ``path``, top to bottom."""
-    return iter(SlopeStrips(path, units, strip_rows))
+    return iter(SlopeStrips(path, units, strip_rows, expected_crs))
 
 
 def sample_slope(
-    path: str | Path, xs: np.ndarray, ys: np.ndarray, units: str = "percent", strip_rows: int = SLOPE_STRIP_ROWS
+    path: str | Path,
+    xs: np.ndarray,
+    ys: np.ndarray,
+    units: str = "percent",
+    strip_rows: int = SLOPE_STRIP_ROWS,
+    expected_crs: str | None = None,
 ) -> np.ndarray:
     """Slope at world coordinates, computing only the strips that hold a point."""
-    return SlopeStrips(path, units, strip_rows).sample(xs, ys)
+    return SlopeStrips(path, units, strip_rows, expected_crs).sample(xs, ys)
 
 
 # --------------------------------------------------------------------------- builder
@@ -324,7 +340,7 @@ class FeatureBuilder:
         self._slope: SlopeStrips | None = None
 
     def _resolve_crs(self) -> str:
-        reference = io.read_vec(self.cfg.path("hazards"))
+        reference = io.read_vec(self.cfg.path("hazards"), assume_crs=self.cfg.declared_crs("hazards"))
         return crs_mod.resolve(self.cfg.project.crs_metric, reference, strict=self.cfg.project.strict_crs)
 
     # -------------------------------------------------------------- source access
@@ -338,7 +354,7 @@ class FeatureBuilder:
             log.warning("optional layer %r missing at %s; its features will be NaN", layer.name, path)
             self._vectors[layer.name] = None
             return None
-        gdf = io.read_vec(path, crs=self.crs)
+        gdf = io.read_vec(path, crs=self.crs, assume_crs=self.cfg.declared_crs(layer.path_key))
         if layer.geometry == "boundary":
             # "Distance to the national border" is the distance to the outline of the country
             # polygon, not to the polygon itself (which would be zero everywhere inside it).
@@ -348,7 +364,13 @@ class FeatureBuilder:
 
     def _slope_strips(self) -> SlopeStrips:
         if self._slope is None:
-            self._slope = SlopeStrips(self.cfg.path("elevation"), self.cfg.features.slope_units, SLOPE_STRIP_ROWS)
+            self._slope = SlopeStrips(
+                self.cfg.path("elevation"),
+                self.cfg.features.slope_units,
+                SLOPE_STRIP_ROWS,
+                expected_crs=self.crs,
+                assume_crs=self.cfg.declared_crs("elevation"),
+            )
         return self._slope
 
     # -------------------------------------------------------------- computation
@@ -393,7 +415,7 @@ class FeatureBuilder:
                 log.warning("optional raster %r missing at %s; its feature will be NaN", raster.name, path)
                 feats[raster.name] = np.nan
                 continue
-            feats[raster.name] = io.sample_raster(path, coords)
+            feats[raster.name] = io.sample_raster(path, coords, self.crs, self.cfg.declared_crs(raster.path_key))
 
         if self.cfg.features.compute_slope:
             feats["slope"] = self._slope_strips().sample(xs, ys)
