@@ -531,7 +531,7 @@ Outputs, all relative to the workspace:
 
 | Path | Contents |
 | --- | --- |
-| `data/raw/.synthetic_scene.json` | manifest of the layers `synth` wrote, so a later run knows its own output |
+| `data/raw/.synthetic_scene.json` | manifest of the layers `synth` wrote, each with its path relative to the manifest and its sha256, so a later run knows its own output and nothing that replaced it |
 | `data/processed/samples.parquet` | labelled sample points, tagged with the strategy and the hazard `label_state` behind each |
 | `data/processed/features.parquet` | the feature matrix |
 | `data/outputs/models/*.joblib` | trained model + preprocessing + provenance (which `label_state` values counted as positive) |

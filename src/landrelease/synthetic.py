@@ -21,8 +21,10 @@ estimated death toll, so the eighteen-feature expanded set can be exercised end 
 from __future__ import annotations
 
 import datetime as _dt
+import hashlib
 import json
 import logging
+import os
 from pathlib import Path
 
 import geopandas as gpd
@@ -114,17 +116,43 @@ def _manifest_path(cfg: Config) -> Path:
     return cfg.path("hazards").resolve().parent / SCENE_MANIFEST
 
 
-def _previously_generated(cfg: Config) -> set:
-    """Paths a previous run of this generator claims to have written."""
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(1 << 20):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _manifest_layers(cfg: Config) -> dict:
+    """The ``layers`` table of the manifest as stored, or ``{}`` when there is none to read."""
     path = _manifest_path(cfg)
     if not path.exists():
-        return set()
+        return {}
     try:
-        payload = json.loads(path.read_text())
-    except (OSError, ValueError):
+        layers = json.loads(path.read_text()).get("layers") or {}
+    except (OSError, ValueError, AttributeError):
         log.warning("%s is unreadable; treating every existing layer as foreign", path.name)
-        return set()
-    return {str(v) for v in (payload.get("layers") or {}).values()}
+        return {}
+    return layers if isinstance(layers, dict) else {}
+
+
+def _recorded_files(cfg: Config, layers: dict) -> dict[Path, str]:
+    """Resolved path -> sha256 of every file a previous run recorded with its digest.
+
+    Entries without a digest (the format before L-04, plain path strings) recognise nothing (D6).
+    """
+    base = _manifest_path(cfg).parent
+    return {
+        (base / entry["path"]).resolve(): entry["sha256"]
+        for entry in layers.values()
+        if isinstance(entry, dict) and isinstance(entry.get("path"), str) and isinstance(entry.get("sha256"), str)
+    }
+
+
+def _previously_generated(cfg: Config) -> dict[Path, str]:
+    """Files a previous run of this generator recorded, with the digest each had when it was written."""
+    return _recorded_files(cfg, _manifest_layers(cfg))
 
 
 def _declares_real_provenance(path: Path) -> bool:
@@ -157,19 +185,20 @@ def _refuse_to_clobber(cfg: Config, *, overwrite_real: bool) -> None:
     """
     if overwrite_real:
         return
-    known = _previously_generated(cfg)
+    layers = _manifest_layers(cfg)
+    known = _recorded_files(cfg, layers)
     offenders: list[str] = []
     for key, path in scene_targets(cfg).items():
         if not path.exists():
             continue
-        # A declared provenance outranks the manifest, and is therefore tested first. The
-        # manifest records a *path*, not a file: importing the real corpus to the path a
-        # previous scene occupied leaves the old claim in place, and trusting it would let a
-        # routine `synth` destroy the layer that had just been imported over it.
+        # A declared provenance outranks the manifest, and is therefore tested first: the
+        # field is the one signal that survives a fresh clone. The manifest then counts a file
+        # as the generator's own only while it still has the digest recorded when it was
+        # written, so a layer replaced at a path a previous scene occupied is protected (L-04).
         if _declares_real_provenance(path):
             offenders.append(f"  {key:15} {path}  (declares {prov.PROVENANCE_FIELD}={prov.REAL!r})")
             continue
-        if str(path) in known:
+        if known.get(path) == _sha256(path):
             continue
         offenders.append(f"  {key:15} {path}  (not written by this generator)")
     if offenders:
@@ -177,6 +206,7 @@ def _refuse_to_clobber(cfg: Config, *, overwrite_real: bool) -> None:
             f"refusing to generate the synthetic scene: {len(offenders)} target(s) hold data "
             "this generator did not write:\n"
             + "\n".join(offenders)
+            + _legacy_manifest_note(cfg, layers)
             + "\n\nGenerating would overwrite them. Move or delete them first - deliberately, so "
             "the decision is visible in the shell history - or call "
             "synthetic.generate(cfg, overwrite_real=True) from code. There is no config key "
@@ -184,20 +214,39 @@ def _refuse_to_clobber(cfg: Config, *, overwrite_real: bool) -> None:
         )
 
 
+def _legacy_manifest_note(cfg: Config, layers: dict) -> str:
+    """D6: a manifest of plain paths, from before digests were recorded; the safe way out comes first."""
+    if not any(isinstance(entry, str) for entry in layers.values()):
+        return ""
+    manifest = _manifest_path(cfg)
+    return (
+        f"\n\n{manifest} records no digests (written before this generator recorded them), so it recognises none "
+        "of the layers above. To go on: first, regenerate into a new, empty directory; second, only if every layer "
+        f"listed above is confirmed synthetic, delete {manifest} together with those layers, and generate again."
+    )
+
+
+def _manifest_entry(path: Path, base: Path) -> dict[str, str]:
+    """A written layer as the manifest records it: relative to the manifest's directory, with its digest."""
+    return {"path": Path(os.path.relpath(path, base)).as_posix(), "sha256": _sha256(path)}
+
+
 def _write_manifest(cfg: Config) -> None:
     """Record what this run wrote, so the next run recognises its own output."""
     path = _manifest_path(cfg)
     path.parent.mkdir(parents=True, exist_ok=True)
+    layers = {key: _manifest_entry(target, path.parent) for key, target in scene_targets(cfg).items()}
     path.write_text(
         json.dumps(
             {
                 "_comment": (
                     "Written by landrelease.synthetic. Lists the layers this generator "
-                    "produced so a later run can tell them apart from real data. Deleting "
+                    "produced, each with its sha256, so a later run can tell them apart from "
+                    "real data and from anything that replaced them. Deleting "
                     "this file makes the generator refuse to overwrite the scene."
                 ),
                 "created_utc": _dt.datetime.now(_dt.UTC).isoformat(),
-                "layers": {k: str(v) for k, v in scene_targets(cfg).items()},
+                "layers": layers,
             },
             indent=2,
         )

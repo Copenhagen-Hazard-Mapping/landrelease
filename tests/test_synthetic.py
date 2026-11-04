@@ -6,6 +6,7 @@ from __future__ import annotations
 import dataclasses
 
 import numpy as np
+import pytest
 
 from landrelease import io
 
@@ -159,7 +160,7 @@ def test_a_declared_layer_outranks_the_manifest(scene):
     from landrelease.provenance import PROVENANCE_FIELD, REAL, RealDataOverwriteError
 
     assert synthetic._manifest_path(scene).exists(), "the scene fixture should have written one"
-    assert str(scene.path("hazards").resolve()) in synthetic._previously_generated(scene)
+    assert scene.path("hazards").resolve() in synthetic._previously_generated(scene)
 
     hazards = io.read_vec(scene.path("hazards"))
     hazards[PROVENANCE_FIELD] = REAL
@@ -178,6 +179,90 @@ def test_foreign_layers_without_provenance_are_caught_by_the_manifest(scene):
     synthetic._manifest_path(scene).unlink()
     with pytest.raises(RealDataOverwriteError, match="not written by this generator"):
         synthetic.generate(scene)
+
+
+def _replace_without_provenance(scene, key: str) -> None:
+    """Different content at a path the manifest lists, carrying no `dataProvenance` (OSM roads, any raster)."""
+    import rasterio
+
+    path = scene.path(key)
+    if key in ("elevation", "population"):
+        with rasterio.open(path, "r+") as dst:
+            dst.write(dst.read(1) + 1.0, 1)
+        return
+    from landrelease.provenance import PROVENANCE_FIELD
+
+    layer = io.read_vec(path).drop(columns=PROVENANCE_FIELD).iloc[1:]
+    io.write_vec(layer, path)
+
+
+@pytest.mark.parametrize("key", ["roads", "elevation"])
+def test_a_listed_layer_replaced_by_other_content_is_refused_and_left_unchanged(scene, key):
+    """The manifest lists a path; only the file it recorded counts as the generator's own (L-04)."""
+    from landrelease import synthetic
+    from landrelease.provenance import RealDataOverwriteError
+
+    _replace_without_provenance(scene, key)
+    before = scene.path(key).read_bytes()
+    with pytest.raises(RealDataOverwriteError, match="not written by this generator") as excinfo:
+        synthetic.generate(scene)
+    assert key in str(excinfo.value)
+    assert sum("not written by this generator" in line for line in str(excinfo.value).splitlines()) == 1
+    assert scene.path(key).read_bytes() == before, "guard raised but the file changed"
+
+
+def test_the_manifest_records_each_layer_relative_to_itself_with_its_digest(scene):
+    import hashlib
+    import json
+
+    from landrelease import synthetic
+
+    manifest = synthetic._manifest_path(scene)
+    text = manifest.read_text()
+    assert str(scene.root) not in text and str(scene.root.resolve()) not in text, "no absolute path (L-14)"
+    layers = json.loads(text)["layers"]
+    assert set(layers) == set(synthetic.SCENE_LAYERS)
+    for key, entry in layers.items():
+        target = synthetic.scene_target(scene, key)
+        assert set(entry) == {"path", "sha256"}
+        assert (manifest.parent / entry["path"]).resolve() == target
+        assert entry["sha256"] == hashlib.sha256(target.read_bytes()).hexdigest()
+    assert layers["roads"]["path"] == "roads.gpkg"
+
+
+def test_a_moved_workspace_still_recognises_its_own_scene(scene, tmp_path_factory):
+    import shutil
+
+    from landrelease import synthetic
+    from landrelease.config import Config
+
+    moved = tmp_path_factory.mktemp("moved") / "workspace"
+    shutil.copytree(scene.root, moved)
+    synthetic.generate(Config.from_dict(scene.raw, root=moved))  # must not raise
+
+
+def test_a_manifest_without_digests_is_refused_naming_the_file_to_delete(scene):
+    """D6: a manifest from before this change recognises no layer."""
+    import json
+
+    from landrelease import synthetic
+    from landrelease.provenance import RealDataOverwriteError
+
+    manifest = synthetic._manifest_path(scene)
+    old = {"layers": {key: str(path) for key, path in synthetic.scene_targets(scene).items()}}
+    manifest.write_text(json.dumps(old))
+    before = scene.path("roads").read_bytes()
+
+    with pytest.raises(RealDataOverwriteError) as excinfo:
+        synthetic.generate(scene)
+    message = str(excinfo.value)
+    assert f"{manifest} records no digests" in message, message
+    first = "first, regenerate into a new, empty directory"
+    second = f"second, only if every layer listed above is confirmed synthetic, delete {manifest} together with"
+    assert first in message and second in message, message
+    assert message.index(first) < message.index(second), "the safe path comes first"
+    assert message.count("not written by this generator") == len(synthetic.SCENE_LAYERS)
+    assert scene.path("roads").read_bytes() == before
 
 
 def test_the_override_is_keyword_only_and_works(scene):
