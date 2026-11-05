@@ -671,6 +671,46 @@ def test_no_denied_directory_would_reach_a_clone(tmp_path):
     assert not offenders, "a file under a denied directory would reach a clone:\n  " + "\n  ".join(offenders)
 
 
+#: Directories that are never published: `inherited/` is CHM material pending written
+#: confirmation, `data/raw/` holds the corpus. Only the placeholder keeping `data/raw/` in a clone may be tracked.
+_NEVER_PUBLISHED = (Path("inherited"), Path("data/raw"))
+_NEVER_PUBLISHED_EXEMPT = {Path("data/raw/.gitkeep")}
+
+
+def _never_published(tracked: list[Path]) -> list[str]:
+    """The tracked paths lying under a never-published directory, the placeholder aside."""
+    return sorted(
+        str(path)
+        for path in tracked
+        if path not in _NEVER_PUBLISHED_EXEMPT and any(path.is_relative_to(d) for d in _NEVER_PUBLISHED)
+    )
+
+
+def test_the_never_published_check_catches_what_it_must_and_exempts_the_placeholder():
+    tracked = [
+        Path("inherited/notes.md"),
+        Path("data/raw/hazards.gpkg"),
+        Path("data/raw/.gitkeep"),
+        Path("data/rawish.txt"),
+        Path("docs/inherited.md"),
+    ]
+    assert _never_published(tracked) == ["data/raw/hazards.gpkg", "inherited/notes.md"]
+
+
+def test_nothing_under_inherited_or_data_raw_is_tracked():
+    """Neither directory may ever reach a clone; `.gitignore` alone keeps no file out that was added before it."""
+    if shutil.which("git") is None:  # pragma: no cover - git absent in the environment
+        pytest.skip("git is not installed")
+    if not (REPO / ".git").is_dir():  # pragma: no cover - running from an export
+        pytest.skip("not a git repository")
+    result = subprocess.run(["git", "ls-files", "-z"], cwd=REPO, capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr
+    tracked = [Path(x) for x in result.stdout.split("\0") if x]
+    assert tracked, "git ls-files returned nothing - the check would pass vacuously"
+    offenders = "\n  ".join(_never_published(tracked))
+    assert not offenders, f"tracked under a never-published directory; `git rm --cached` them:\n  {offenders}"
+
+
 def test_the_checkout_holds_no_agent_state_directory():
     """The one `.claude` directory belongs to the project root above the checkout, never inside it.
 

@@ -11,6 +11,8 @@ same CRS-resolution path as production rather than a flat-plane special case.
 
 from __future__ import annotations
 
+import os
+import stat
 import sys
 from pathlib import Path
 
@@ -184,3 +186,25 @@ def stem_cfg(tmp_path) -> Config:
         key: str(Path(value).with_suffix("")) if key in INPUT_KEYS else value for key, value in data["paths"].items()
     }
     return Config.from_dict(data, root=tmp_path)
+
+
+def skip_unless_readable(path: Path, what: str) -> None:
+    """Skip the calling test unless ``path`` exists and can be read, naming which of the two it is not.
+
+    For tests that read the checkout's own unpublished data. ``Path.exists`` answers False both
+    for a missing path and for one a permission denies, so a denied read would skip as "not
+    present"; and a path that stats but cannot be opened would error rather than skip.
+    """
+    try:
+        mode = path.stat().st_mode
+    except FileNotFoundError:
+        pytest.skip(f"{what} not present at {path}")
+    except PermissionError as exc:
+        pytest.skip(f"{what} at {path} cannot be read: {exc.strerror}")
+    try:
+        if stat.S_ISDIR(mode):
+            os.listdir(path)
+        else:
+            path.open("rb").close()
+    except PermissionError as exc:
+        pytest.skip(f"{what} at {path} exists but cannot be read: {exc.strerror}")

@@ -17,6 +17,7 @@ import dataclasses
 import geopandas as gpd
 import numpy as np
 import pytest
+from conftest import skip_unless_readable
 from shapely.geometry import Point
 
 from landrelease import io, sampling
@@ -218,8 +219,7 @@ def test_the_repo_corpus_excludes_its_one_surveyed_clear_polygon(_):
     from pathlib import Path
 
     path = Path(__file__).resolve().parents[1] / REPO_HAZARDS
-    if not path.exists():  # pragma: no cover - corpus is not in version control
-        pytest.skip(f"hazard corpus not present at {path}")
+    skip_unless_readable(path, "hazard corpus")  # not in version control, and may be read-denied
     hazards = io.read_vec(path)
     if sampling.LABEL_STATE_COL not in hazards.columns:  # pragma: no cover
         pytest.skip("corpus carries no label_state column")
@@ -227,3 +227,38 @@ def test_the_repo_corpus_excludes_its_one_surveyed_clear_polygon(_):
     excluded = hazards.loc[~admitted, sampling.LABEL_STATE_COL].tolist()
     assert set(excluded) <= {"zero"}, f"only surveyed-clear records may be excluded, got {set(excluded)}"
     assert (hazards[sampling.LABEL_STATE_COL] == "zero").sum() == len(excluded)
+
+
+@pytest.fixture
+def unreadable(tmp_path):
+    """A file and a directory under ``tmp_path`` with mode 000, restored before cleanup."""
+    import os
+
+    if os.geteuid() == 0:  # pragma: no cover - root reads through mode 000
+        pytest.skip("running as root: mode 000 does not deny a read")
+    file, directory = tmp_path / "hazards.gpkg", tmp_path / "raw"
+    file.write_bytes(b"synthetic")
+    directory.mkdir()
+    for path in (file, directory):
+        path.chmod(0o000)
+    yield file, directory
+    for path in (file, directory):
+        path.chmod(0o700)
+
+
+def test_an_unreadable_corpus_skips_with_the_reason(unreadable):
+    file, directory = unreadable
+    for path in (file, directory):
+        with pytest.raises(pytest.skip.Exception, match="exists but cannot be read: Permission denied"):
+            skip_unless_readable(path, "hazard corpus")
+
+
+def test_a_missing_corpus_skips_as_not_present(tmp_path):
+    with pytest.raises(pytest.skip.Exception, match="hazard corpus not present at"):
+        skip_unless_readable(tmp_path / "hazards.gpkg", "hazard corpus")
+
+
+def test_a_readable_corpus_does_not_skip(tmp_path):
+    (tmp_path / "hazards.gpkg").write_bytes(b"synthetic")
+    skip_unless_readable(tmp_path / "hazards.gpkg", "hazard corpus")
+    skip_unless_readable(tmp_path, "hazard corpus")

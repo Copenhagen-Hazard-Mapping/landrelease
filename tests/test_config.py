@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from conftest import skip_unless_readable
 
 from landrelease.config import (
     FEATURE_SETS,
@@ -708,7 +709,8 @@ def test_the_checkouts_own_raw_directory_resolves_every_stem():
 
     root = Path(__file__).resolve().parents[1]
     raw = root / "data" / "raw"
-    present = [p for p in raw.glob("*") if p.is_file()] if raw.is_dir() else []
+    skip_unless_readable(raw, "the checkout's data/raw")
+    present = [p for p in raw.glob("*") if p.is_file()]
     if not present:
         pytest.skip("this checkout has no data/raw layers")
 

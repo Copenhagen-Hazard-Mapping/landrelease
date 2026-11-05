@@ -270,6 +270,26 @@ def test_download_passes_the_modules_own_context(fr, tls, monkeypatch, tmp_path)
     assert len(calls) == 1 and calls[0]["context"] is tls()
 
 
+_NOT_HTTPS = ["http://example.invalid/x", "file:///etc/hosts", "ftp://example.invalid/x", "example.invalid/x"]
+
+
+@pytest.mark.parametrize("url", _NOT_HTTPS)
+def test_read_url_refuses_a_scheme_other_than_https_before_urlopen(fr, monkeypatch, url):
+    calls = _recording_urlopen(fr, monkeypatch)
+    with pytest.raises(ValueError, match="only https"):
+        fr.read_url(url)
+    assert calls == []
+
+
+@pytest.mark.parametrize("url", _NOT_HTTPS)
+def test_download_refuses_a_scheme_other_than_https_before_urlopen(fr, monkeypatch, tmp_path, url):
+    calls = _recording_urlopen(fr, monkeypatch)
+    with pytest.raises(ValueError, match="only https"):
+        fr.download(url, tmp_path / "out" / "tile.tif")
+    assert calls == []
+    assert not (tmp_path / "out").exists(), "refused before the destination directory is made"
+
+
 def _common_names(context: ssl.SSLContext) -> set[str]:
     return {
         value for cert in context.get_ca_certs() for rdn in cert["subject"] for key, value in rdn if key == "commonName"

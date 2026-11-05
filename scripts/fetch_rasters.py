@@ -278,6 +278,17 @@ def _tls_context() -> ssl.SSLContext:
     return ssl.create_default_context(cafile=os.environ.get("SSL_CERT_FILE") or certifi.where())
 
 
+def _require_https(url: str) -> None:
+    """Refuse any URL whose scheme is not ``https``, before a socket or a file is opened.
+
+    ``urlopen`` also honours ``file:``, ``ftp:`` and plain ``http:``; none of those goes through
+    :func:`_tls_context`, so none of them is a fetch this module vouches for.
+    """
+    scheme = urllib.parse.urlsplit(url).scheme
+    if scheme != "https":
+        raise ValueError(f"refusing to fetch {url}: only https URLs are fetched, not scheme {scheme or '(none)'!r}")
+
+
 def read_url(url: str) -> bytes:
     """Fetch a URL into memory.
 
@@ -285,9 +296,11 @@ def read_url(url: str) -> bytes:
     Keeping every fetch behind a single function is what lets the whole suite run with no
     network and still exercise the fallback, the cache and the failure paths.
     """
+    _require_https(url)
     log.debug("GET %s", url)
     try:
-        with urllib.request.urlopen(url, timeout=TIMEOUT_S, context=_tls_context()) as response:
+        # Scheme checked by `_require_https` above; the context verifies the certificate.
+        with urllib.request.urlopen(url, timeout=TIMEOUT_S, context=_tls_context()) as response:  # nosec B310
             return response.read()
     # URLError and HTTPError are OSErrors, and so is a timeout or reset while the body is read.
     # A body cut short is not: `IncompleteRead` is an HTTPException, and escaped as a traceback.
@@ -320,11 +333,16 @@ def download(url: str, destination: Path) -> Path:
     mosaic step will later glob for - a truncated GeoTIFF that opens and reads short is far
     worse than one that is absent. Every failure below removes the ``.part`` file.
     """
+    _require_https(url)
     destination.parent.mkdir(parents=True, exist_ok=True)
     partial = destination.with_name(destination.name + ".part")
     try:
         context = _tls_context()
-        with urllib.request.urlopen(url, timeout=TIMEOUT_S, context=context) as response, partial.open("wb") as handle:
+        # Scheme checked by `_require_https` above; the context verifies the certificate.
+        with (
+            urllib.request.urlopen(url, timeout=TIMEOUT_S, context=context) as response,  # nosec B310
+            partial.open("wb") as handle,
+        ):
             for chunk in _read_chunks(response, url):
                 handle.write(chunk)
     except RuntimeError:  # raised by `_read_chunks`, already labelled as a read failure
@@ -1323,7 +1341,9 @@ def s3_listing(bucket: str, region: str, prefix: str, fetch: Callable[[str], byt
         query = {"list-type": "2", "prefix": prefix} | ({"continuation-token": token} if token else {})
         url = f"https://{bucket}.s3.{region}.amazonaws.com/?{urllib.parse.urlencode(query)}"
         try:
-            root = ET.fromstring(fetch(url))
+            # Fixed https endpoint of one of the two module-constant buckets, fetched by `read_url`
+            # through `_tls_context`; only the query string varies.
+            root = ET.fromstring(fetch(url))  # nosec B314
         except ET.ParseError as exc:
             raise RuntimeError(f"could not read the listing of s3://{bucket}/{prefix}: {exc}") from exc
         for item in root.iterfind("s3:Contents", _S3_NS):

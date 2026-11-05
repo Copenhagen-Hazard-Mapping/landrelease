@@ -78,7 +78,9 @@ class _NoAliasLoader(yaml.SafeLoader):
 
 def read_cfg(path: str | Path) -> dict[str, Any]:
     """Return the raw YAML content of a single file, without resolving ``extends``. Aliases are refused."""
-    return yaml.load(Path(path).read_text(), Loader=_NoAliasLoader)  # a SafeLoader subclass: safe_load's rules
+    text = Path(path).read_text()
+    # Bandit B506 does not apply: _NoAliasLoader is a SafeLoader subclass, so safe_load's rules apply.
+    return yaml.load(text, Loader=_NoAliasLoader)  # nosec B506
 
 
 def deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
