@@ -19,7 +19,8 @@ from sklearn.model_selection import GroupKFold
 
 from landrelease import oof, sampling
 from landrelease.evaluation import fit_folds, spatial_block_labels, summarise_folds
-from landrelease.pipeline import ModelIntegrityError, Pipeline, _load_model
+from landrelease.model_store import ModelIntegrityError, _load_model
+from landrelease.pipeline import Pipeline
 
 
 def _forest():

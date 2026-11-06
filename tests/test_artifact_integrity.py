@@ -26,8 +26,9 @@ from pathlib import Path
 import pytest
 
 from landrelease.config import PathsCfg
+from landrelease.model_store import ModelIntegrityError, _load_model, _model_path, _write_model
 from landrelease.models import REGISTRY
-from landrelease.pipeline import ModelIntegrityError, Pipeline, _load_model, _model_path, _write_model
+from landrelease.pipeline import Pipeline
 
 REPO = Path(__file__).resolve().parents[1]
 

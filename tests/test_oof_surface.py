@@ -21,7 +21,8 @@ import shapely
 
 from landrelease import areal, oof
 from landrelease import features as F
-from landrelease.pipeline import Pipeline, _load_model
+from landrelease.model_store import _load_model
+from landrelease.pipeline import Pipeline
 
 SIZE = 1000.0
 

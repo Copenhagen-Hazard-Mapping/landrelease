@@ -23,6 +23,7 @@ import pandas as pd
 from landrelease import areal, io, oof, oof_metrics, records
 from landrelease.config import Config
 from landrelease.evaluation import CrossValidation
+from landrelease.model_store import _load_model, _model_path, _write_model
 from landrelease.sampling import BLOCK_COL, RECORDS_COL
 
 log = logging.getLogger(__name__)
@@ -81,10 +82,6 @@ def with_record_keys(features: pd.DataFrame, samples_path: Path) -> pd.DataFrame
 
 def write_fold_models(models_dir: Path, run: CrossValidation, bundle: dict[str, Any]) -> list[Path]:
     """Each fold's model, digest-checked like the final one, so `predict` can score held-out ground."""
-    # Deferred: the pipeline imports this module, and its model writer is the one that records the
-    # digest every load verifies. A second writer here would be a second way to pickle a model.
-    from landrelease.pipeline import _model_path, _write_model
-
     folds_dir = models_dir / oof.FOLDS_DIR
     folds_dir.mkdir(parents=True, exist_ok=True)
     name = bundle["model_name"]
@@ -285,9 +282,6 @@ def _model_scores(
 
 def _fold_bundles(models_dir: Path, name: str, run_id: str, assignment: dict[str, Any]) -> dict[int, dict[str, Any]]:
     """Every scored fold's bundle for ``name``, each checked to belong to ``run_id``."""
-    # Deferred for the reason write_fold_models gives: the loader checks the digest every bundle carries.
-    from landrelease.pipeline import _load_model, _model_path
-
     folds_dir = models_dir / oof.FOLDS_DIR
     bundles: dict[int, dict[str, Any]] = {}
     for number in assignment["scored_folds"]:

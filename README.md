@@ -674,6 +674,7 @@ landrelease/
 │   ├── graph.py                # 5-NN location graph + normalised adjacency
 │   ├── nn.py                   # NumPy feedforward and graph convolutional networks
 │   ├── models.py               # model registry + preprocessing
+│   ├── model_store.py          # model bundles on disk: written with a digest, loaded only if it matches
 │   ├── evaluation.py           # sample-level metrics, spatial CV, experiment matrix, diagnostics
 │   ├── areal.py                # metrics that need the grid: FAR per km², polygon overlap
 │   ├── grid_aggregate.py       # fine rasters aggregated onto the prediction lattice
@@ -685,7 +686,7 @@ landrelease/
 │   ├── heatmap.py              # heat-map rasters of the final and out-of-fold surfaces, for QGIS
 │   ├── explain.py              # per-cell path contributions of the random forest, and their sentences
 │   ├── styles/                 # QGIS styles for the heat maps (score.qml, class.qml)
-│   ├── pipeline.py             # end-to-end orchestration, model artifact integrity
+│   ├── pipeline.py             # end-to-end orchestration
 │   └── cli.py                  # command-line entrypoint
 ├── parser/                     # FSD/DMA completion-report parser (.docx/.xlsx/.pdf)
 ├── scripts/                    # one-off audits and repository tooling

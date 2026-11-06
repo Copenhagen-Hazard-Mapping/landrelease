@@ -54,8 +54,9 @@ import pyogrio
 from landrelease import explain, heatmap, io, oof_metrics
 from landrelease import features as F
 from landrelease.config import Config, load_config
+from landrelease.model_store import ModelIntegrityError, load_model
 from landrelease.models import Model
-from landrelease.pipeline import ModelIntegrityError, Pipeline, load_model
+from landrelease.pipeline import Pipeline
 from landrelease.safe_text import configure_logging
 
 log = logging.getLogger(__name__)

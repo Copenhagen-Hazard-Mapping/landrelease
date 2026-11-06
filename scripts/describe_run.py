@@ -39,7 +39,7 @@ from landrelease import describe as D
 from landrelease import io
 from landrelease.config import Config, load_config
 from landrelease.features import feature_columns
-from landrelease.pipeline import MODEL_NAME_RE
+from landrelease.model_store import MODEL_NAME_RE
 from landrelease.safe_text import configure_logging, csv_safe
 
 log = logging.getLogger(__name__)

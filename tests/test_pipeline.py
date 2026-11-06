@@ -305,7 +305,8 @@ def test_changing_the_threshold_between_train_and_predict_is_refused(featured):
 def test_a_bundle_without_an_operating_point_demands_a_retrain(featured):
     """A model trained before the operating point was recorded has metrics measured at an unrecorded
     threshold."""
-    from landrelease.pipeline import OperatingPointError, _load_model, _model_path, _write_model
+    from landrelease.model_store import _load_model, _model_path, _write_model
+    from landrelease.pipeline import OperatingPointError
 
     scene, feats = featured
     Pipeline(scene).run_training(features=feats)
@@ -492,7 +493,7 @@ def test_the_digests_cover_hazards_and_boundary_and_match_the_files(featured):
 
 
 def test_the_model_bundle_records_the_files_it_was_fitted_on(featured):
-    from landrelease.pipeline import _load_model, _model_path
+    from landrelease.model_store import _load_model, _model_path
 
     scene, feats = featured
     Pipeline(scene).run_training(features=feats)
