@@ -34,6 +34,18 @@ class MgrsError(ValueError):
     pass
 
 
+def _offset(run: str, prec: float) -> float:
+    """One half of the location digits in metres; a run too long to decode is an :class:`MgrsError`.
+
+    Without the guard, such a run overflows the float or passes ``int()``'s digit limit, and the
+    readers, which catch ``MgrsError`` only, would abort the whole file.
+    """
+    try:
+        return int(run) * prec
+    except (OverflowError, ValueError) as exc:
+        raise MgrsError(f"{2 * len(run)} location digits cannot be decoded") from exc
+
+
 def parse_mgrs(text: str) -> tuple[int, str, int, int]:
     """'38SLE1234567890' -> (zone=38, band='S', easting=312345, northing=3967890).
 
@@ -56,7 +68,7 @@ def parse_mgrs(text: str) -> tuple[int, str, int, int]:
 
     half = len(digits) // 2
     prec = 10 ** (5 - half)  # 5 digits = 1 m, 4 = 10 m, ...
-    e_frac, n_frac = int(digits[:half]) * prec, int(digits[half:]) * prec
+    e_frac, n_frac = _offset(digits[:half], prec), _offset(digits[half:], prec)
 
     cols = _COL_SETS[(zone - 1) % 3 + 1]
     if col_l not in cols:

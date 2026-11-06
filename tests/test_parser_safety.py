@@ -170,3 +170,19 @@ def test_a_record_line_is_printed_with_control_characters_escaped(parser, tmp_pa
     printed = capsys.readouterr().out
     assert ESC not in printed and RLO not in printed
     assert BACKSLASH + "u202ex" in printed and "note:" + BACKSLASH + "x1b[2J" in printed
+
+
+# --------------------------------------------------------------------------- 0.5: chm_geo.parse_mgrs digit runs (R4)
+
+
+@pytest.mark.parametrize("n_digits", [620, 9000], ids=["float-overflow", "int-conversion-limit"])
+def test_an_overlong_mgrs_digit_run_is_an_mgrs_error_not_a_reader_abort(parser, n_digits):
+    """The readers catch `MgrsError` only; anything else ends the whole file in the per-file `reader_error`."""
+    with pytest.raises(parser.MgrsError) as caught:
+        parser.parse_mgrs("38SLE" + "1" * n_digits)
+    assert len(str(caught.value)) < 200
+
+
+def test_ordinary_mgrs_strings_decode_as_before(parser):
+    assert parser.parse_mgrs("38SLE1234567890") == (38, "S", 312345, 3967890)
+    assert parser.parse_mgrs("38S LE 1234 6789") == (38, "S", 312340, 3967890)

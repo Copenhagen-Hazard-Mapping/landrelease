@@ -44,7 +44,7 @@ from scipy.spatial import cKDTree
 from landrelease import crs as crs_mod
 from landrelease import evaluation as E
 from landrelease import features as F
-from landrelease import io
+from landrelease import heatmap, io
 from landrelease import provenance as prov
 from landrelease.config import Config
 from landrelease.safe_text import terminal_safe
@@ -661,6 +661,15 @@ def _working_crs(report: CheckReport, cfg: Config, hazards: gpd.GeoDataFrame | N
     return metric
 
 
+def _report_grid_cap(report: CheckReport, cfg: Config, area: Any) -> None:
+    """An ERROR where `predict` would refuse the grid over the boundary's bounds (D11): `heatmap.grid_cell_count`."""
+    step, cap = cfg.predict.grid_resolution_m, cfg.predict.max_grid_cells
+    try:
+        heatmap.grid_cell_count(area.bounds, step, max_cells=cap)
+    except ValueError as exc:
+        report.add(ERROR, "boundary", str(exc))
+
+
 def check_config(cfg: Config) -> CheckReport:
     """Validate every input a run of ``cfg`` would open, without running a stage."""
     report = CheckReport()
@@ -719,6 +728,7 @@ def check_config(cfg: Config) -> CheckReport:
         )
         if cells > 5_000_000:
             report.add(WARN, "boundary", "that grid is very large; consider a coarser predict.grid_resolution_m")
+        _report_grid_cap(report, cfg, area)
 
     # ------------------------------------------------------------------ what the run implies
     spec = F.feature_spec(cfg, cfg.features.feature_set)

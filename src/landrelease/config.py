@@ -638,11 +638,14 @@ class PredictCfg:
     grid_resolution_m: float = 250.0
     #: Points per feature-building chunk, bounding peak memory on country-scale grids.
     chunk_size: int = 50_000
+    #: Most cells a prediction grid may have (`heatmap.grid_axes`); refused before the axes are allocated.
+    max_grid_cells: int = 100_000_000
 
     def __post_init__(self) -> None:
         # A step below 10 m grows the grid with 1/step^2; 0 divides by zero in `check`.
         _require_at_least("predict.grid_resolution_m", self.grid_resolution_m, 10)
         _require_int("predict.chunk_size", self.chunk_size, 1)
+        _require_int("predict.max_grid_cells", self.max_grid_cells, 1)
 
 
 @dataclass(frozen=True)
@@ -691,6 +694,8 @@ class Config:
     evaluation: EvaluationCfg
     predict: PredictCfg
     synthetic: SyntheticCfg
+    #: The merged YAML as loaded. Never serialised: no artefact, pickle or log line carries it (reviewed for L-07;
+    #: guarded by tests/test_pipeline.py::test_no_run_artefact_holds_the_workspace_s_absolute_path).
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
     #: Stems already resolved to a file, per input key. Successes only - see :meth:`path`.
     #:

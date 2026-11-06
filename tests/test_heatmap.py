@@ -26,6 +26,7 @@ import pytest
 import rasterio
 from rasterio.crs import CRS
 
+from landrelease import heatmap
 from landrelease.pipeline import Pipeline
 
 MODELS = ["random_forest", "logistic_regression"]
@@ -200,3 +201,73 @@ def test_the_templates_are_package_data_found_through_importlib_resources():
     assert set(templates) == {"class", "score"} and all(templates.values())
     pyproject = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text())
     assert "styles/*.qml" in pyproject["tool"]["setuptools"]["package-data"]["landrelease"]
+
+
+# --------------------------------------------------------------------------- grid_axes bounds and cap (0.1, L-06)
+
+CAP = 100_000_000
+NAN = float("nan")
+
+
+@pytest.mark.parametrize(
+    ("bounds", "step"),
+    [
+        ((NAN, 0.0, 1000.0, 1000.0), 250.0),
+        ((0.0, 0.0, float("inf"), 1000.0), 250.0),
+        ((1000.0, 0.0, 0.0, 1000.0), 250.0),
+        ((0.0, 1000.0, 1000.0, 0.0), 250.0),
+        ((0.0, 0.0, 0.0, 1000.0), 250.0),
+        ((0.0, 0.0, 1000.0, 1000.0), 0.0),
+        ((0.0, 0.0, 1000.0, 1000.0), -250.0),
+        ((0.0, 0.0, 1000.0, 1000.0), NAN),
+    ],
+    ids=["nan-bound", "inf-bound", "reversed-x", "reversed-y", "zero-width", "step-0", "step-negative", "step-nan"],
+)
+def test_grid_axes_refuses_bad_bounds_or_step_naming_both(bounds, step):
+    with pytest.raises(ValueError, match=r"bounds .* step"):
+        heatmap.grid_axes(bounds, step, max_cells=CAP)
+
+
+def test_grid_axes_refuses_a_grid_above_the_cap_before_allocating_naming_count_and_setting(monkeypatch):
+    def no_allocation(*args, **kwargs):
+        raise AssertionError("np.arange must not run above the cap")
+
+    monkeypatch.setattr(heatmap.np, "arange", no_allocation)
+    with pytest.raises(ValueError, match=r"16 cells, above predict\.max_grid_cells = 15.*at least 16"):
+        heatmap.grid_axes((0.0, 0.0, 1000.0, 1000.0), 250.0, max_cells=15)
+    with pytest.raises(ValueError, match=r"have 10,000,000,000,000,000,000,000 cells.*predict\.max_grid_cells"):
+        heatmap.grid_axes((0.0, 0.0, 1e11, 1e11), 1.0, max_cells=CAP)
+
+
+ORDINARY = [
+    ((0.0, 0.0, 1000.0, 1000.0), 250.0),
+    ((0.0, 0.0, 1001.3, 507.0), 250.0),
+    ((400000.0, 3700000.0, 420000.0, 3720000.0), 2000.0),
+    ((412345.678, 3701234.5, 419876.54, 3719999.99), 333.3),
+    ((-73.21, -10.5, 1.0e-3, 4.75), 0.37),
+    ((0.0, 0.0, 100.0, 100.0), 250.0),
+]
+
+
+@pytest.mark.parametrize(("bounds", "step"), ORDINARY)
+def test_grid_axes_on_ordinary_bounds_is_exactly_the_previous_arange_and_its_count_matches(bounds, step):
+    minx, miny, maxx, maxy = bounds
+    xs, ys = heatmap.grid_axes(bounds, step, max_cells=CAP)
+    np.testing.assert_array_equal(xs, np.arange(minx + step / 2, maxx, step))
+    np.testing.assert_array_equal(ys, np.arange(miny + step / 2, maxy, step))
+    assert heatmap.grid_cell_count(bounds, step, max_cells=CAP) == len(xs) * len(ys)
+
+
+def test_the_cell_count_matches_arange_on_many_random_boxes():
+    rng = np.random.default_rng(11)
+    for _ in range(2000):
+        minx, miny = rng.uniform(-1e6, 1e6, 2)
+        maxx, maxy = minx + rng.uniform(1e-3, 5e4), miny + rng.uniform(1e-3, 5e4)
+        step = float(rng.choice([10.0, 25.0, 100.0, 250.0, 333.3, 2000.0]))
+        xs, ys = heatmap.grid_axes((minx, miny, maxx, maxy), step, max_cells=CAP)
+        assert heatmap.grid_cell_count((minx, miny, maxx, maxy), step, max_cells=CAP) == len(xs) * len(ys)
+
+
+def test_a_grid_exactly_at_the_cap_is_accepted():
+    xs, ys = heatmap.grid_axes((0.0, 0.0, 1000.0, 1000.0), 250.0, max_cells=16)
+    assert len(xs) * len(ys) == 16

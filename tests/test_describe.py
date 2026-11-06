@@ -430,3 +430,26 @@ def test_a_run_id_that_is_no_safe_file_name_exits_1_and_writes_nothing(describe_
     before = sorted(p.relative_to(cfg.root) for p in cfg.root.rglob("*"))
     assert describe_run.main(["--config", str(config)]) == 1
     assert sorted(p.relative_to(cfg.root) for p in cfg.root.rglob("*")) == before
+
+
+# --------------------------------------------------------------------------- stale run data, write order (0.7, 0.8)
+
+
+def test_a_feature_table_without_fold_exits_1_names_it_says_to_re_run_and_writes_nothing(describe_run, on_disk, caplog):
+    config, cfg = on_disk
+    features = pd.read_parquet(cfg.path("features"))
+    features.drop(columns=["fold"]).to_parquet(cfg.path("features"))
+    assert describe_run.main(["--config", str(config)]) == 1
+    assert "'fold'" in caplog.text and "re-run" in caplog.text, caplog.text
+    assert not _outputs(cfg).exists()
+
+
+def test_a_failure_while_building_the_record_writes_no_table_and_no_figure(describe_run, on_disk, monkeypatch):
+    config, cfg = on_disk
+
+    def fails(frame):
+        raise ValueError("stub: the record cannot be built")
+
+    monkeypatch.setattr(describe_run.D, "sample_counts", fails)
+    assert describe_run.main(["--config", str(config)]) == 1
+    assert not _outputs(cfg).exists() or not any(_outputs(cfg).iterdir())

@@ -54,6 +54,7 @@ import rasterio.features
 import rasterio.mask
 import rasterio.merge
 import shapely
+import yaml
 from rasterio.enums import Resampling
 from rasterio.warp import calculate_default_transform, reproject, transform_bounds
 
@@ -1825,8 +1826,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
     configure_logging(logging.DEBUG if args.verbose else logging.INFO, "%(levelname)s %(message)s")
 
-    cfg = load_config(args.config)
-    extent = buffered_extent(cfg, margin_m=args.margin_m, boundary_path=args.boundary)
+    try:
+        cfg = load_config(args.config)
+        extent = buffered_extent(cfg, margin_m=args.margin_m, boundary_path=args.boundary)
+    except (RuntimeError, ValueError, OSError, yaml.YAMLError) as exc:
+        log.error("%s", exc)
+        return 1
     if set(args.rasters) <= set(RS_RASTERS):
         return main_rs(args, cfg, extent)
 

@@ -62,6 +62,9 @@ evaluation:
 predict:
   # Cell size of the exported risk grid, in metres.
   grid_resolution_m: 250
+  # The most cells the prediction grid may have (default 100000000). A larger grid is refused before it is
+  # allocated, and `check` reports it as an ERROR: raise this, or use a coarser grid_resolution_m.
+  # max_grid_cells: 100000000
 
 # ---------------------------------------------------------------------------- overrides
 # Hyper-parameters are inherited from the method config. Override here only for a documented

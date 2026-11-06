@@ -22,8 +22,8 @@ with their flags rather than being dropped, so a silent parse failure cannot
 shrink the corpus unnoticed.
 
 Usage (from project root):
-    uv run python scripts/parse_completion_reports.py --input-dir MineHazard/FSD/Completions
-    uv run python scripts/parse_completion_reports.py --input-dir <dir> --strict
+    python parser/parse_completion_reports.py --input-dir <input dir>
+    python parser/parse_completion_reports.py --input-dir <dir> --strict
 """
 
 from __future__ import annotations

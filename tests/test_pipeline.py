@@ -459,12 +459,17 @@ def test_both_artefacts_record_every_input_key(featured):
 
 
 def test_no_run_artefact_holds_the_workspace_s_absolute_path(featured):
-    """Model bundles, fold bundles and the metrics files name inputs relative to the workspace root (L-14)."""
+    """Model bundles, fold bundles and the metrics files name inputs relative to the workspace root (L-14).
+
+    The config also carries a path-like value that only ``Config.raw`` holds (L-07): it reaches no artefact either.
+    """
     scene, feats = featured
+    raw_only = "/raw-only-marker-0f7c/notes/boundary_draft.gpkg"
+    scene = dataclasses.replace(scene, raw={**scene.raw, "notes": {"draft_boundary": raw_only}})
     Pipeline(scene).run_training(features=feats)
     Pipeline(scene).run_predict()
 
-    roots = {str(scene.root).encode(), str(scene.root.resolve()).encode()}
+    roots = {str(scene.root).encode(), str(scene.root.resolve()).encode(), raw_only.encode()}
     folders = {scene.path("metrics").parent, scene.path("models")}
     files = sorted({p for folder in folders for p in folder.rglob("*") if p.is_file()})
     assert any(p.suffix == ".joblib" for p in files) and any(p.name == "oof_metrics.json" for p in files)

@@ -86,6 +86,15 @@ def check_hazards(cfg: Config, record: dict) -> str:
     return found
 
 
+def check_sample_columns(features: pd.DataFrame) -> None:
+    """Raises ``ValueError`` naming the columns :func:`D.sample_counts` needs that the feature table lacks."""
+    missing = [column for column in D.SAMPLE_COUNT_COLUMNS if column not in features.columns]
+    if missing:
+        raise ValueError(
+            f"the feature table lacks {missing}: the run data predates them; re-run `features` and `train`"
+        )
+
+
 def tables(features: pd.DataFrame, kinds: D.FeatureKinds, summary: D.HazardSummary) -> dict[str, pd.DataFrame]:
     """Every table, by the name that goes into its file names. Appendix tables say so in the name.
 
@@ -171,20 +180,19 @@ def describe_record(**fields: object) -> str:
 
 
 def run(cfg: Config, revision: str) -> Path:
-    """Describe the run's inputs; returns the output directory. Raises on any input problem."""
+    """Describe the run's inputs; returns the output directory. Raises on any input problem.
+
+    The tables and the full record are built before anything is written: if building fails, nothing is.
+    """
     record = run_record(cfg)
     hazards_sha = check_hazards(cfg, record)
     features = pd.read_parquet(cfg.path("features"))
+    check_sample_columns(features)
     kinds = D.split_features(features, feature_columns(cfg, record["feature_set"]))
     hazards = io.read_vec(cfg.path("hazards"), repair=False, assume_crs=cfg.declared_crs("hazards"))
     crs_metric = crs_mod.resolve(cfg.project.crs_metric, hazards, strict=cfg.project.strict_crs)
     summary = D.hazard_summary(hazards, crs_metric)
     named = tables(features, kinds, summary)
-    out = cfg.path("metrics").parent / OUTPUT_DIR
-    out.mkdir(parents=True, exist_ok=True)
-    prefix = f"describe_{record['run_id']}"
-    write_tables(out, prefix, named)
-    write_figure(out / f"{prefix}_spearman.png", named["spearman"], kinds.no_information, record["run_id"])
     text = describe_record(
         run_id=record["run_id"],
         revision=revision or None,
@@ -207,6 +215,11 @@ def run(cfg: Config, revision: str) -> Path:
         },
         strong_pairs_spearman=named["strong_pairs_spearman"].to_dict(orient="records"),
     )
+    out = cfg.path("metrics").parent / OUTPUT_DIR
+    out.mkdir(parents=True, exist_ok=True)
+    prefix = f"describe_{record['run_id']}"
+    write_tables(out, prefix, named)
+    write_figure(out / f"{prefix}_spearman.png", named["spearman"], kinds.no_information, record["run_id"])
     _write(out / f"{prefix}.json", text)
     return out
 

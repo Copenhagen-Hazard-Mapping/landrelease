@@ -344,3 +344,35 @@ def test_a_boundary_outside_the_workspace_is_recorded_by_name_only(fr, scene, tm
     io.write_vec(io.read_vec(scene.path("boundary")), elsewhere)
     document = fr._envelope(fr.buffered_extent(scene, boundary_path=elsewhere), elsewhere, scene.root)
     assert document["boundary"]["path"] == "<outside>/province.geojson"
+
+
+# --------------------------------------------------------------------------- 0.4: config and extent errors (L-12)
+
+
+def test_a_missing_config_returns_1(fr, tmp_path):
+    assert fr.main(["--config", str(tmp_path / "configs" / "absent.yaml"), *POPULATION_ARGS]) == 1
+
+
+def test_a_config_with_a_bounds_error_returns_1_with_the_config_s_message(fr, tmp_path, caplog):
+    path = tmp_path / "configs" / "run.yaml"
+    path.parent.mkdir(parents=True)
+    path.write_text("predict: {grid_resolution_m: 5}\n")
+    assert fr.main(["--config", str(path), *POPULATION_ARGS]) == 1
+    assert "predict.grid_resolution_m must be >= 10" in caplog.text
+
+
+def test_a_boundary_that_does_not_exist_returns_1(fr, scene, tmp_path):
+    argv = ["--config", str(_config_path(scene)), *POPULATION_ARGS, "--boundary", str(tmp_path / "absent.gpkg")]
+    assert fr.main(argv) == 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["graph: &g {k: 7}\npredict: *g\n", "predict: {grid_resolution_m: [\n"],
+    ids=["alias", "syntax-error"],
+)
+def test_a_config_with_an_alias_or_a_yaml_syntax_error_returns_1(fr, tmp_path, text):
+    path = tmp_path / "configs" / "run.yaml"
+    path.parent.mkdir(parents=True)
+    path.write_text(text)
+    assert fr.main(["--config", str(path), *POPULATION_ARGS]) == 1

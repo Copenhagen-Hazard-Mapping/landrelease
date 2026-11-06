@@ -22,6 +22,7 @@ model. It draws what ``final_surface.parquet`` and ``oof_surface.parquet`` hold.
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
@@ -69,8 +70,47 @@ class Lattice:
         return rows, cols
 
 
-def grid_axes(bounds: tuple[float, float, float, float], step: float) -> tuple[np.ndarray, np.ndarray]:
-    """Cell centres along x and y over ``bounds``: the first half a step in, then every ``step``."""
+def _axis_length(low: float, high: float, step: float) -> int:
+    """``len(np.arange(low + step / 2, high, step))``, computed as NumPy does, without allocating."""
+    return max(0, math.ceil((high - (low + step / 2)) / step))
+
+
+def _require_grid(bounds: tuple[float, float, float, float], step: float) -> None:
+    """Refuse non-finite bounds, an empty or reversed box, and a step that is not finite and > 0."""
+    minx, miny, maxx, maxy = bounds
+    finite = all(math.isfinite(v) for v in (*bounds, step))
+    if not (finite and step > 0 and minx < maxx and miny < maxy):
+        raise ValueError(
+            f"the prediction grid needs finite bounds with minx < maxx and miny < maxy and a finite step > 0; "
+            f"got bounds {tuple(bounds)!r} and step {step!r}"
+        )
+
+
+def grid_cell_count(bounds: tuple[float, float, float, float], step: float, *, max_cells: int) -> int:
+    """The number of cells :func:`grid_axes` would lay over ``bounds``, computed without allocating its axes.
+
+    Raises ``ValueError`` on bad bounds or step, and above ``max_cells`` (``predict.max_grid_cells``).
+    """
+    _require_grid(bounds, step)
+    minx, miny, maxx, maxy = bounds
+    cells = _axis_length(minx, maxx, step) * _axis_length(miny, maxy, step)
+    if cells > max_cells:
+        raise ValueError(
+            f"the grid would have {cells:,} cells, above predict.max_grid_cells = {max_cells:,}; raise "
+            f"predict.max_grid_cells to at least {cells:,}, or use a coarser predict.grid_resolution_m"
+        )
+    return cells
+
+
+def grid_axes(
+    bounds: tuple[float, float, float, float], step: float, *, max_cells: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """Cell centres along x and y over ``bounds``: the first half a step in, then every ``step``.
+
+    :func:`grid_cell_count` refuses bad bounds or step, and a grid above ``max_cells``, before anything is
+    allocated.
+    """
+    grid_cell_count(bounds, step, max_cells=max_cells)
     minx, miny, maxx, maxy = bounds
     return np.arange(minx + step / 2, maxx, step), np.arange(miny + step / 2, maxy, step)
 

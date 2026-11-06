@@ -173,3 +173,44 @@ def test_a_feature_name_with_a_pipe_or_a_line_break_keeps_the_table_intact(repor
     assert len(_cells(row)) == len(_cells(header)) == 6
     assert "`dist\\|roads x`" in row and "a label \\| with a pipe" in row
     assert not any(line.startswith("# forged") for line in lines)
+
+
+# --------------------------------------------------------------------------- wrong shapes, partial writes (0.3, L-09)
+
+
+@pytest.mark.parametrize("models", [[{"random_forest": {}}], ["random_forest"]], ids=["list-of-dicts", "list-of-names"])
+def test_a_models_list_exits_1_without_a_traceback_or_a_file(report, tmp_path, models):
+    path = tmp_path / "metrics.json"
+    path.write_text(json.dumps({"run_id": "abc-20260101T000000Z", "models": models}))
+    out = tmp_path / "report"
+    assert report.main(["--metrics", str(path), "--out", str(out)]) == 1
+    assert sorted(p.name for p in tmp_path.rglob("*") if p.is_file()) == ["metrics.json"]
+
+
+def test_a_ranking_that_is_not_a_list_exits_1(report, tmp_path):
+    metrics = _metrics()
+    metrics["models"]["random_forest"]["cv"]["importance"]["ranking"] = 5
+    path = tmp_path / "metrics.json"
+    path.write_text(json.dumps(metrics))
+    assert report.main(["--metrics", str(path), "--out", str(tmp_path / "report")]) == 1
+
+
+def test_a_write_interrupted_on_the_second_file_leaves_no_partial_table(report, tmp_path, monkeypatch):
+    path = tmp_path / "metrics.json"
+    path.write_text(json.dumps(_metrics()))
+    out = tmp_path / "report"
+    real = Path.write_text
+    calls = []
+
+    def interrupted(self, text, *args, **kwargs):
+        calls.append(self.name)
+        if len(calls) == 2:
+            real(self, text[: len(text) // 2], *args, **kwargs)
+            raise OSError("no space left on device")
+        return real(self, text, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", interrupted)
+    assert report.main(["--metrics", str(path), "--out", str(out)]) == 1
+    names = sorted(p.name for p in out.iterdir())
+    assert names == ["importance_random_forest.md"], names
+    assert (out / "importance_random_forest.md").read_text(encoding="utf-8").rstrip().endswith("|")

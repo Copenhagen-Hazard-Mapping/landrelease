@@ -604,7 +604,8 @@ class Pipeline:
     ) -> None:
         """Both rasters of every surface and model, on the grid's own axes; the run id in the tags."""
         step = self.cfg.predict.grid_resolution_m
-        lattice = heatmap.Lattice(*heatmap.grid_axes(bounds, step), step, str(grid.crs))
+        xs, ys = heatmap.grid_axes(bounds, step, max_cells=self.cfg.predict.max_grid_cells)
+        lattice = heatmap.Lattice(xs, ys, step, str(grid.crs))
         xy = (grid["x"].to_numpy(), grid["y"].to_numpy())
         # The run id is `<settings fingerprint>-<stamp>` (`Pipeline.__init__`).
         stamp = {"run_id": run_id, "settings_fingerprint": run_id.rsplit("-", 1)[0]}
@@ -986,7 +987,8 @@ class Pipeline:
         containing it. The axes are `heatmap.grid_axes`, as for the cells and the heat maps.
         """
         step = self.cfg.predict.grid_resolution_m
-        return heatmap.Lattice(*heatmap.grid_axes(self._prediction_area().bounds, step), step, self.crs)
+        xs, ys = heatmap.grid_axes(self._prediction_area().bounds, step, max_cells=self.cfg.predict.max_grid_cells)
+        return heatmap.Lattice(xs, ys, step, self.crs)
 
     def _prediction_area(self) -> shapely.Geometry:
         boundary = io.read_vec(self.cfg.path("boundary"), crs=self.crs, assume_crs=self.cfg.declared_crs("boundary"))
@@ -997,7 +999,7 @@ class Pipeline:
     def _grid_in(self, area: shapely.Geometry) -> gpd.GeoDataFrame:
         """Cell centres inside ``area`` on the axes of :func:`heatmap.grid_axes`, which the rasters share."""
         step = self.cfg.predict.grid_resolution_m
-        xs, ys = heatmap.grid_axes(area.bounds, step)
+        xs, ys = heatmap.grid_axes(area.bounds, step, max_cells=self.cfg.predict.max_grid_cells)
         gx, gy = np.meshgrid(xs, ys)
         pts = gpd.GeoDataFrame(geometry=gpd.points_from_xy(gx.ravel(), gy.ravel()), crs=self.crs)
         inside = pts[pts.geometry.within(area)].reset_index(drop=True)

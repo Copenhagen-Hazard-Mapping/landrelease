@@ -184,6 +184,8 @@ def figure(table: list[dict[str, object]], title: str, caption: str, path: Path)
 def write_report(metrics: dict, chart_model: str, out: Path) -> list[Path]:
     """Every output into ``out``; returns the paths written."""
     models = metrics["models"]
+    if not isinstance(models, dict):
+        raise TypeError(f"'models' must map each model name to its record, got {type(models).__name__}")
     unsafe = sorted(str(name) for name in {*models, chart_model} if not MODEL_NAME_RE.fullmatch(str(name)))
     if unsafe:
         raise Refused(f"model name(s) {unsafe} cannot go into file names: letters, digits, '_' and '-' only")
@@ -206,7 +208,14 @@ def write_report(metrics: dict, chart_model: str, out: Path) -> list[Path]:
 
 
 def _write(path: Path, text: str) -> Path:
-    path.write_text(text, encoding="utf-8")
+    """Write ``<name>.partial``, then rename it into place; an interrupted write leaves neither file behind."""
+    partial = path.with_name(path.name + ".partial")
+    try:
+        partial.write_text(text, encoding="utf-8")
+        partial.replace(path)
+    except OSError:
+        partial.unlink(missing_ok=True)
+        raise
     return path
 
 
@@ -224,7 +233,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         metrics = json.loads(args.metrics.read_text(encoding="utf-8"))
         written = write_report(metrics, args.model, args.out)
-    except (Refused, OSError, ValueError, KeyError) as exc:
+    except (Refused, OSError, ValueError, KeyError, TypeError) as exc:
         log.error("importance_report refused: %s", exc)
         return 1
     log.info("%d file(s) -> %s", len(written), args.out)

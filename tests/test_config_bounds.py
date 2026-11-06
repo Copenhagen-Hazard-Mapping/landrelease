@@ -198,6 +198,20 @@ def test_d15_accepts_each_bound_itself(tmp_path):
     assert evaluation.permutation_importance.n_repeats == 1
 
 
+# --------------------------------------------------------------------------- 0.1: predict.max_grid_cells (D3)
+
+
+@pytest.mark.parametrize("value", [0, -1, 1.5, True], ids=repr)
+def test_max_grid_cells_refuses_below_one_a_float_and_a_bool(tmp_path, value):
+    with pytest.raises(ValueError, match=r"predict\.max_grid_cells"):
+        load_config(_block(tmp_path, "predict", {"max_grid_cells": value}))
+
+
+def test_max_grid_cells_defaults_to_one_hundred_million_and_accepts_one(tmp_path):
+    assert load_config(_config(tmp_path, "project: {seed: 1}\n")).predict.max_grid_cells == 100_000_000
+    assert load_config(_block(tmp_path, "predict", {"max_grid_cells": 1})).predict.max_grid_cells == 1
+
+
 # --------------------------------------------------------------------------- 4d. path keys (L-02 hardening)
 
 

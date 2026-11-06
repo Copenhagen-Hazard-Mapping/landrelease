@@ -10,6 +10,7 @@ having a check for are the ones a run does *not* raise on.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 
 import numpy as np
@@ -160,6 +161,16 @@ def test_the_report_states_the_scale_the_run_will_have(scene):
     assert f"~{expected} positive(s)" in text
     assert "block(s)" in text and "metric) CRS resolves to" in text
     assert str(scene.features.feature_set) in text
+
+
+def test_a_grid_above_predict_max_grid_cells_is_an_error_naming_the_setting(scene):
+    """D11: the run would refuse this grid (`heatmap.grid_axes`), so `check` reports it as an ERROR."""
+    small = dataclasses.replace(scene, predict=dataclasses.replace(scene.predict, max_grid_cells=10))
+    report = check_config(small)
+    assert not report.ok
+    errors = _messages(report, ERROR, "boundary")
+    assert any("predict.max_grid_cells = 10" in m and "cells" in m for m in errors), errors
+    assert check_config(scene).ok
 
 
 def test_the_verdict_matches_what_a_run_actually_does(scene):

@@ -338,6 +338,7 @@ evaluation:
 
 predict:
   grid_resolution_m: 250
+  # max_grid_cells: 100000000   # the most cells a prediction grid may have; a larger grid is refused
 
 models:
   enabled: [random_forest, logistic_regression, lightgbm, xgboost]
@@ -467,7 +468,7 @@ merge key by key; lists replace wholesale.
 | `configs/ml_phase_rs_lulc.yaml`, `configs/ml_phase_rs.yaml` | ML developer | the current method plus the eight land-cover shares of 2018, and plus also the three NDVI percentiles of 2020 — in the expanded set only, files under `paths.rasters`. Differ from `ml_phase.yaml` only by those rasters; `tests/test_rs_config.py` asserts it. |
 | `configs/ml_phase_rs_llm.yaml` | ML developer | `configs/ml_phase_rs.yaml` plus one vector layer from landrelease-llm's handover export: the distance to the nearest town with a reported mine-action-relevant incident, and that town's class — in the expanded set only, file under `paths.rasters`. The points are town centroids, never incident locations. Differs from `ml_phase_rs.yaml` only by that layer; `tests/test_llm_config.py` asserts it. |
 | `configs/ml_phase_rs_llm_SOURCE_mine.yaml`, `configs/ml_phase_rs_llm_SOURCE.yaml`, `configs/ml_phase_rs_llm_events.yaml` | ML developer | `configs/ml_phase_rs_llm.yaml` plus the distance to the nearest SOURCE mine-related event, to the nearest SOURCE incident, or both, each with the SOURCE event's SOURCE or the SOURCE incident's initiating actor (`SOURCE`) — in the expanded set only, files under `paths.rasters`. Differ from `ml_phase_rs_llm.yaml` only by those layers; `tests/test_event_config.py` asserts it. Sources in `THIRD_PARTY_DATA.md`. |
-| `workspaces/<name>/configs/run.yaml` | mine-action analyst | one deployment: `extends` the method config, then declares `paths`, `evaluation.study_areas`, `evaluation.risk_thresholds`, `evaluation.threshold` and `predict.grid_resolution_m`. |
+| `workspaces/<name>/configs/run.yaml` | mine-action analyst | one deployment: `extends` the method config, then declares `paths`, `evaluation.study_areas`, `evaluation.risk_thresholds`, `evaluation.threshold` and `predict.grid_resolution_m`. `predict.max_grid_cells` (default 100 000 000) caps the grid's cell count: `predict` refuses a larger grid before allocating it and `check` reports it as an ERROR; raise it, or coarsen `predict.grid_resolution_m`. |
 
 `evaluation.threshold` is the probability at or above which a cell counts as *flagged*, and it
 drives PoD, both false-alarm figures and the areal metrics. It must equal one of

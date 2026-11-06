@@ -242,6 +242,10 @@ def cramers_v(frame: pd.DataFrame, nominal: Sequence[str]) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+#: The columns :func:`sample_counts` reads; run data written before one of them existed lacks it.
+SAMPLE_COUNT_COLUMNS = (LABEL_COL, KIND_COL, LABEL_STATE_COL, FOLD_COL, GROUP_COL)
+
+
 def sample_counts(frame: pd.DataFrame) -> dict[str, object]:
     """Counts by label, kind, label state and fold, and the number of groups. Counts only."""
     counts: dict[str, object] = {}
