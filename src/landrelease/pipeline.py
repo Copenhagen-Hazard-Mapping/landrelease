@@ -26,12 +26,25 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 
-from landrelease import areal, artefacts, heatmap, io, oof, oof_io, oof_metrics, predict, records, sampling, synthetic
+from landrelease import (
+    areal,
+    artefacts,
+    experiments,
+    heatmap,
+    io,
+    oof,
+    oof_io,
+    oof_metrics,
+    predict,
+    records,
+    sampling,
+    synthetic,
+)
 from landrelease import crs as crs_mod
 from landrelease import evaluation as E
 from landrelease import features as F
-from landrelease.artefacts import AREAL_BASIS, _json_default, _label_state_counts, _now, _run_stamp, _version
-from landrelease.config import FEATURE_SETS, Config
+from landrelease.artefacts import AREAL_BASIS, _label_state_counts, _now, _run_stamp, _version
+from landrelease.config import Config
 from landrelease.model_store import _model_path, _write_model
 from landrelease.models import build_model
 
@@ -396,257 +409,7 @@ class Pipeline:
 
     # ------------------------------------------------------------------ experiments
     def run_experiments(self, features: pd.DataFrame | None = None, *, holdout: bool = False) -> dict[str, Any]:
-        """Reproduce the paper's experiment structure over the configured models.
-
-        Three axes are covered: negative-sampling strategy (train dataset x test dataset),
-        feature-set size (7 base features vs 18 expanded), and generalisation to held-out
-        study areas.
-
-        **Study areas are not scored unless ``holdout=True``.** Everything else here -
-        cross-validation, the strategy matrix, the multicollinearity and importance
-        diagnostics - runs on the *development* rows only, with every point inside a declared
-        study area removed. Two separate things make that necessary:
-
-        * a number you look at is a number you can tune against, and a held-out region scored
-          on every run stops being held out by about the third run; and
-        * even without looking, cross-validating over rows that lie inside the study area
-          lets that region influence which model, feature set and hyper-parameters get
-          chosen. Withholding a region from the final fit while tuning on data drawn from it
-          is not a holdout, it is a holdout-shaped report.
-
-        With no study areas declared - the shipped default - development is the whole dataset
-        and nothing here changes.
-
-        Each evaluation with ``holdout=True`` is appended to ``paths.holdout_log`` with a
-        fingerprint of the settings it was run under, so the number of looks, and whether
-        they were at the same candidate or different ones, stays countable afterwards.
-        """
-        if features is None:
-            features = F.load_features(self.cfg)
-
-        report: dict[str, Any] = {
-            "created_utc": _now(),
-            "crs": str(self.crs),
-            "n_samples": len(features),
-            "sampling": {
-                "strategy": self.cfg.sampling.strategy,
-                "hard_mode": self.cfg.sampling.hard_mode,
-                "hard_buffers_m": list(self.cfg.sampling.hard_buffers_m),
-                "counts": features[sampling.SOURCE_COL].value_counts().to_dict(),
-                "positive_label_states": list(self.cfg.sampling.positive_label_states),
-                "label_state_counts": _label_state_counts(features),
-            },
-            "feature_sets": {},
-            "strategy_matrix": {},
-            "study_areas": {},
-            "diagnostics": {},
-        }
-
-        # ------------------------------------------------------------ development split
-        areas = list(self.cfg.evaluation.study_areas)
-        in_holdout = self._holdout_mask(features) if areas else np.zeros(len(features), dtype=bool)
-        development = features[~in_holdout].reset_index(drop=True)
-        fingerprint = _development_fingerprint(self.cfg)
-        report["development"] = {
-            "n_development": int(len(development)),
-            "n_holdout": int(in_holdout.sum()),
-            "held_out_areas": [a.name for a in areas],
-            "fingerprint": fingerprint,
-        }
-        if areas:
-            log.info(
-                "holding out %d of %d row(s) across %d study area(s); every tuning number below "
-                "is computed without them",
-                int(in_holdout.sum()),
-                len(features),
-                len(areas),
-            )
-            if len(development) == 0:
-                raise ValueError("every sample falls inside a study area; nothing is left to develop on")
-
-        for feature_set in FEATURE_SETS:
-            spec = F.feature_spec(self.cfg, feature_set)
-            if not len(spec):
-                continue
-            clean = self._usable_rows(development, spec)
-            groups = self._block_groups(clean)
-            grid = self._block_grid(clean, groups)
-            X = clean[spec.columns]
-            y = clean[sampling.LABEL_COL].to_numpy()
-            coords = clean[["x", "y"]].to_numpy(dtype="float64")
-
-            report["feature_sets"][feature_set] = {"n_features": len(spec), "columns": spec.columns, "models": {}}
-            for name in self.cfg.models.enabled:
-                cv = E.spatial_cross_validate(
-                    lambda n=name, fs=feature_set: build_model(self.cfg, n, fs),
-                    X,
-                    y,
-                    groups,
-                    n_splits=self.cfg.evaluation.n_splits,
-                    grid=grid,
-                    block_buffer_m=self.cfg.evaluation.block_buffer_m,
-                    threshold=self.cfg.evaluation.threshold,
-                    coords=coords,
-                )
-                report["feature_sets"][feature_set]["models"][name] = cv.get("mean", {})
-
-            if feature_set != self.cfg.features.feature_set:
-                continue
-
-            # The remaining experiments run on the configured feature set only.
-            if self.cfg.evaluation.strategy_matrix:
-                for name in self.cfg.models.enabled:
-                    report["strategy_matrix"][name] = E.strategy_matrix(
-                        lambda n=name, fs=feature_set: build_model(self.cfg, n, fs),
-                        clean,
-                        spec.columns,
-                        groups,
-                        seed=self.cfg.project.seed,
-                        threshold=self.cfg.evaluation.threshold,
-                    )
-
-            # Scored from the *full* frame, not `development`: study_area_evaluation makes the
-            # train-outside / test-inside split itself, and there is nothing inside to test on
-            # once the holdout rows have been removed.
-            if areas and not holdout:
-                report["study_areas"] = {
-                    "evaluated": False,
-                    "reason": (
-                        "study areas are not scored unless holdout=True (CLI: "
-                        "`landrelease experiment --holdout`). Every look spends part of what "
-                        "makes them held out, so scoring is a deliberate, logged act."
-                    ),
-                    "areas": [a.name for a in areas],
-                }
-            elif areas:
-                scored = {}
-                full = self._usable_rows(features, spec)
-                for area in areas:
-                    bounds = self._area_bounds(area)
-                    scored[area.name] = {
-                        "bounds_metric": bounds,
-                        "description": area.description,
-                        "models": {
-                            name: E.study_area_evaluation(
-                                lambda n=name, fs=feature_set: build_model(self.cfg, n, fs),
-                                full,
-                                spec.columns,
-                                bounds,
-                                threshold=self.cfg.evaluation.threshold,
-                            )
-                            for name in self.cfg.models.enabled
-                        },
-                    }
-                prior = self._record_holdout_evaluation(
-                    {
-                        "utc": _now(),
-                        "areas": [a.name for a in areas],
-                        "models": list(self.cfg.models.enabled),
-                        "feature_set": feature_set,
-                        "fingerprint": fingerprint,
-                        "n_development": int(len(development)),
-                        "n_holdout": int(in_holdout.sum()),
-                    }
-                )
-                report["study_areas"] = {
-                    "evaluated": True,
-                    "n_prior_evaluations": prior,
-                    "fingerprint": fingerprint,
-                    "areas": scored,
-                }
-                if prior:
-                    log.warning(
-                        "this holdout has been scored %d time(s) before (see %s). Each look at a "
-                        "different candidate is another round of selection pressure on a set that "
-                        "is meant to be untouched; report the count alongside the metric.",
-                        prior,
-                        self.cfg.path("holdout_log"),
-                    )
-
-            # Exported as a ranking beside the importances: multicollinearity is what makes a
-            # Logistic Regression coefficient untrustworthy, so it is read together with them.
-            report["diagnostics"]["vif"] = E.as_ranking(E.variance_inflation_factors(clean, spec.numeric))
-            reference = self.cfg.models.enabled[0]
-
-            # Importances are measured on a held-out spatial block, not on the training rows.
-            # Permuting a column and re-scoring the data the model was fitted on measures
-            # memorisation rather than reliance; and for the graph models it does not even do
-            # that, because the training points stay in the model's spatial context and hand
-            # the unpermuted value straight back to its own permuted copy.
-            train_mask, test_mask = E.blocked_holdout(groups, test_fraction=0.25, seed=self.cfg.project.seed)
-            train_rows = np.flatnonzero(train_mask)
-            test_rows = np.flatnonzero(test_mask)
-            model = build_model(self.cfg, reference, feature_set).fit(
-                X.iloc[train_rows], y[train_rows], coords=coords[train_rows]
-            )
-            report["diagnostics"]["importance_holdout"] = {
-                "n_train": len(train_rows),
-                "n_test": len(test_rows),
-            }
-            report["diagnostics"]["impurity_importance"] = {reference: E.as_ranking(E.impurity_importance(model))}
-            if len(np.unique(y[test_rows])) > 1:
-                repeats = self.cfg.evaluation.permutation_importance.n_repeats
-                drops = E.permutation_importance(
-                    model,
-                    X.iloc[test_rows],
-                    y[test_rows],
-                    coords[test_rows],
-                    n_repeats=repeats,
-                    seed=self.cfg.project.seed,
-                )
-                report["diagnostics"]["permutation_importance"] = {
-                    reference: {
-                        "ranking": E.as_ranking(drops),
-                        "scorer": "roc_auc",
-                        "threshold_free": True,
-                        "threshold": None,
-                        "n_repeats": repeats,
-                        "seed": self.cfg.project.seed,
-                        "computed_on": (
-                            f"a single blocked holdout: {len(test_rows)} rows held out of "
-                            f"{len(train_rows) + len(test_rows)}, test_fraction=0.25"
-                        ),
-                        "units": "mean drop in roc_auc when the column is shuffled",
-                    }
-                }
-            else:
-                report["diagnostics"]["permutation_importance"] = {
-                    reference: {"skipped": "held-out block has a single class"}
-                }
-
-        self._write_json(report, self.cfg.path("experiments"))
-        return report
-
-    # ------------------------------------------------------------------ holdout
-    def _holdout_mask(self, features: pd.DataFrame) -> np.ndarray:
-        """Rows falling inside any declared study area."""
-        inside = np.zeros(len(features), dtype=bool)
-        for area in self.cfg.evaluation.study_areas:
-            inside |= E.points_in_bounds(features["x"], features["y"], self._area_bounds(area))
-        return inside
-
-    def _record_holdout_evaluation(self, entry: dict[str, Any]) -> int:
-        """Append one evaluation to the audit log; return how many preceded it.
-
-        Append-only and one JSON object per line, so a partly written file costs at most the
-        last record and the history cannot be quietly rewritten in place.
-        """
-        path = self.cfg.path("holdout_log")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        previous: list[dict[str, Any]] = []
-        if path.exists():
-            for line in path.read_text().splitlines():
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    previous.append(json.loads(line))
-                except ValueError:  # pragma: no cover - a truncated tail is not fatal here
-                    log.warning("%s has an unparseable line; it is excluded from the count", path.name)
-        entry["evaluation_index"] = len(previous) + 1
-        with open(path, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(entry, sort_keys=True, default=_json_default) + "\n")
-        return len(previous)
+        return experiments.run_experiments(self, _development_fingerprint, features, holdout=holdout)
 
     # ------------------------------------------------------------------ helpers
     def _usable_rows(self, features: pd.DataFrame, spec: F.FeatureSpec) -> pd.DataFrame:

@@ -689,6 +689,7 @@ landrelease/
 │   ├── styles/                 # QGIS styles for the heat maps (score.qml, class.qml)
 │   ├── artefacts.py            # the header every metrics artefact carries, and the strict JSON writer
 │   ├── predict.py              # the predict stage: the prediction grid, scoring, the map and the final surface
+│   ├── experiments.py          # the experiment suite: CV per feature set, strategy matrix, study areas, diagnostics
 │   ├── pipeline.py             # end-to-end orchestration
 │   └── cli.py                  # command-line entrypoint
 ├── parser/                     # FSD/DMA completion-report parser (.docx/.xlsx/.pdf)
