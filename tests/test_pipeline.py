@@ -290,7 +290,7 @@ def test_a_separate_predict_pairs_with_the_training_run_that_made_the_model(feat
 
 def test_changing_the_threshold_between_train_and_predict_is_refused(featured):
     """A YAML edit between the two commands would otherwise produce two operating points."""
-    from landrelease.pipeline import OperatingPointError
+    from landrelease.predict import OperatingPointError
 
     scene, feats = featured
     Pipeline(scene).run_training(features=feats)
@@ -306,7 +306,7 @@ def test_a_bundle_without_an_operating_point_demands_a_retrain(featured):
     """A model trained before the operating point was recorded has metrics measured at an unrecorded
     threshold."""
     from landrelease.model_store import _load_model, _model_path, _write_model
-    from landrelease.pipeline import OperatingPointError
+    from landrelease.predict import OperatingPointError
 
     scene, feats = featured
     Pipeline(scene).run_training(features=feats)

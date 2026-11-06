@@ -25,22 +25,17 @@ from typing import Any
 import geopandas as gpd
 import numpy as np
 import pandas as pd
-import shapely
 
-from landrelease import areal, artefacts, heatmap, io, oof, oof_io, oof_metrics, records, sampling, synthetic
+from landrelease import areal, artefacts, heatmap, io, oof, oof_io, oof_metrics, predict, records, sampling, synthetic
 from landrelease import crs as crs_mod
 from landrelease import evaluation as E
 from landrelease import features as F
 from landrelease.artefacts import AREAL_BASIS, _json_default, _label_state_counts, _now, _run_stamp, _version
 from landrelease.config import FEATURE_SETS, Config
-from landrelease.model_store import _load_model, _model_path, _write_model
+from landrelease.model_store import _model_path, _write_model
 from landrelease.models import build_model
 
 log = logging.getLogger(__name__)
-
-
-class OperatingPointError(RuntimeError):
-    """Raised when a model is scored at a different operating point than it was measured at."""
 
 
 @dataclass
@@ -304,115 +299,8 @@ class Pipeline:
         oof_io.write_out_of_fold(self.cfg, self.run_id, features, clean, runs, held_out)
         return result
 
-    def _operating_point(self, bundle: dict[str, Any], model_name: str) -> tuple[str, float, list[float]]:
-        """The operating point to score at, taken from the bundle and checked against the config.
-
-        The bundle wins. Every number the training run reported - PoD, FAR, the confusion matrix -
-        was measured at the threshold recorded in it, and scoring the grid at a different one
-        would produce a map and a metrics file that describe different models while sharing a
-        `run_id`. Editing the YAML between `train` and `predict` is exactly the way that happens,
-        and it leaves no trace to notice afterwards, so it is refused here.
-        """
-        missing = [k for k in ("run_id", "threshold", "risk_thresholds") if k not in bundle]
-        if missing:
-            raise OperatingPointError(
-                f"model {model_name!r} was trained before the operating point was recorded "
-                f"(missing {', '.join(missing)}); retrain required. Falling back to the current "
-                f"config would attach today's threshold to yesterday's metrics."
-            )
-        threshold = float(bundle["threshold"])
-        bands = [float(v) for v in bundle["risk_thresholds"]]
-        cfg_threshold = float(self.cfg.evaluation.threshold)
-        cfg_bands = [float(v) for v in self.cfg.evaluation.risk_thresholds]
-        if threshold != cfg_threshold or bands != cfg_bands:
-            raise OperatingPointError(
-                f"model {model_name!r} was trained at threshold {threshold} with bands {bands}, "
-                f"but the config now says threshold {cfg_threshold} with bands {cfg_bands}. "
-                f"Changing the operating point changes what every reported metric means: retrain, "
-                f"or restore the config this model was measured under."
-            )
-        return str(bundle["run_id"]), threshold, bands
-
     def run_predict(self, model_name: str | None = None) -> Path:
-        model_name = model_name or self.cfg.models.enabled[0]
-        bundle = _load_model(_model_path(self.cfg.path("models"), model_name))
-        model = bundle["model"]
-        cols: list[str] = bundle["feature_columns"]
-        run_id, threshold, thresholds = self._operating_point(bundle, model_name)
-
-        area = self._prediction_area()
-        grid = self._grid_in(area)
-        builder = F.FeatureBuilder(self.cfg, crs=self.crs)
-        chunk = max(int(self.cfg.predict.chunk_size), 1)
-
-        # Feature building is the expensive, index-heavy step, so it runs in chunks; scoring
-        # then happens in a single call. That ordering matters for the graph models: their
-        # neighbourhood is built over whatever points are handed to them at once, so scoring
-        # chunk by chunk would make a cell's risk depend on the chunk size it happened to land
-        # in. One call keeps `predict.chunk_size` a pure memory knob.
-        parts = [builder.transform(grid.iloc[start : start + chunk]) for start in range(0, len(grid), chunk)]
-        feats = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=cols)
-
-        risk = np.full(len(grid), np.nan)
-        usable = np.flatnonzero(feats[cols].notna().any(axis=1).to_numpy()) if len(feats) else np.zeros(0, dtype=int)
-        if len(usable):
-            if model.requires_coords and len(usable) > 200_000:
-                log.warning(
-                    "%s builds a graph over %d grid cells at once; consider a coarser "
-                    "predict.grid_resolution_m or a tabular model for country-scale exports",
-                    model_name,
-                    len(usable),
-                )
-            coords = grid[["x", "y"]].to_numpy(dtype="float64")[usable]
-            risk[usable] = model.positive_proba(feats.iloc[usable][cols], coords)
-
-        codes = E.risk_levels(risk, thresholds)
-        out = grid.drop(columns=["x", "y"]).copy()
-        out["risk"] = risk
-        out["risk_level"] = codes
-        out["risk_label"] = E.risk_level_names(codes)
-        out["model"] = model_name
-        path = self.cfg.path("predictions")
-        io.write_vec(out, path, layer_metadata={"run_id": run_id})
-        log.info("risk distribution %s", json.dumps(E.risk_distribution(codes)))
-        self._write_areal_metrics(grid, risk, run_id, threshold, thresholds, model_name)
-        surfaces = {
-            "final": self._write_final_surface(grid, feats, run_id, (model_name, model, risk)),
-            "oof": self._write_oof(grid, feats, run_id, threshold, thresholds),
-        }
-        self._write_heatmaps(area.bounds, grid, run_id, surfaces)
-        return path
-
-    def _write_final_surface(
-        self, grid: gpd.GeoDataFrame, feats: pd.DataFrame, run_id: str, mapped: tuple[str, Any, np.ndarray]
-    ) -> dict[str, np.ndarray]:
-        """Every enabled tabular model's final score per cell, written to ``final_surface.parquet``.
-
-        ``predictions.gpkg`` holds one model; the heat maps draw them all. That model's ``risk`` is
-        taken as it is, the others are loaded and scored on the same features, each refused unless it
-        comes from ``run_id``. Graph models get no surface here either, as for the out-of-fold one.
-        """
-        mapped_name, mapped_model, risk = mapped
-        scores: dict[str, np.ndarray] = {}
-        for name in self.cfg.models.enabled:
-            bundle = {"model": mapped_model, "run_id": run_id} if name == mapped_name else self._bundle(name)
-            if bundle.get("run_id") != run_id:
-                raise OperatingPointError(
-                    f"model {name!r} comes from run {bundle.get('run_id')!r}, the mapped model from run {run_id!r}; "
-                    f"re-run `train`, so every enabled model comes from one run."
-                )
-            if bundle["model"].requires_coords:
-                log.info("%s is a graph model: no final surface for the heat maps", name)
-                continue
-            scores[name] = risk if name == mapped_name else _tabular_score(bundle, feats)
-        if scores:
-            path = self.cfg.path("final_surface")
-            path.parent.mkdir(parents=True, exist_ok=True)
-            heatmap.surface_frame(run_id, grid["cell_id"].to_numpy(), scores).to_parquet(path, index=False)
-        return scores
-
-    def _bundle(self, name: str) -> dict[str, Any]:
-        return _load_model(_model_path(self.cfg.path("models"), name))
+        return predict.run_predict(self, model_name)
 
     def _write_oof(
         self, grid: gpd.GeoDataFrame, feats: pd.DataFrame, run_id: str, threshold: float, thresholds: list[float]
@@ -781,73 +669,17 @@ class Pipeline:
             raise ValueError("training data has a single class; check the sampling stage")
         return clean
 
-    #: Edge densification (in source-CRS units) applied before reprojecting study-area bounds.
-    _AREA_DENSIFY_STEPS = 100
-
     def _area_bounds(self, area) -> list[float]:
-        """Study-area bounds in the metric CRS, converting from lon/lat when declared.
-
-        The edges of a lon/lat rectangle are not straight lines in a projected CRS, and their
-        extremum is not always at a corner: along a constant-latitude edge the UTM northing is
-        minimal *at the central meridian*, so a box straddling it dips ~100 m below the bbox of
-        its four corners. The outline is therefore densified before transforming, which makes
-        the resulting bounds cover the requested region whatever its position in the zone.
-        """
-        bounds = [float(b) for b in area.bounds]
-        if area.crs and str(area.crs) != str(self.crs):
-            outline = shapely.box(bounds[0], bounds[1], bounds[2], bounds[3])
-            step = max(bounds[2] - bounds[0], bounds[3] - bounds[1]) / self._AREA_DENSIFY_STEPS
-            if step > 0:
-                outline = shapely.segmentize(outline, step)
-            reprojected = gpd.GeoSeries([outline], crs=area.crs).to_crs(self.crs)
-            bounds = [float(v) for v in reprojected.total_bounds]
-        return bounds
+        return predict._area_bounds(self, area)
 
     def _prediction_grid(self) -> gpd.GeoDataFrame:
-        return self._grid_in(self._prediction_area())
+        return predict._prediction_grid(self)
 
     def prediction_lattice(self) -> heatmap.Lattice:
-        """The prediction grid as a raster: one pixel per cell of `_prediction_grid`, centred on its point.
-
-        For rasters built to be sampled at those cells (`scripts/fetch_rasters.py`): written on this
-        lattice, a cell reads the value of its own square, and a training sample that of the square
-        containing it. The axes are `heatmap.grid_axes`, as for the cells and the heat maps.
-        """
-        step = self.cfg.predict.grid_resolution_m
-        xs, ys = heatmap.grid_axes(self._prediction_area().bounds, step, max_cells=self.cfg.predict.max_grid_cells)
-        return heatmap.Lattice(xs, ys, step, self.crs)
-
-    def _prediction_area(self) -> shapely.Geometry:
-        boundary = io.read_vec(self.cfg.path("boundary"), crs=self.crs, assume_crs=self.cfg.declared_crs("boundary"))
-        return (
-            boundary.geometry.union_all() if hasattr(boundary.geometry, "union_all") else boundary.geometry.unary_union
-        )
-
-    def _grid_in(self, area: shapely.Geometry) -> gpd.GeoDataFrame:
-        """Cell centres inside ``area`` on the axes of :func:`heatmap.grid_axes`, which the rasters share."""
-        step = self.cfg.predict.grid_resolution_m
-        xs, ys = heatmap.grid_axes(area.bounds, step, max_cells=self.cfg.predict.max_grid_cells)
-        gx, gy = np.meshgrid(xs, ys)
-        pts = gpd.GeoDataFrame(geometry=gpd.points_from_xy(gx.ravel(), gy.ravel()), crs=self.crs)
-        inside = pts[pts.geometry.within(area)].reset_index(drop=True)
-        inside["cell_id"] = np.arange(len(inside))
-        inside["x"] = inside.geometry.x
-        inside["y"] = inside.geometry.y
-        log.info("prediction grid: %d cells at %g m", len(inside), step)
-        return inside
+        return predict.prediction_lattice(self)
 
     def _write_json(self, payload: Any, path: Path) -> None:
         artefacts._write_json(payload, path)
-
-
-def _tabular_score(bundle: dict[str, Any], feats: pd.DataFrame) -> np.ndarray:
-    """A tabular model's score per row of ``feats``, NaN where no feature is usable - as ``run_predict`` scores."""
-    columns = bundle["feature_columns"]
-    score = np.full(len(feats), np.nan)
-    usable = np.flatnonzero(feats[columns].notna().any(axis=1).to_numpy()) if len(feats) else np.zeros(0, dtype=int)
-    if len(usable):
-        score[usable] = bundle["model"].positive_proba(feats.iloc[usable][columns])
-    return score
 
 
 def _development_fingerprint(cfg: Config) -> str:
