@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import hashlib
 import itertools
 import json
 import logging
@@ -38,7 +37,7 @@ from pathlib import Path
 
 import geopandas as gpd
 
-from landrelease import io
+from landrelease import digest, io
 from landrelease.safe_text import configure_logging
 
 log = logging.getLogger(__name__)
@@ -444,14 +443,6 @@ def _as_text(counts: Mapping[str, int]) -> str:
 # --------------------------------------------------------------------------- writing
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for block in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-
 def _serialisable(merged: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
     """``source_areas`` as a JSON string, which is what a GeoPackage column can hold."""
     writable = merged.copy()
@@ -468,10 +459,10 @@ def write_outputs(merged: gpd.GeoDataFrame, report: Mapping[str, object], out: P
         "schema": SIDECAR_SCHEMA,
         "created_utc": dt.datetime.now(dt.UTC).isoformat(),
         "written": str(out),
-        "sha256": _sha256(out),
+        "sha256": digest.sha256(out),
         "records": len(merged),
         "crs": OUTPUT_CRS,
-        "sources": {name: {"path": str(inputs / name), "sha256": _sha256(inputs / name)} for name in LAYERS},
+        "sources": {name: {"path": str(inputs / name), "sha256": digest.sha256(inputs / name)} for name in LAYERS},
         "label_state": _totals(report["label_state"]),
         "label_evidence": _totals(report["label_evidence"]),
         "report": {

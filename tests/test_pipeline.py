@@ -538,12 +538,12 @@ def test_two_runs_on_different_hazard_files_share_a_run_id_and_differ_in_resolve
 
 def test_the_hazard_layer_is_digested_once_per_run(featured, monkeypatch):
     """Two enabled models must not mean two passes over the same file."""
-    from landrelease import pipeline as pipeline_mod
+    from landrelease import digest as digest_mod
 
     scene, _ = featured
     calls = []
-    real = pipeline_mod._sha256
-    monkeypatch.setattr(pipeline_mod, "_sha256", lambda path: calls.append(Path(path)) or real(path))
+    real = digest_mod.sha256
+    monkeypatch.setattr(digest_mod, "sha256", lambda path: calls.append(Path(path)) or real(path))
 
     pipe = Pipeline(scene)
     pipe._input_provenance()

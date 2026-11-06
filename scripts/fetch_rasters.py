@@ -27,7 +27,6 @@ import argparse
 import contextlib
 import datetime as dt
 import functools
-import hashlib
 import http.client
 import itertools
 import json
@@ -60,6 +59,7 @@ from rasterio.warp import calculate_default_transform, reproject, transform_boun
 
 from landrelease import grid_aggregate, io
 from landrelease.config import Config, load_config
+from landrelease.digest import sha256 as sha256_of
 from landrelease.heatmap import Lattice
 from landrelease.paths import shown
 from landrelease.safe_text import configure_logging, terminal_safe
@@ -1042,15 +1042,6 @@ DSM_NOTE = (
     "derived from it, so in built-up or wooded ground it partly measures what is standing "
     "there rather than the ground."
 )
-
-
-def sha256_of(path: Path) -> str:
-    """Digest of a file, read in blocks so a country-scale raster is not held in memory."""
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        while chunk := handle.read(CHUNK_BYTES):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _utc_now() -> str:

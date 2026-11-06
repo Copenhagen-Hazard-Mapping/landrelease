@@ -12,13 +12,13 @@ what goes into one is the pipeline's business.
 
 from __future__ import annotations
 
-import hashlib
 import re
 from pathlib import Path
 from typing import Any
 
 import joblib
 
+from landrelease import digest
 from landrelease.config import Config
 
 #: A model artifact is named after a model, never after a path. Validated before the name is
@@ -31,14 +31,6 @@ DIGEST_SUFFIX = ".sha256"
 
 class ModelIntegrityError(RuntimeError):
     """Raised when a model artifact does not match the digest recorded beside it."""
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with open(path, "rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _model_path(models_dir: Path, model_name: str) -> Path:
@@ -63,7 +55,7 @@ def _model_path(models_dir: Path, model_name: str) -> Path:
 def _write_model(bundle: dict[str, Any], path: Path) -> Path:
     """Write a model bundle and record its digest beside it."""
     joblib.dump(bundle, path)
-    path.with_suffix(path.suffix + DIGEST_SUFFIX).write_text(f"{_sha256(path)}  {path.name}\n")
+    path.with_suffix(path.suffix + DIGEST_SUFFIX).write_text(f"{digest.sha256(path)}  {path.name}\n")
     return path
 
 
@@ -84,7 +76,7 @@ def _load_model(path: Path) -> dict[str, Any]:
         )
     fields = digest_path.read_text().split()
     recorded = fields[0] if fields else ""
-    actual = _sha256(path)
+    actual = digest.sha256(path)
     if recorded != actual:
         raise ModelIntegrityError(
             f"{path.name} does not match its recorded digest "

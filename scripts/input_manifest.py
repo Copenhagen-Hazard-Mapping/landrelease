@@ -31,7 +31,6 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import hashlib
 import importlib.metadata
 import json
 import logging
@@ -42,6 +41,7 @@ from pathlib import Path
 
 from landrelease import __version__
 from landrelease.config import Config, config_files, load_config
+from landrelease.digest import sha256
 from landrelease.paths import shown
 from landrelease.safe_text import configure_logging
 
@@ -49,14 +49,6 @@ log = logging.getLogger(__name__)
 
 REPO = Path(__file__).resolve().parents[1]
 PROVENANCE_GLOB = "*.provenance.json"
-
-
-def sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for block in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
 
 
 def input_record(cfg: Config, key: str) -> dict[str, object]:

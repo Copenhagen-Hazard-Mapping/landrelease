@@ -21,7 +21,6 @@ estimated death toll, so the eighteen-feature expanded set can be exercised end 
 from __future__ import annotations
 
 import datetime as _dt
-import hashlib
 import json
 import logging
 import os
@@ -31,7 +30,7 @@ import geopandas as gpd
 import numpy as np
 from shapely.geometry import LineString, Point, Polygon, box
 
-from landrelease import io
+from landrelease import digest, io
 from landrelease import provenance as prov
 from landrelease.config import Config
 
@@ -116,14 +115,6 @@ def _manifest_path(cfg: Config) -> Path:
     return cfg.path("hazards").resolve().parent / SCENE_MANIFEST
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        while chunk := handle.read(1 << 20):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def _manifest_layers(cfg: Config) -> dict:
     """The ``layers`` table of the manifest as stored, or ``{}`` when there is none to read."""
     path = _manifest_path(cfg)
@@ -198,7 +189,7 @@ def _refuse_to_clobber(cfg: Config, *, overwrite_real: bool) -> None:
         if _declares_real_provenance(path):
             offenders.append(f"  {key:15} {path}  (declares {prov.PROVENANCE_FIELD}={prov.REAL!r})")
             continue
-        if known.get(path) == _sha256(path):
+        if known.get(path) == digest.sha256(path):
             continue
         offenders.append(f"  {key:15} {path}  (not written by this generator)")
     if offenders:
@@ -228,7 +219,7 @@ def _legacy_manifest_note(cfg: Config, layers: dict) -> str:
 
 def _manifest_entry(path: Path, base: Path) -> dict[str, str]:
     """A written layer as the manifest records it: relative to the manifest's directory, with its digest."""
-    return {"path": Path(os.path.relpath(path, base)).as_posix(), "sha256": _sha256(path)}
+    return {"path": Path(os.path.relpath(path, base)).as_posix(), "sha256": digest.sha256(path)}
 
 
 def _write_manifest(cfg: Config) -> None:

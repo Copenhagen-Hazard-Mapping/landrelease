@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import hashlib
 import json
 import logging
 import sys
@@ -38,6 +37,7 @@ from landrelease import crs as crs_mod
 from landrelease import describe as D
 from landrelease import io
 from landrelease.config import Config, load_config
+from landrelease.digest import sha256
 from landrelease.features import feature_columns
 from landrelease.model_store import MODEL_NAME_RE
 from landrelease.safe_text import configure_logging, csv_safe
@@ -45,10 +45,6 @@ from landrelease.safe_text import configure_logging, csv_safe
 log = logging.getLogger(__name__)
 
 OUTPUT_DIR = "describe"
-
-
-def sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def _write(path: Path, text: str) -> None:

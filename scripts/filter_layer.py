@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import hashlib
 import json
 import logging
 import sys
@@ -30,16 +29,13 @@ from pathlib import Path
 
 import geopandas as gpd
 
+from landrelease.digest import sha256
 from landrelease.io import vector_source
 from landrelease.safe_text import configure_logging
 
 log = logging.getLogger(__name__)
 
 SIDECAR_SUFFIX = ".provenance.json"
-
-
-def sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def select(layer: gpd.GeoDataFrame, field: str, values: Sequence[str], keep: Sequence[str]) -> gpd.GeoDataFrame:
