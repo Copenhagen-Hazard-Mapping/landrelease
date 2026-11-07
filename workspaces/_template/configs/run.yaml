@@ -4,8 +4,8 @@
 # stay in a `configs/` directory one level inside the workspace - that is what roots every
 # relative path at the workspace rather than somewhere else in the checkout.
 #
-#   cp -r workspaces/_template workspaces/fsd_PLACE_north
-#   landrelease run-all --config workspaces/fsd_PLACE_north/configs/run.yaml
+#   cp -r workspaces/_template workspaces/my_workspace
+#   landrelease run-all --config workspaces/my_workspace/configs/run.yaml
 #
 # Everything not listed here is inherited from the method config named below, which is shared
 # by every deployment and updated with `git pull`. Only override a method setting when you

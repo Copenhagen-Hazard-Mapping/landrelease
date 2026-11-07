@@ -32,12 +32,13 @@ from pathlib import Path
 import geopandas as gpd
 import numpy as np
 import pytest
+from conftest import INHERITED_PILOT
 from shapely.geometry import Point, Polygon
 
 from landrelease.provenance import SyntheticDataError
 
 REPO = Path(__file__).resolve().parents[1]
-INHERITED = REPO / "inherited" / "iraqpilot" / "scripts"
+INHERITED = INHERITED_PILOT / "scripts"
 
 #: Every test in this module reads or imports a script under `inherited/`, which is not
 #: published - see PROVENANCE.md. Without this the module raises FileNotFoundError in a fresh

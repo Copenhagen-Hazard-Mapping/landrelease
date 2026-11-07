@@ -7,7 +7,7 @@ sharing this checkout never touch each other's data or outputs.
 ```
 workspaces/
   _template/              copy this to start a new deployment
-  fsd_PLACE_north/
+  my_workspace/
     configs/run.yaml      <- the config. It must sit in a `configs/` directory.
     data/raw/             <- YOUR INPUT LAYERS GO HERE
     data/processed/       generated: samples.parquet, features.parquet
@@ -18,9 +18,9 @@ workspaces/
 ## Starting a deployment
 
 ```bash
-cp -r workspaces/_template workspaces/fsd_PLACE_north
-# put your layers in workspaces/fsd_PLACE_north/data/raw/
-landrelease run-all --config workspaces/fsd_PLACE_north/configs/run.yaml
+cp -r workspaces/_template workspaces/my_workspace
+# put your layers in workspaces/my_workspace/data/raw/
+landrelease run-all --config workspaces/my_workspace/configs/run.yaml
 ```
 
 The config's location determines where every relative path resolves: a config at

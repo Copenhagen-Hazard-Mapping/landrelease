@@ -19,9 +19,13 @@ licensing, for review, and for knowing which code has tests behind it.
 | `workspaces/` | the per-deployment workspace scaffolding and its template |
 | `README.md`, `PROVENANCE.md`, `CITATION.cff`, `pyproject.toml`, `uv.lock`, `.gitignore`, `.pre-commit-config.yaml` | project metadata |
 
+The parser in this repository renames its region-specific identifiers to neutral names: `REGION_BBOX`, `in_region`
+and the validation flag `outside_region_bbox`. Output compared with a copy that predates the rename needs that flag
+mapped.
+
 One exception: `src/landrelease/corpus_stats.py` reproduces an FSD `iedType`
 vocabulary together with two small normalisation functions (`_normalize`,
-`harmonize_fsd`) from CHM's internal `iraqpilot` repository (`scripts/merge_DATASET.py`), written by CHM staff, kept byte-identical deliberately
+`harmonize_fsd`) from CHM's internal pilot repository (`scripts/merge_DATASET.py`), written by CHM staff, kept byte-identical deliberately
 so the two stay in step. CHM is a joint copyright holder of this repository; the
 origin is recorded in the source comments at each site.
 
@@ -31,7 +35,7 @@ Covered by the Apache-2.0 licence in `LICENSE` and the attribution in `NOTICE`.
 
 None is published here, with the single exception recorded above.
 
-Material received from CHM during the engagement — an PLACE data ingestion and
+Material received from CHM during the engagement — a data ingestion and
 preprocessing pipeline built against the NEC platform — is held outside this
 repository and excluded by `.gitignore`. It was written by a single CHM contributor
 and is withheld pending CHM's written decision on whether, and under what terms, it

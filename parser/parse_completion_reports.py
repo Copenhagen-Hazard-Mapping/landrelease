@@ -4,7 +4,7 @@
 
 """parse_completion_reports.py — FSD/DMA completion reports → validated GeoJSON.
 
-Reads the three report formats found in the CHM PLACE corpus and emits one
+Reads the three report formats found in the CHM corpus and emits one
 FeatureCollection in the same conventions as clean_DATASET.py, so the
 output drops straight into the existing mappings/ + ingest_all.py chain.
 
@@ -48,7 +48,7 @@ from chm_geo import (  # noqa: E402
     area_tolerance,
     cross_check_mgrs,
     fix_bidi,
-    in_PLACE,
+    in_region,
     mgrs_to_lonlat,
     normalize_arabic,
     parse_mgrs,
@@ -706,8 +706,8 @@ def build_and_validate(rec: Record) -> dict | None:
         from chm_geo import utm_to_wgs84
 
         lat, lon = utm_to_wgs84(rec.zone or 38, e, n, northern=(rec.band or "S") >= "N")
-        if not in_PLACE(lon, lat):
-            rec.flags.append(f"outside_PLACE_bbox:{lon:.4f},{lat:.4f}")
+        if not in_region(lon, lat):
+            rec.flags.append(f"outside_region_bbox:{lon:.4f},{lat:.4f}")
         ring_ll.append([round(lon, 7), round(lat, 7)])
 
     bm_lon = bm_lat = None
@@ -748,7 +748,7 @@ def build_and_validate(rec: Record) -> dict | None:
     HARD = (
         "degenerate_ring",
         "insufficient_vertices",
-        "outside_PLACE_bbox",
+        "outside_region_bbox",
         "docx_coordinates_all_identical",
         "area_mismatch",
         "reader_error",

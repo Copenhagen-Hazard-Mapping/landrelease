@@ -12,7 +12,7 @@
 #   * The neural models are deferred to the DL phase. Leaving them enabled costs roughly 5x
 #     the wall clock on every run and exercises code that is not yet under review. Their
 #     hyper-parameter blocks are kept below untouched, so re-enabling is a one-line edit.
-#     Gradient boosting (lightgbm, xgboost) is not enabled either: on the merged PLACE corpus
+#     Gradient boosting (lightgbm, xgboost) is not enabled either: on the merged real corpus
 #     it ran below the random forest on both feature sets.
 #   * Positives come only from records that evidence contamination. An `unknown` record
 #     attests that an area was worked, not that anything was found in it, and a record whose
@@ -21,7 +21,7 @@
 #
 # The feature set is the default's 18-feature `expanded`. This file once narrowed it to the
 # paper's 7 starred features, for a first corpus of ~404 sampled rows. On the 30,880-row merged
-# PLACE corpus `expanded` ran ahead of `base` for every model: random forest ROC AUC 0.843 ->
+# real corpus `expanded` ran ahead of `base` for every model: random forest ROC AUC 0.843 ->
 # 0.856 and FAR rate 0.303 -> 0.266 at threshold 0.4, with the flagged area roughly halved at
 # the same polygon coverage. The narrowing was dropped on that evidence.
 #
@@ -182,7 +182,7 @@ evaluation:
   # Dead zone between a fold and the one being scored: a training row within this distance of an
   # edge it shares with a test block is dropped from training, and kept in the test half. Blocks
   # are adjacent squares otherwise, so two points a metre apart across an edge train and test each
-  # other. 50 m costs 2.4-2.8 % of training rows per fold on the PLACE workspace and cuts the share
+  # other. 50 m costs 2.4-2.8 % of training rows per fold on the real-data workspace and cuts the share
   # of positive test points with a ground-sharing partner in training from 9.11 % to 6.63 %.
   # It is not a measured autocorrelation range - see block_size_m's caveat in `check`.
   block_buffer_m: 50

@@ -119,10 +119,10 @@ and writes stays inside that workspace, so several organisations can share one c
 without touching each other's data or results.
 
 ```bash
-cp -r workspaces/_template workspaces/fsd_PLACE_north
-# put your layers in workspaces/fsd_PLACE_north/data/raw/
-landrelease check   --config workspaces/fsd_PLACE_north/configs/run.yaml
-landrelease run-all --config workspaces/fsd_PLACE_north/configs/run.yaml
+cp -r workspaces/_template workspaces/my_workspace
+# put your layers in workspaces/my_workspace/data/raw/
+landrelease check   --config workspaces/my_workspace/configs/run.yaml
+landrelease run-all --config workspaces/my_workspace/configs/run.yaml
 ```
 
 `check` validates every configured layer before anything runs - present, readable, has a
@@ -133,7 +133,7 @@ Run it first, every time you change the data. `--json report.json` writes the sa
 machine-readable form; [`docs/check-report.md`](docs/check-report.md) defines every field.
 
 ```
-workspaces/fsd_PLACE_north/
+workspaces/my_workspace/
   configs/run.yaml      the config - it must sit in a `configs/` directory
   data/raw/             YOUR INPUT LAYERS
   data/outputs/         YOUR RESULTS: predictions.gpkg, metrics.json,
@@ -160,7 +160,7 @@ large, open and identical for everyone working in the same place, so a deploymen
 rather than receiving them:
 
 ```bash
-python scripts/fetch_rasters.py --config workspaces/fsd_PLACE_north/configs/run.yaml \
+python scripts/fetch_rasters.py --config workspaces/my_workspace/configs/run.yaml \
     --country PLACE --variant <constrained|unconstrained> --year 2020 --dry-run
 ```
 
@@ -179,7 +179,7 @@ exact URLs, the tiles, the digests and what reprojection did to the population t
 `configs/ml_phase_rs_lulc.yaml` and `configs/ml_phase_rs.yaml`:
 
 ```bash
-python scripts/fetch_rasters.py --config workspaces/fsd_PLACE_north/configs/run.yaml \
+python scripts/fetch_rasters.py --config workspaces/my_workspace/configs/run.yaml \
     --rasters lulc,ndvi --lulc-year 2018 --ndvi-year 2020 --dry-run
 ```
 
@@ -202,7 +202,7 @@ out. For the SOURCE layer of `configs/ml_phase_rs_llm_SOURCE_mine.yaml`:
 ```bash
 python scripts/filter_layer.py --source <your SOURCE extract> --field SOURCE \
     --value "SOURCE" --value "SOURCE" \
-    --out workspaces/fsd_PLACE_north/data/interim/SOURCE_mine.geojson
+    --out workspaces/my_workspace/data/interim/SOURCE_mine.geojson
 ```
 
 The output holds the geometry and the filter field only (add `--keep <field>` for more), and two

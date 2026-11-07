@@ -33,8 +33,8 @@ CONFIGS = ROOT / "configs"
 #: Measured before any change of this phase (specs, V0.3).
 FINGERPRINTS = {"default.yaml": "80ab9b2da6cf5528", "ml_phase.yaml": "1eb09313c00c8f5b"}
 SHA256 = {
-    "default.yaml": "65e90c53c2597b9f2a02a14ee9bc4d3926f0a41df66125a2ed341a9e60a0886c",
-    "ml_phase.yaml": "1ec246c346cdd0a8be94b8d2e302df7afc58f6a4643fc4230f030086a1c5ca9e",
+    "default.yaml": "f3dc6c98ea8b1c1270958c4dd8d0cfe868d5bd434feaa4e2d051362492de2d8e",
+    "ml_phase.yaml": "6cf9ac5d2fe179218d1eac9a7afca5fb38f95ab8fa79e2a01245fc4e58fe34f9",
 }
 
 LULC = [

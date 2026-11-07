@@ -612,7 +612,7 @@ def test_the_product_string_names_the_variant_out_loud(fr):
 
 def test_the_country_code_is_validated(fr):
     with pytest.raises(ValueError, match="alpha-3"):
-        fr.worldpop_url("PLACE", variant="constrained", year=2020)
+        fr.worldpop_url("ABCD", variant="constrained", year=2020)
 
 
 def test_a_lower_case_code_still_works(fr):

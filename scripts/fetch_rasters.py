@@ -103,7 +103,7 @@ CONSERVATION_BOUND = 0.001
 
 #: The smallest share of the buffered boundary a population file may cover and still be taken for
 #: the right country and product. The right file misses only border slivers where two sources
-#: disagree about the border - 0.002193 % for `PLACE_real` - and a file whose bounding box leaves a
+#: disagree about the border - 0.002193 % for the real workspace - and a file whose bounding box leaves a
 #: tenth of the area uncovered is about a different area. See `docs/rasters-provenance.md`.
 MIN_COVERAGE_FRACTION = 0.9
 

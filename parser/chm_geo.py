@@ -195,12 +195,12 @@ def area_tolerance(computed_area: float, utm_points: list) -> float:
     return max(0.02 * computed_area, 0.5 * perimeter(utm_points))
 
 
-# PLACE bounding box, generous by ~0.5° on each side.
-PLACE_BBOX = (38.5, 28.5, 49.0, 37.5)  # lon_min, lat_min, lon_max, lat_max
+# Bounding box of the corpus region, generous by ~0.5° on each side.
+REGION_BBOX = (38.5, 28.5, 49.0, 37.5)  # lon_min, lat_min, lon_max, lat_max
 
 
-def in_PLACE(lon: float, lat: float) -> bool:
-    lo_min, la_min, lo_max, la_max = PLACE_BBOX
+def in_region(lon: float, lat: float) -> bool:
+    lo_min, la_min, lo_max, la_max = REGION_BBOX
     return lo_min <= lon <= lo_max and la_min <= lat <= la_max
 
 

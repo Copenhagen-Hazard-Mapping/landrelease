@@ -335,7 +335,7 @@ def test_the_accepted_extensions_come_from_the_shared_allowlist(tmp_path):
 
 
 def test_a_wrong_extension_is_named_with_both_fixes(tmp_path):
-    """The PLACE_real case: waterways.geojson on disk, waterways.gpkg in the config."""
+    """The real workspace's case: waterways.geojson on disk, waterways.gpkg in the config."""
     raw = tmp_path / "data" / "raw"
     raw.mkdir(parents=True)
     (raw / "waterways.geojson").write_text("{}")

@@ -42,7 +42,7 @@ SQUARE_UTM = [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)]
 
 
 def _ll(ring):
-    """A lon/lat stand-in with the same topology (scaled into degrees near PLACE)."""
+    """A lon/lat stand-in with the same topology (scaled into degrees near 43° E, 35° N)."""
     return [[43.0 + x / 100000.0, 35.0 + y / 100000.0] for x, y in ring]
 
 
@@ -100,7 +100,7 @@ def test_self_intersecting_is_a_soft_flag_not_a_quarantine_gate(parser):
     hard = (
         "degenerate_ring",
         "insufficient_vertices",
-        "outside_PLACE_bbox",
+        "outside_region_bbox",
         "docx_coordinates_all_identical",
         "area_mismatch",
         "reader_error",

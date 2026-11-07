@@ -24,6 +24,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from conftest import INHERITED_PILOT
 
 from landrelease.config import PathsCfg
 from landrelease.model_store import ModelIntegrityError, _load_model, _model_path, _write_model
@@ -116,12 +117,12 @@ def test_path_key_lookup_is_restricted_to_declared_fields():
 
 @pytest.fixture(scope="module")
 def ingest_all():
-    return _load(REPO / "inherited/iraqpilot/scripts/Ingestion/ingest_all.py", "ingest_all")
+    return _load(INHERITED_PILOT / "scripts/Ingestion/ingest_all.py", "ingest_all")
 
 
 def test_every_shipped_mapping_still_resolves(ingest_all):
     """Containment must not reject any real mapping - all 68 use relative ``cleaned/`` paths."""
-    mappings = sorted((REPO / "inherited/iraqpilot/mappings").glob("*.yaml"))
+    mappings = sorted((INHERITED_PILOT / "mappings").glob("*.yaml"))
     assert mappings, "no mapping YAMLs found"
     for mapping in mappings:
         _, _, cleaned = ingest_all.parse_yaml_header(mapping)
@@ -141,7 +142,7 @@ def test_cleaned_file_comment_cannot_escape_the_project(ingest_all, cleaned):
 @pytest.fixture(scope="module")
 def fetch_model_jsons():
     return _load(
-        REPO / "inherited/iraqpilot/scripts/evaluation/Model-evaluation/fetch_model_jsons.py",
+        INHERITED_PILOT / "scripts/evaluation/Model-evaluation/fetch_model_jsons.py",
         "fetch_model_jsons",
     )
 
@@ -405,7 +406,30 @@ _TERM_SEPARATORS = str.maketrans("", "", " -_")
 #: out while still catching an id joined into a stem by an underscore.
 _HAZARD_AREA_ID = re.compile(r"(?<![A-Za-z])HA[\s_-]*\d{3,4}")  # publication-guard-pattern
 
-_PLACE_SCAN_ROOTS = ("docs", "notebooks", "src", "parser", "scripts", "tests", "configs", "workspaces")
+_PLACE_SCAN_ROOTS = ("docs", "notebooks", "src", "parser", "scripts", "tests", "configs")
+
+#: `workspaces/` is not a root above: it is in `_SCAN_SKIP`, so `_scannable_files` never yields a file under it,
+#: and a `workspaces` root matched nothing - the guard missed `workspaces/README.md`. The tracked documentation and
+#: the two synthetic workspaces are therefore named here and scanned explicitly; no other workspace folder is ever
+#: read, because those hold a deployment's own data.
+_PLACE_SCAN_WORKSPACE_PATHS = ("workspaces/README.md", "workspaces/_template", "workspaces/demo")
+
+
+def _is_scannable_kind(path: Path) -> bool:
+    """`_is_scannable` without its `workspaces` skip: the other skipped kinds and hidden directories still apply."""
+    parts = path.relative_to(REPO).parts
+    if set(parts) & (_SCAN_SKIP - {"workspaces"}) or any(part.startswith(".") for part in parts[:-1]):
+        return False
+    return path.is_file() and path.suffix in _SCAN_SUFFIXES
+
+
+def _workspace_scan_files() -> list[Path]:
+    """The scannable files under `_PLACE_SCAN_WORKSPACE_PATHS`, and nothing else in `workspaces/`."""
+    files = []
+    for entry in (REPO / p for p in _PLACE_SCAN_WORKSPACE_PATHS):
+        candidates = [entry] if entry.is_file() else sorted(entry.rglob("*"))
+        files += [path for path in candidates if _is_scannable_kind(path) and _is_text(path)]
+    return files
 
 
 def _guard_terms() -> list[str]:
@@ -423,7 +447,8 @@ def _guard_terms() -> list[str]:
 def _place_scan_files() -> list[Path]:
     """The scan roots, plus every top-level text file - `CITATION.cff` carries no scanned suffix."""
     files = [path for path in _scannable_files() if any(path.is_relative_to(REPO / r) for r in _PLACE_SCAN_ROOTS)]
-    return files + [path for path in sorted(REPO.iterdir()) if path.is_file() and _is_text(path)]
+    top_level = [path for path in sorted(REPO.iterdir()) if path.is_file() and _is_text(path)]
+    return files + top_level + _workspace_scan_files()
 
 
 def _place_name_hits(line: str, terms: list[str]) -> list[str]:
@@ -478,6 +503,31 @@ def test_the_place_name_guard_reads_docs(guard_repo):
     (guard_repo / "docs" / "guide.md").write_text("Survey near ZORBAVILLE.\n", encoding="utf-8")
     with pytest.raises(AssertionError, match=r"docs/guide\.md:1: guard term"):
         test_no_corpus_place_names_are_committed()
+
+
+def test_the_place_name_guard_reads_the_workspaces_readme(guard_repo):
+    (guard_repo / "workspaces").mkdir()
+    (guard_repo / "workspaces" / "README.md").write_text("cp -r _template zorbaville_north\n", encoding="utf-8")
+    with pytest.raises(AssertionError, match=r"workspaces/README\.md:1: guard term"):
+        test_no_corpus_place_names_are_committed()
+
+
+@pytest.mark.parametrize("workspace", ["_template", "demo"])
+def test_the_place_name_guard_reads_the_synthetic_workspaces(guard_repo, workspace):
+    configs = guard_repo / "workspaces" / workspace / "configs"
+    configs.mkdir(parents=True)
+    (configs / "run.yaml").write_text("# copied from Zorbaville\n", encoding="utf-8")
+    with pytest.raises(AssertionError, match=rf"workspaces/{workspace}/configs/run\.yaml:1: guard term"):
+        test_no_corpus_place_names_are_committed()
+
+
+def test_the_place_name_guard_never_reads_another_workspace(guard_repo):
+    """A deployment's own workspace holds its data: the guard does not open it, whatever it contains."""
+    configs = guard_repo / "workspaces" / "zorbaville_real" / "configs"
+    configs.mkdir(parents=True)
+    (configs / "run.yaml").write_text("# Zorbaville\n", encoding="utf-8")
+    test_no_corpus_place_names_are_committed()
+    assert not any("zorbaville_real" in str(path) for path in _place_scan_files())
 
 
 #: Both hazard-id patterns, so each case below is asserted against the two guards that read ids.

@@ -223,7 +223,7 @@ def evidential_subset(frame: pd.DataFrame) -> Tuple[pd.DataFrame, Dict[str, int]
 
 # --------------------------------------------------------------------------- hazard class
 
-# Vocabulary copied verbatim from merge_DATASET.py (iraqpilot, FSD iedType
+# Vocabulary copied verbatim from merge_DATASET.py (CHM's internal pilot repository, FSD iedType
 # harmonisation) so this module stays reproducible without reaching outside the repo. Any
 # change there must be mirrored here; test_corpus_stats.py pins the mapping.
 _FSD_IED = {

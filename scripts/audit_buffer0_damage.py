@@ -67,7 +67,7 @@ REPORTED_AREA_KEYS = ("areaReported", "area_reported", "Area", "area", "totalAre
 PINCH_EPS = 1e-9
 
 #: A source coordinate derived from MGRS lands on a metre grid; reprojected to degrees at
-#: PLACE's latitude that is ~1e-5. A computed intersection point carries far more precision.
+#: the study region's latitude that is ~1e-5. A computed intersection point carries far more precision.
 #: Vertices with more than this many decimal places are candidates for being computed.
 PRECISION_DP = 9
 

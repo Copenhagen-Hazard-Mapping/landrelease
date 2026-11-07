@@ -389,9 +389,9 @@ def test_the_shipped_workspace_template_loads_and_roots_at_itself():
 
 
 def test_two_workspaces_resolve_to_disjoint_trees(tmp_path):
-    for org in ("fsd_PLACE", "npa_south"):
+    for org in ("org_a", "npa_south"):
         _write(tmp_path / f"workspaces/{org}/configs/run.yaml", "project: {seed: 1}\n")
-    a = load_config(tmp_path / "workspaces/fsd_PLACE/configs/run.yaml")
+    a = load_config(tmp_path / "workspaces/org_a/configs/run.yaml")
     b = load_config(tmp_path / "workspaces/npa_south/configs/run.yaml")
     assert a.root != b.root
     for key in ("hazards", "samples", "features", "models", "predictions", "metrics"):
@@ -656,7 +656,7 @@ def test_the_cache_does_not_affect_equality_or_the_fingerprint(tmp_path):
 def test_a_workspace_holding_only_geojson_needs_no_config_edit(tmp_path):
     """The failure this phase exists to remove, in the shape it was found in.
 
-    `workspaces/PLACE_real/` held `waterways.geojson` while its config said
+    The real workspace held `waterways.geojson` while its config said
     `data/raw/waterways.gpkg`, so `landrelease check` reported the one layer that deployment
     actually had as missing. Declared by stem, the same directory resolves.
     """

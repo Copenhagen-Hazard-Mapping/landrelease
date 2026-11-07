@@ -25,6 +25,10 @@ if str(SRC) not in sys.path:
 
 from landrelease.config import Config
 
+#: The inherited pilot repository under `inherited/` (unpublished, PROVENANCE.md), named here and nowhere else. The
+#: folder name is neutral on purpose; a checkout that holds the material renames its local folder to match.
+INHERITED_PILOT = ROOT / "inherited" / "chm_pilot"
+
 #: A 20 x 20 km scene over central Afghanistan, large enough for the 2000 m hard buffers.
 SCENE_CRS = "EPSG:32642"
 SCENE_BOUNDS = [400000.0, 3700000.0, 420000.0, 3720000.0]
