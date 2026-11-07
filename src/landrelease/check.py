@@ -31,7 +31,7 @@ import logging
 import shlex
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import geopandas as gpd
 import numpy as np
@@ -670,29 +670,76 @@ def _report_grid_cap(report: CheckReport, cfg: Config, area: Any) -> None:
         report.add(ERROR, "boundary", str(exc))
 
 
+class _Labels(NamedTuple):
+    """The usable hazard polygons and what the label policy makes of them; computed once, read by each label check."""
+
+    usable: gpd.GeoDataFrame
+    declared: pd.Series
+    admitted: pd.Series
+    sources: gpd.GeoDataFrame
+    states: dict[str, int]
+
+
 def check_config(cfg: Config) -> CheckReport:
-    """Validate every input a run of ``cfg`` would open, without running a stage."""
+    """Validate every input a run of ``cfg`` would open, without running a stage.
+
+    The stages run in a fixed order and add their findings in that order; a stage that leaves the next nothing to
+    work on ends the check: no working CRS, no hazard polygon with area, no polygon admitted as positive evidence.
+    """
     report = CheckReport()
     report.add(INFO, "config", f"workspace root {cfg.root}")
 
-    declared = _declared_layers(cfg)
-    frames = {key: _check_vector(report, cfg, key, spec) for key, spec in declared.items()}
+    frames = _check_vectors(report, cfg)
     hazards, boundary = frames.get("hazards"), frames.get("boundary")
     metric = _working_crs(report, cfg, hazards)
-    for raster in cfg.features.rasters:  # after the working CRS, which each raster's CRS must equal
-        _check_raster(report, cfg, raster.path_key, required=not raster.optional, expected_crs=metric)
+    _check_rasters(report, cfg, metric)
     if metric is None:
         return report
 
+    usable = _usable_hazards(report, hazards, metric)
+    if usable is None:
+        return report
+    _check_hazard_provenance(report, hazards)
+    if boundary is not None and len(boundary):
+        _check_boundary(report, cfg, boundary, usable, metric)
+    _check_feature_columns(report, cfg)
+
+    sources = _check_labels(report, cfg, usable)
+    if sources is None:
+        return report
+    _check_sampling(report, cfg, sources)
+    spread = _check_hazard_spacing(report, sources)
+    _check_block_size(report, cfg, sources, spread)
+    return report
+
+
+def _check_vectors(report: CheckReport, cfg: Config) -> dict[str, gpd.GeoDataFrame | None]:
+    """Every declared vector layer, in declaration order: its frame, or ``None`` after the findings say why."""
+    declared = _declared_layers(cfg)
+    return {key: _check_vector(report, cfg, key, spec) for key, spec in declared.items()}
+
+
+def _check_rasters(report: CheckReport, cfg: Config, metric: str | None) -> None:
+    """Every configured raster, checked against the working CRS ``metric`` (``None`` when it did not resolve)."""
+    for raster in cfg.features.rasters:  # after the working CRS, which each raster's CRS must equal
+        _check_raster(report, cfg, raster.path_key, required=not raster.optional, expected_crs=metric)
+
+
+def _usable_hazards(report: CheckReport, hazards: gpd.GeoDataFrame, metric: str) -> gpd.GeoDataFrame | None:
+    """The hazard polygons with positive area in the working CRS, or ``None`` after an ERROR when there is none."""
     hazards_m = hazards.to_crs(metric)
     hazards_m = io.repair_geometries(hazards_m, label="hazards")
     usable = hazards_m[hazards_m.geometry.area > 0] if len(hazards_m) else hazards_m
     if len(usable) == 0:
         report.add(ERROR, "hazards", "no hazard polygon has positive area; no positive can be sampled")
-        return report
+        return None
     if len(usable) < len(hazards):
         report.add(WARN, "hazards", f"{len(hazards) - len(usable)} hazard(s) have no area and will be skipped")
+    return usable
 
+
+def _check_hazard_provenance(report: CheckReport, hazards: gpd.GeoDataFrame) -> None:
+    """Whether the hazard layer declares itself real or synthetic, so the generator never overwrites real data."""
     if prov.PROVENANCE_FIELD not in hazards.columns:
         report.add(
             WARN,
@@ -704,39 +751,46 @@ def check_config(cfg: Config) -> CheckReport:
         values = hazards[prov.PROVENANCE_FIELD].tolist()
         report.add(INFO, "hazards", f"{prov.PROVENANCE_FIELD}={'real' if prov.declares_real(values) else 'synthetic'}")
 
-    # ------------------------------------------------------------------ cross-layer
-    if boundary is not None and len(boundary):
-        boundary_m = boundary.to_crs(metric)
-        area = io.repair_geometries(boundary_m, label="boundary").geometry.union_all()
-        hit = int(usable.geometry.intersects(area).sum())
-        if hit == 0:
-            report.add(
-                ERROR,
-                "boundary",
-                "no hazard polygon intersects the boundary. Nothing crashes, but positives would "
-                "be drawn inside the hazards and negatives inside the boundary, so the model "
-                "would separate two regions rather than two conditions. Check the CRS and extent "
-                "of both layers.",
-            )
-        elif hit < len(usable):
-            report.add(WARN, "boundary", f"only {hit}/{len(usable)} hazard(s) intersect the boundary")
-        cells = area.area / (cfg.predict.grid_resolution_m**2)
-        report.add(
-            INFO,
-            "boundary",
-            f"prediction grid will be roughly {int(cells):,} cells at {cfg.predict.grid_resolution_m:g} m",
-        )
-        if cells > 5_000_000:
-            report.add(WARN, "boundary", "that grid is very large; consider a coarser predict.grid_resolution_m")
-        _report_grid_cap(report, cfg, area)
 
-    # ------------------------------------------------------------------ what the run implies
+def _check_boundary(
+    report: CheckReport, cfg: Config, boundary: gpd.GeoDataFrame, usable: gpd.GeoDataFrame, metric: str
+) -> None:
+    """Cross-layer: do the hazards fall inside the boundary, and how large is the prediction grid over it."""
+    boundary_m = boundary.to_crs(metric)
+    area = io.repair_geometries(boundary_m, label="boundary").geometry.union_all()
+    hit = int(usable.geometry.intersects(area).sum())
+    if hit == 0:
+        report.add(
+            ERROR,
+            "boundary",
+            "no hazard polygon intersects the boundary. Nothing crashes, but positives would "
+            "be drawn inside the hazards and negatives inside the boundary, so the model "
+            "would separate two regions rather than two conditions. Check the CRS and extent "
+            "of both layers.",
+        )
+    elif hit < len(usable):
+        report.add(WARN, "boundary", f"only {hit}/{len(usable)} hazard(s) intersect the boundary")
+    cells = area.area / (cfg.predict.grid_resolution_m**2)
+    report.add(
+        INFO,
+        "boundary",
+        f"prediction grid will be roughly {int(cells):,} cells at {cfg.predict.grid_resolution_m:g} m",
+    )
+    if cells > 5_000_000:
+        report.add(WARN, "boundary", "that grid is very large; consider a coarser predict.grid_resolution_m")
+    _report_grid_cap(report, cfg, area)
+
+
+def _check_feature_columns(report: CheckReport, cfg: Config) -> None:
+    """What the run implies: the configured feature set, its columns that carry no information, the models."""
     spec = F.feature_spec(cfg, cfg.features.feature_set)
     report.add(INFO, "config", f"feature set {cfg.features.feature_set!r}: {len(spec)} column(s) -> {spec.columns}")
     _report_empty_columns(report, cfg, spec)
     report.add(INFO, "config", f"models enabled: {cfg.models.enabled}")
 
-    # ------------------------------------------------------------------ label semantics
+
+def _check_labels(report: CheckReport, cfg: Config, usable: gpd.GeoDataFrame) -> gpd.GeoDataFrame | None:
+    """Label semantics: the polygons the policy admits as positive evidence, or ``None`` after an ERROR if none."""
     from landrelease import sampling as S
 
     declared = S.hazard_label_states(usable)
@@ -764,56 +818,7 @@ def check_config(cfg: Config) -> CheckReport:
             fix=policy_pointer,
         )
     else:
-        report.add(
-            INFO,
-            "labels",
-            f"{S.LABEL_STATE_COL} on {len(usable)} hazard polygon(s): "
-            + ", ".join(
-                f"{state or '(blank)'} {count} "
-                f"({'admitted' if _state_is_admitted(declared, admitted, state) else 'excluded'})"
-                for state, count in sorted(states.items())
-            )
-            + " - admitted or excluded as positive evidence under the configured policy",
-        )
-        report.add(
-            INFO,
-            "labels",
-            f"positive_label_states={list(cfg.sampling.positive_label_states)} admits "
-            f"{len(sources)}/{len(usable)} polygon(s) as positive evidence today",
-        )
-        _report_blank_findings(report, usable, declared, admitted)
-
-        n_null, n_blank = _empty_label_states(usable, S.LABEL_STATE_COL)
-        if n_null or n_blank:
-            parts = []
-            if n_null:
-                parts.append(
-                    f"{n_null} record(s) leave {S.LABEL_STATE_COL!r} null, which reads as "
-                    f"{S.STATE_UNDECLARED!r} and is admitted as positive evidence today"
-                )
-            if n_blank:
-                parts.append(
-                    f"{n_blank} record(s) carry an empty string, which matches no state in the "
-                    f"policy and is excluded today"
-                )
-            report.add(
-                WARN,
-                "labels",
-                "; ".join(parts) + f". Neither is the same as the whole layer having no {S.LABEL_STATE_COL!r} "
-                f"column, in which case every record is admitted.",
-                fix=policy_pointer,
-            )
-
-        evidenced = int((declared[admitted] == "positive").sum())
-        if len(sources) and evidenced / len(sources) < 0.5:
-            report.add(
-                WARN,
-                "labels",
-                f"{evidenced} of the {len(sources)} admitted polygon(s) record evidenced "
-                f"contamination; the rest attest that an area was worked, not what was found. "
-                f"A model trained on them is substantially learning where survey happened.",
-                fix="state this alongside any metric produced from this data (mission principle 2)",
-            )
+        _report_label_states(report, cfg, _Labels(usable, declared, admitted, sources, states), policy_pointer)
     if len(sources) == 0:
         report.add(
             ERROR,
@@ -822,8 +827,78 @@ def check_config(cfg: Config) -> CheckReport:
             f"{sorted(states)} and positive_label_states admits "
             f"{list(cfg.sampling.positive_label_states)}",
         )
-        return report
+        return None
+    return sources
 
+
+def _report_label_states(report: CheckReport, cfg: Config, labels: _Labels, policy_pointer: str) -> None:
+    """The declared label states, what the policy admits, blank findings, empty states and the evidenced share."""
+    from landrelease import sampling as S
+
+    usable, declared, admitted, sources, states = labels
+    report.add(
+        INFO,
+        "labels",
+        f"{S.LABEL_STATE_COL} on {len(usable)} hazard polygon(s): "
+        + ", ".join(
+            f"{state or '(blank)'} {count} "
+            f"({'admitted' if _state_is_admitted(declared, admitted, state) else 'excluded'})"
+            for state, count in sorted(states.items())
+        )
+        + " - admitted or excluded as positive evidence under the configured policy",
+    )
+    report.add(
+        INFO,
+        "labels",
+        f"positive_label_states={list(cfg.sampling.positive_label_states)} admits "
+        f"{len(sources)}/{len(usable)} polygon(s) as positive evidence today",
+    )
+    _report_blank_findings(report, usable, declared, admitted)
+    _report_empty_label_states(report, usable, policy_pointer)
+    _report_evidenced_share(report, labels)
+
+
+def _report_empty_label_states(report: CheckReport, usable: gpd.GeoDataFrame, policy_pointer: str) -> None:
+    """A WARN for records whose label state is null or an empty string: the policy treats the two differently."""
+    from landrelease import sampling as S
+
+    n_null, n_blank = _empty_label_states(usable, S.LABEL_STATE_COL)
+    if n_null or n_blank:
+        parts = []
+        if n_null:
+            parts.append(
+                f"{n_null} record(s) leave {S.LABEL_STATE_COL!r} null, which reads as "
+                f"{S.STATE_UNDECLARED!r} and is admitted as positive evidence today"
+            )
+        if n_blank:
+            parts.append(
+                f"{n_blank} record(s) carry an empty string, which matches no state in the policy and is excluded today"
+            )
+        report.add(
+            WARN,
+            "labels",
+            "; ".join(parts) + f". Neither is the same as the whole layer having no {S.LABEL_STATE_COL!r} "
+            f"column, in which case every record is admitted.",
+            fix=policy_pointer,
+        )
+
+
+def _report_evidenced_share(report: CheckReport, labels: _Labels) -> None:
+    """A WARN when fewer than half the admitted polygons record evidenced contamination rather than worked area."""
+    evidenced = int((labels.declared[labels.admitted] == "positive").sum())
+    if len(labels.sources) and evidenced / len(labels.sources) < 0.5:
+        report.add(
+            WARN,
+            "labels",
+            f"{evidenced} of the {len(labels.sources)} admitted polygon(s) record evidenced "
+            f"contamination; the rest attest that an area was worked, not what was found. "
+            f"A model trained on them is substantially learning where survey happened.",
+            fix="state this alongside any metric produced from this data (mission principle 2)",
+        )
+
+
+def _check_sampling(report: CheckReport, cfg: Config, sources: gpd.GeoDataFrame) -> None:
+    """How many rows sampling would draw from the admitted polygons, and a WARN when the positives are very few."""
     per = cfg.sampling.positives_per_polygon
     positives = len(sources) * per
     total = positives * (1 + cfg.sampling.negatives_per_positive)
@@ -831,6 +906,9 @@ def check_config(cfg: Config) -> CheckReport:
     if positives < 50:
         report.add(WARN, "sampling", f"~{positives} positives is very few; treat every metric as indicative")
 
+
+def _check_hazard_spacing(report: CheckReport, sources: gpd.GeoDataFrame) -> CentroidSpread:
+    """Duplicate centroids and the nearest-neighbour spacing of the admitted polygons; the spread is returned."""
     spread = centroid_spread(sources.geometry)
     if spread.n_duplicated:
         report.add(
@@ -857,7 +935,11 @@ def check_config(cfg: Config) -> CheckReport:
             f"hazard spacing cannot be measured: {spread.n_unique} distinct location(s) - "
             f"a nearest neighbour needs two",
         )
+    return spread
 
+
+def _check_block_size(report: CheckReport, cfg: Config, sources: gpd.GeoDataFrame, spread: CentroidSpread) -> None:
+    """The configured block size against the hazard spacing: blocks spanned, the advised size, the fold cap."""
     centroids = sources.geometry.centroid
     blocks = len(np.unique(E.spatial_block_labels(centroids.x, centroids.y, cfg.evaluation.block_size_m)))
     report.add(
@@ -891,7 +973,6 @@ def check_config(cfg: Config) -> CheckReport:
             f"fewer indicative blocks ({blocks}) than evaluation.n_splits ({cfg.evaluation.n_splits}); "
             "cross-validation caps the fold count at the number of blocks",
         )
-    return report
 
 
 def check_paths(cfg: Config) -> CheckReport:
