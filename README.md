@@ -660,6 +660,7 @@ landrelease/
 ├── src/landrelease/
 │   ├── config.py               # typed configuration loader, `extends:` layering, root resolution
 │   ├── check.py                # pre-flight validation of a deployment's input layers
+│   ├── block_size.py           # hazard spacing and the evaluation block size it implies
 │   ├── crs.py                  # metric CRS resolution and validation
 │   ├── io.py                   # vector + raster read/write, geometry repair
 │   ├── paths.py                # how a path is recorded: relative to a base, never absolute

@@ -437,7 +437,7 @@ def _squares(centres, half=5.0):
 
 
 def test_the_median_spacing_of_a_lattice_is_its_pitch():
-    from landrelease.check import centroid_spread
+    from landrelease.block_size import centroid_spread
 
     pitch = 250.0
     centres = [(i * pitch, j * pitch) for i in range(6) for j in range(6)]
@@ -452,7 +452,7 @@ def test_the_median_spacing_of_a_lattice_is_its_pitch():
 
 def test_duplicates_do_not_move_the_spacing():
     """The reason unique centroids exist: zero-distance pairs would drag p90 to the floor."""
-    from landrelease.check import centroid_spread
+    from landrelease.block_size import centroid_spread
 
     pitch = 250.0
     centres = [(i * pitch, 0.0) for i in range(10)]
@@ -468,7 +468,7 @@ def test_duplicates_do_not_move_the_spacing():
 
 def test_centroids_within_a_metre_are_one_location():
     """A re-digitised copy sits a few decimetres away; exact equality would miss it."""
-    from landrelease.check import CENTROID_ROUNDING_M, centroid_spread
+    from landrelease.block_size import CENTROID_ROUNDING_M, centroid_spread
 
     assert CENTROID_ROUNDING_M == 1.0
     near = centroid_spread(_squares([(0.0, 0.0), (0.4, 0.0), (500.0, 0.0)]))
@@ -479,7 +479,7 @@ def test_centroids_within_a_metre_are_one_location():
 
 
 def test_one_polygon_has_no_nearest_neighbour():
-    from landrelease.check import centroid_spread
+    from landrelease.block_size import centroid_spread
 
     spread = centroid_spread(_squares([(0.0, 0.0)]))
     assert spread.n_unique == 1
@@ -487,7 +487,7 @@ def test_one_polygon_has_no_nearest_neighbour():
 
 
 def test_polygons_all_in_one_place_report_no_spacing_but_do_report_duplicates():
-    from landrelease.check import centroid_spread
+    from landrelease.block_size import centroid_spread
 
     spread = centroid_spread(_squares([(0.0, 0.0)] * 5))
     assert spread.n_unique == 1
@@ -496,7 +496,7 @@ def test_polygons_all_in_one_place_report_no_spacing_but_do_report_duplicates():
 
 
 def test_an_empty_layer_is_not_an_error_of_its_own():
-    from landrelease.check import centroid_spread
+    from landrelease.block_size import centroid_spread
 
     spread = centroid_spread(_squares([]))
     assert spread == type(spread)(0, 0, 0, None, None, None)
@@ -555,14 +555,14 @@ def test_a_clean_layer_reports_no_duplicates(scene):
 )
 def test_the_recommendation_rule(p90_m, expected):
     """max(500, ceil(p90 / 500) * 500), pinned on known inputs including both edges."""
-    from landrelease.check import recommend_block_size
+    from landrelease.block_size import recommend_block_size
 
     assert recommend_block_size(p90_m).value_m == expected
 
 
 def test_the_value_and_its_reasoning_are_returned_together():
     """A caller must not be able to print the number without the sentence behind it."""
-    from landrelease.check import recommend_block_size
+    from landrelease.block_size import recommend_block_size
 
     advice = recommend_block_size(1_840.0)
     assert advice.value_m == 2_000.0
@@ -571,7 +571,7 @@ def test_the_value_and_its_reasoning_are_returned_together():
 
 
 def test_the_floor_case_says_it_was_floored():
-    from landrelease.check import recommend_block_size
+    from landrelease.block_size import recommend_block_size
 
     assert "floored" in recommend_block_size(100.0).rule
     assert "floored" not in recommend_block_size(2_000.0).rule
@@ -593,7 +593,7 @@ def test_the_recommendation_finding_carries_all_four_numbers(scene):
 
 def test_the_recommendation_states_its_limitation(scene):
     """The number is defensible; it is not a measurement of what it stands in for."""
-    from landrelease.check import BLOCK_SIZE_CAVEAT
+    from landrelease.block_size import BLOCK_SIZE_CAVEAT
 
     report = check_config(scene)
     message = next(m for m in _messages(report, INFO, "evaluation") if "recommended" in m)
@@ -622,7 +622,7 @@ def test_a_config_already_on_the_recommendation_is_offered_no_fix(scene):
     """
     import dataclasses
 
-    from landrelease.check import centroid_spread, recommend_block_size
+    from landrelease.block_size import centroid_spread, recommend_block_size
 
     hazards = io.read_vec(scene.path("hazards")).to_crs("EPSG:32642")
     recommended = recommend_block_size(centroid_spread(hazards.geometry).p90_m).value_m
@@ -857,7 +857,7 @@ def test_the_document_states_the_one_metre_rule():
 
 def test_the_document_carries_the_block_size_caveat_verbatim():
     """One wording, one constant: two hand-kept copies would drift."""
-    from landrelease.check import BLOCK_SIZE_CAVEAT
+    from landrelease.block_size import BLOCK_SIZE_CAVEAT
 
     # Case-insensitive because the document opens a sentence with it; the wording is pinned,
     # the capital letter is not.
