@@ -12,8 +12,10 @@ import joblib
 import numpy as np
 import pytest
 
-from landrelease import io
-from landrelease.config import StudyAreaCfg
+from landrelease import evaluation as E
+from landrelease import features as F
+from landrelease import io, sampling
+from landrelease.config import PermutationImportanceCfg, StudyAreaCfg
 from landrelease.evaluation import RISK_LEVELS
 from landrelease.paths import shown
 from landrelease.pipeline import Pipeline
@@ -244,6 +246,41 @@ def test_importances_are_measured_on_held_out_data(scene):
     holdout = report["diagnostics"]["importance_holdout"]
     assert holdout["n_train"] > 0 and holdout["n_test"] > 0
     assert holdout["n_train"] + holdout["n_test"] == report["n_samples"]
+
+
+def test_permutation_importance_is_skipped_on_a_single_class_block(featured):
+    """ROC AUC is undefined on one class, so `experiment` says why there is no ranking instead of inventing one."""
+    scene, features = featured
+    pipe = Pipeline(scene)
+    spec = F.feature_spec(scene, scene.features.feature_set)
+    usable = np.flatnonzero(features[spec.columns].notna().any(axis=1).to_numpy())
+    groups = pipe._block_groups(pipe._usable_rows(features, spec))
+    _, held_out = E.blocked_holdout(groups, test_fraction=0.25, seed=scene.project.seed)
+    features.iloc[usable[held_out], features.columns.get_loc(sampling.LABEL_COL)] = 0
+
+    report = pipe.run_experiments(features)
+
+    assert report["diagnostics"]["importance_holdout"]["n_test"] == int(held_out.sum())
+    expected = {"random_forest": {"skipped": "held-out block has a single class"}}
+    assert report["diagnostics"]["permutation_importance"] == expected
+    assert _strict(scene.path("experiments"))["diagnostics"]["permutation_importance"] == expected
+
+
+def test_permutation_importance_off_reaches_training_through_the_pipeline(featured):
+    """`enabled: false` has to arrive at the cross-validation, not only be honoured by the function behind it."""
+    scene, features = featured
+    Pipeline(scene).run_training(features=features)
+    assert "importance" in _strict(scene.path("metrics"))["models"]["random_forest"]["cv"], "the control must have it"
+
+    off = dataclasses.replace(
+        scene,
+        evaluation=dataclasses.replace(
+            scene.evaluation, permutation_importance=PermutationImportanceCfg(enabled=False)
+        ),
+    )
+    Pipeline(off).run_training(features=features)
+
+    assert "importance" not in _strict(off.path("metrics"))["models"]["random_forest"]["cv"]
 
 
 # ------------------------------------------------------------------- evaluation artefacts
