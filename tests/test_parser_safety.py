@@ -91,7 +91,7 @@ def _invented_ids() -> list[tuple[str, str | None]]:
         (f"{HZ} 0002", f"{HZ} 0002"),
         (f"ref {HA}/CI/0003.", f"{HA}/CI/0003"),
         (f"{HZ}.TT.0004", f"{HZ}.TT.0004"),
-        (f"ref: {HA} - IQ - 0005;", f"{HA} - IQ - 0005"),
+        (f"ref: {HA} - XA - 0005;", f"{HA} - XA - 0005"),
         (f"{HA.lower()}-cl-0006", f"{HA.lower()}-cl-0006"),
         (f"{HA}-ABCD-EF-0007", f"{HA}-ABCD-EF-0007"),
         (f"{HA}_0008", None),

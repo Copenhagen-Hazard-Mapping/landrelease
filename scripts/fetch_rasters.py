@@ -1731,7 +1731,7 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "--config", type=Path, required=True, help="workspace config (supplies boundary and crs_metric)"
     )
-    parser.add_argument("--country", help="ISO 3166-1 alpha-3 code, e.g. PLACE")
+    parser.add_argument("--country", help="ISO 3166-1 alpha-3 code")
     parser.add_argument("--variant", choices=sorted(WORLDPOP_VARIANTS), help="WorldPop 100 m variant")
     parser.add_argument("--year", type=int, help=f"WorldPop year, {WORLDPOP_YEARS.start}-{WORLDPOP_YEARS.stop - 1}")
     parser.add_argument("--release", default=WORLDPOP_RELEASE, help=f"WorldPop release (default: {WORLDPOP_RELEASE})")

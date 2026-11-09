@@ -374,5 +374,5 @@ def test_the_rs_selection_needs_its_year_but_not_the_population_arguments(fr):
 
 
 def test_the_default_selection_is_still_elevation_and_population(fr):
-    args = fr._parse_args(["--config", "run.yaml", "--country", "PLACE", "--variant", "constrained", "--year", "2020"])
+    args = fr._parse_args(["--config", "run.yaml", "--country", "XAA", "--variant", "constrained", "--year", "2020"])
     assert args.rasters == ("elevation", "population")

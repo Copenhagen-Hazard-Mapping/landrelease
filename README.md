@@ -161,7 +161,7 @@ rather than receiving them:
 
 ```bash
 python scripts/fetch_rasters.py --config workspaces/my_workspace/configs/run.yaml \
-    --country PLACE --variant <constrained|unconstrained> --year 2020 --dry-run
+    --country <ISO3> --variant <constrained|unconstrained> --year 2020 --dry-run
 ```
 
 The dry run enumerates the tiles, validates them against the published tile list and prints
@@ -373,7 +373,7 @@ CHM's full delivery of the context and hazard layers. Ask CHM for them by file n
 Elevation and population, then land cover and NDVI, as the reference run fetched them:
 
 ```bash
-python scripts/fetch_rasters.py --config $W --country PLACE --variant unconstrained --year 2020
+python scripts/fetch_rasters.py --config $W --country <ISO3> --variant unconstrained --year 2020
 python scripts/fetch_rasters.py --config $W --rasters lulc,ndvi --lulc-year 2018 --ndvi-year 2020
 ```
 

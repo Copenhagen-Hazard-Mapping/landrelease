@@ -575,14 +575,14 @@ def test_two_tiles_merge_into_one_array(fr, tmp_path):
 
 
 def test_the_worldpop_url_follows_the_published_layout(fr):
-    url = fr.worldpop_url("PLACE", variant="constrained", year=2020)
-    assert url.endswith("/100m/constrained/PLACE_pop_2020_CN_100m_R2024B_v1.tif")
-    assert "/Global_2015_2030/R2024B/2020/PLACE/v1/" in url
+    url = fr.worldpop_url("XAA", variant="constrained", year=2020)
+    assert url.endswith("/100m/constrained/xaa_pop_2020_CN_100m_R2024B_v1.tif")
+    assert "/Global_2015_2030/R2024B/2020/XAA/v1/" in url
 
 
 def test_the_unconstrained_variant_changes_the_directory_and_the_token(fr):
-    url = fr.worldpop_url("PLACE", variant="unconstrained", year=2020)
-    assert url.endswith("/100m/unconstrained/PLACE_pop_2020_UC_100m_R2024B_v1.tif")
+    url = fr.worldpop_url("XAA", variant="unconstrained", year=2020)
+    assert url.endswith("/100m/unconstrained/xaa_pop_2020_UC_100m_R2024B_v1.tif")
 
 
 def test_variant_and_year_have_no_defaults(fr):
@@ -596,12 +596,12 @@ def test_variant_and_year_have_no_defaults(fr):
 
 def test_an_unknown_variant_is_refused_by_name(fr):
     with pytest.raises(ValueError, match="unknown variant"):
-        fr.worldpop_url("PLACE", variant="UNadj", year=2020)
+        fr.worldpop_url("XAA", variant="UNadj", year=2020)
 
 
 def test_a_year_outside_the_release_is_refused(fr):
     with pytest.raises(ValueError, match="2015-2030"):
-        fr.worldpop_url("PLACE", variant="constrained", year=2014)
+        fr.worldpop_url("XAA", variant="constrained", year=2014)
 
 
 def test_the_product_string_names_the_variant_out_loud(fr):
@@ -616,8 +616,8 @@ def test_the_country_code_is_validated(fr):
 
 
 def test_a_lower_case_code_still_works(fr):
-    assert fr.worldpop_url("PLACE", variant="constrained", year=2020) == fr.worldpop_url(
-        "PLACE", variant="constrained", year=2020
+    assert fr.worldpop_url("xaa", variant="constrained", year=2020) == fr.worldpop_url(
+        "XAA", variant="constrained", year=2020
     )
 
 
@@ -720,7 +720,7 @@ def test_a_population_raster_with_no_overlap_aborts_and_still_writes_the_sidecar
             "--config",
             str(_config_path(scene)),
             "--country",
-            "PLACE",
+            "XAA",
             "--variant",
             "constrained",
             "--year",
@@ -872,7 +872,7 @@ def _partly_covered_population(fr, scene, tmp_path, monkeypatch, at_lon):
     padded = (bounds[0] - pad, bounds[1] - pad, bounds[2] + pad, bounds[3] + pad)
     boundary = gpd.GeoDataFrame(geometry=[box(*padded)], crs="EPSG:4326").to_crs("EPSG:32638")
     extent = fr.Extent(crs_metric="EPSG:32638", margin_m=250.0, boundary=boundary, bbox_wgs84=padded)
-    written, entry, _ = fr.build_population(extent, scene, tmp_path, "PLACE", "unconstrained", 2020)
+    written, entry, _ = fr.build_population(extent, scene, tmp_path, "XAA", "unconstrained", 2020)
     return entry, written, bounds, boundary
 
 
@@ -1105,16 +1105,16 @@ def test_the_dsm_note_is_always_present(fr):
 def test_the_cli_requires_variant_and_year(fr):
     """No default, so the sidecar can never record a variant nobody picked."""
     with pytest.raises(SystemExit):
-        fr._parse_args(["--config", "x.yaml", "--country", "PLACE"])
+        fr._parse_args(["--config", "x.yaml", "--country", "XAA"])
 
 
 def test_the_cli_refuses_an_unknown_variant(fr):
     with pytest.raises(SystemExit):
-        fr._parse_args(["--config", "x.yaml", "--country", "PLACE", "--variant", "UNadj", "--year", "2020"])
+        fr._parse_args(["--config", "x.yaml", "--country", "XAA", "--variant", "UNadj", "--year", "2020"])
 
 
 def test_the_cli_accepts_the_documented_invocation(fr):
-    args = fr._parse_args(["--config", "run.yaml", "--country", "PLACE", "--variant", "constrained", "--year", "2020"])
+    args = fr._parse_args(["--config", "run.yaml", "--country", "XAA", "--variant", "constrained", "--year", "2020"])
     assert args.variant == "constrained"
     assert args.year == 2020
     assert args.release == fr.WORLDPOP_RELEASE
@@ -1130,7 +1130,7 @@ def test_a_dry_run_prices_the_download_without_fetching_a_raster(fr, scene, caps
         raise AssertionError(f"a dry run downloaded {url}")
 
     monkeypatch.setattr(fr, "download", must_not_download)
-    lines = fr.dry_run(extent, "PLACE", "constrained", 2020, fetch=fetch)
+    lines = fr.dry_run(extent, "XAA", "constrained", 2020, fetch=fetch)
     text = "\n".join(lines)
 
     assert "Nothing was downloaded" in text
@@ -1146,7 +1146,7 @@ def test_a_dry_run_says_when_it_would_fall_back(fr, scene):
         fr,
         **{"GLO-30": wanted[:-1], "GLO-90": fr.enumerate_tiles(extent.bbox_wgs84, "GLO-90")},
     )
-    text = "\n".join(fr.dry_run(extent, "PLACE", "constrained", 2020, fetch=fetch))
+    text = "\n".join(fr.dry_run(extent, "XAA", "constrained", 2020, fetch=fetch))
     assert "fell back from GLO-30" in text
     assert wanted[-1] in text
 
@@ -1180,7 +1180,7 @@ def test_a_failed_run_still_writes_its_evidence(fr, scene, tmp_path, monkeypatch
             "--config",
             str(_config_path(scene)),
             "--country",
-            "PLACE",
+            "XAA",
             "--variant",
             "constrained",
             "--year",
@@ -1212,7 +1212,7 @@ def test_a_dry_run_whose_tile_list_fails_exits_1_with_the_error_logged(fr, scene
             "--config",
             str(_config_path(scene)),
             "--country",
-            "PLACE",
+            "XAA",
             "--variant",
             "constrained",
             "--year",
@@ -1425,7 +1425,7 @@ def test_the_cli_accepts_a_boundary_override(fr):
             "--config",
             "run.yaml",
             "--country",
-            "PLACE",
+            "XAA",
             "--variant",
             "constrained",
             "--year",
@@ -1442,7 +1442,7 @@ def test_a_dry_run_prints_its_lines_with_control_characters_escaped(fr, scene, c
     esc = chr(0x1B)
     monkeypatch.setattr(fr, "validate_release", lambda release: (release,))
     monkeypatch.setattr(fr, "dry_run", lambda *args, **kwargs: ["target CRS     x" + esc + "[2Jy"])
-    argv = ["--config", str(_config_path(scene)), "--country", "PLACE", "--variant", "constrained", "--year", "2020"]
+    argv = ["--config", str(_config_path(scene)), "--country", "XAA", "--variant", "constrained", "--year", "2020"]
     assert fr.main([*argv, "--dry-run"]) == 0
     out = capsys.readouterr().out
     assert esc not in out and "x\\x1b[2Jy" in out

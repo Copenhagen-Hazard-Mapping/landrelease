@@ -94,16 +94,16 @@ def test_a_geographic_crs_metric_is_an_error_when_not_strict(scene):
 
 
 def test_a_layer_on_a_legacy_datum_reports_its_transformation_and_warns_above_the_limit(scene):
-    """EPSG:4744: its best known transformation to WGS 84 is coarser than the limit (D4, PROJ-dependent)."""
-    west, south, east, north = CRS("EPSG:4744").area_of_use.bounds
+    """EPSG:4293: its best known transformation to WGS 84 is coarser than the limit (D4, PROJ-dependent)."""
+    west, south, east, north = CRS("EPSG:4293").area_of_use.bounds
     lon, lat = (west + east) / 2, (south + north) / 2
-    roads = gpd.GeoDataFrame({"id": [1]}, geometry=[LineString([(lon, lat), (lon + 0.01, lat)])], crs="EPSG:4744")
+    roads = gpd.GeoDataFrame({"id": [1]}, geometry=[LineString([(lon, lat), (lon + 0.01, lat)])], crs="EPSG:4293")
     io.write_vec(roads, scene.path("roads"))
 
     report = check_config(scene)
     warnings = [m for m in _messages(report, WARN, "roads") if "WGS 84" in m]
     assert len(warnings) == 1, _messages(report, WARN, "roads")
-    assert "EPSG:4744" in warnings[0] and f"{DATUM_ACCURACY_LIMIT_M:g} m" in warnings[0]
+    assert "EPSG:4293" in warnings[0] and f"{DATUM_ACCURACY_LIMIT_M:g} m" in warnings[0]
 
 
 def test_a_layer_on_wgs_84_reports_no_datum_transformation(scene):

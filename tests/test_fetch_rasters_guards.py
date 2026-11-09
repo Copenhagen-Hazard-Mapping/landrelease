@@ -33,7 +33,7 @@ from landrelease.paths import shown
 REPO = Path(__file__).resolve().parents[1]
 SCRIPT = REPO / "scripts" / "fetch_rasters.py"
 NINE_TILE_BBOX = (44.2, 34.8, 46.3, 36.4)
-POPULATION_ARGS = ["--country", "PLACE", "--variant", "constrained", "--year", "2020"]
+POPULATION_ARGS = ["--country", "XAA", "--variant", "constrained", "--year", "2020"]
 
 
 @pytest.fixture(scope="module")
@@ -189,7 +189,7 @@ def test_max_tiles_defaults_to_the_cap(fr):
 def _nine_tile_dry_run(fr, max_tiles: int) -> str:
     extent = fr.Extent(crs_metric="EPSG:32638", margin_m=250.0, boundary=None, bbox_wgs84=NINE_TILE_BBOX)
     listing = "\n".join(fr.enumerate_tiles(NINE_TILE_BBOX, "GLO-30")).encode()
-    lines = fr.dry_run(extent, "PLACE", "constrained", 2020, fetch=lambda url: listing, max_tiles=max_tiles)
+    lines = fr.dry_run(extent, "XAA", "constrained", 2020, fetch=lambda url: listing, max_tiles=max_tiles)
     return "\n".join(lines)
 
 
