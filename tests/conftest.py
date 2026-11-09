@@ -7,15 +7,23 @@ Adds the ``src`` layout to ``sys.path`` so the tests run without an editable ins
 builds a small, fast configuration whose artifacts live entirely inside a temp directory.
 The scene is written in a real UTM zone (as the shipped config is), so the tests exercise the
 same CRS-resolution path as production rather than a flat-plane special case.
+
+No test reaches the network: a guard fails any test that connects off this machine or asks DNS for a name, GDAL's
+libcurl, which bypasses Python sockets, is sent to a loopback port nothing listens on, and PROJ's network is off.
 """
 
 from __future__ import annotations
 
+import functools
+import ipaddress
 import os
+import socket
 import stat
 import sys
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
+import pyproj.network
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,6 +40,91 @@ INHERITED_PILOT = ROOT / "inherited" / "chm_pilot"
 #: A 20 x 20 km scene over central Afghanistan, large enough for the 2000 m hard buffers.
 SCENE_CRS = "EPSG:32642"
 SCENE_BOUNDS = [400000.0, 3700000.0, 420000.0, 3720000.0]
+
+#: Where GDAL's libcurl is sent in a test: TCP 9 (discard) on loopback, a port nothing listens on.
+CLOSED_LOOPBACK_PROXY = "http://127.0.0.1:9"
+LOOPBACK_NAMES = frozenset({"localhost", "localhost."})
+
+
+def _ip_literal(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    try:
+        return ipaddress.ip_address(host)
+    except ValueError:
+        return None
+
+
+def _stays_on_this_machine(family: int, address: object) -> bool:
+    """False for an internet address off this machine, and for a host name, which would be resolved first."""
+    if family not in (socket.AF_INET, socket.AF_INET6):
+        return True
+    host = address[0]
+    ip = _ip_literal(host)
+    return host.lower() in LOOPBACK_NAMES if ip is None else ip.is_loopback
+
+
+def _needs_no_dns(host: str | bytes | None) -> bool:
+    """True for no host at all, a loopback name and an IP literal: none of them is a question for a name server."""
+    if not host:
+        return True
+    name = host.decode("ascii", "replace") if isinstance(host, bytes) else host
+    return name.lower() in LOOPBACK_NAMES or _ip_literal(name) is not None
+
+
+def _refuse(refused: list[str], target: object, what: str) -> None:
+    refused.append(str(target))
+    pytest.fail(f"a test opened {what} {target}")
+
+
+def _guarded_connect(connect: Callable, refused: list[str]) -> Callable:
+    @functools.wraps(connect)
+    def guarded(sock: socket.socket, address: object) -> object:
+        if not _stays_on_this_machine(sock.family, address):
+            _refuse(refused, address, "a non-loopback connection to")
+        return connect(sock, address)
+
+    return guarded
+
+
+def _guarded_lookup(lookup: Callable, refused: list[str]) -> Callable:
+    @functools.wraps(lookup)
+    def guarded(host: str | bytes | None, *args: object, **kwargs: object) -> object:
+        if not _needs_no_dns(host):
+            _refuse(refused, host, "a DNS lookup of")
+        return lookup(host, *args, **kwargs)
+
+    return guarded
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _refused_connections() -> Iterator[list[str]]:
+    """Refuse every non-loopback connection and DNS lookup for the whole session, and hold what was refused.
+
+    A proxy from the environment is removed: Python would connect to it on loopback and pass the guard. The refusal is
+    `pytest.fail`, a `BaseException`, so the `except OSError` around a fetch cannot turn it into an expected failure.
+    """
+    refused: list[str] = []
+    with pytest.MonkeyPatch.context() as patch:
+        for name in [name for name in os.environ if name.lower().endswith("_proxy")]:
+            patch.delenv(name)
+        patch.setenv("GDAL_HTTP_PROXY", CLOSED_LOOPBACK_PROXY)
+        patch.setenv("GDAL_HTTPS_PROXY", CLOSED_LOOPBACK_PROXY)
+        patch.setenv("PROJ_NETWORK", "OFF")  # for child processes; this one has read the variable already (measured)
+        pyproj.network.set_network_enabled(active=False)
+        for method in ("connect", "connect_ex"):
+            patch.setattr(socket.socket, method, _guarded_connect(getattr(socket.socket, method), refused))
+        for lookup in ("getaddrinfo", "gethostbyname", "gethostbyname_ex", "gethostbyaddr"):
+            patch.setattr(socket, lookup, _guarded_lookup(getattr(socket, lookup), refused))
+        yield refused
+
+
+@pytest.fixture(autouse=True)
+def refused_connections(_refused_connections: list[str]) -> Iterator[list[str]]:
+    """Fail the test after the fact as well, for a refusal raised in a thread or caught by a bare handler."""
+    yield _refused_connections
+    if _refused_connections:
+        targets = ", ".join(_refused_connections)
+        _refused_connections.clear()
+        pytest.fail(f"a test reached for the network: {targets}")
 
 
 def _small_config_dict() -> dict:

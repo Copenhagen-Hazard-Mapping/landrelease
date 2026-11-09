@@ -48,6 +48,7 @@ from pathlib import Path
 import certifi
 import geopandas as gpd
 import numpy as np
+import pyogrio
 import rasterio
 import rasterio.features
 import rasterio.mask
@@ -293,9 +294,11 @@ def _require_https(url: str) -> None:
 def read_url(url: str) -> bytes:
     """Fetch a URL into memory.
 
-    **The one place this module opens a socket**, so it is the one place a test has to stub.
-    Keeping every fetch behind a single function is what lets the whole suite run with no
-    network and still exercise the fallback, the cache and the failure paths.
+    One of the **five places this module reaches the network**: ``urlopen`` here and in
+    :func:`download`, and the GDAL reads in :func:`open_lulc_tile`, :func:`open_ndvi_tile` and
+    :func:`read_ndvi_index`, which go through libcurl and never touch a Python socket. Each is a
+    seam a test stubs, which is what lets the whole suite run with no network and still exercise
+    the fallback, the cache and the failure paths.
     """
     _require_https(url)
     log.debug("GET %s", url)
@@ -1223,6 +1226,8 @@ RS_SIDECAR_NAME = "rs.provenance.json"
 RS_BLOCK_CELLS = 128
 RS_LICENCE = "CC BY 4.0"
 _S3_ENV = {
+    "AWS_HTTPS": "YES",  # GDAL's default, stated so that the scheme of a /vsis3 read does not rest on it
+    "GDAL_HTTP_UNSAFESSL": "NO",  # a config option outranks the environment variable of the same name
     "AWS_NO_SIGN_REQUEST": "YES",
     "GDAL_DISABLE_READDIR_ON_OPEN": "EMPTY_DIR",
     # one HTTP request for neighbouring tiles of a window: 0.8 s instead of 1.4 s per block (measured)
@@ -1383,7 +1388,16 @@ def open_ndvi_tile(key: str) -> rasterio.io.DatasetReader:
 
 
 def read_ndvi_index(bbox: tuple[float, ...]) -> gpd.GeoDataFrame:
-    return gpd.read_file(NDVI_INDEX_URL, bbox=bbox)
+    """The provider's grid index, read under the same network settings as the tiles.
+
+    Not with ``rasterio.Env``: pyogrio loads its own copy of GDAL, which that context never reaches (measured), so the
+    options are set through pyogrio for this one read and cleared after it.
+    """
+    pyogrio.set_gdal_config_options(_S3_ENV)
+    try:
+        return gpd.read_file(NDVI_INDEX_URL, bbox=bbox)
+    finally:
+        pyogrio.set_gdal_config_options(dict.fromkeys(_S3_ENV))
 
 
 def _check_lulc_tile(key: str, src: rasterio.io.DatasetReader) -> None:

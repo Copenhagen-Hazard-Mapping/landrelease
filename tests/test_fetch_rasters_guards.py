@@ -14,6 +14,7 @@ import dataclasses
 import hashlib
 import importlib.util
 import json
+import socket
 import ssl
 import sys
 from pathlib import Path
@@ -21,6 +22,7 @@ from pathlib import Path
 import certifi
 import geopandas as gpd
 import numpy as np
+import pyogrio.errors
 import pytest
 import rasterio
 import yaml
@@ -376,3 +378,71 @@ def test_a_config_with_an_alias_or_a_yaml_syntax_error_returns_1(fr, tmp_path, t
     path.parent.mkdir(parents=True)
     path.write_text(text)
     assert fr.main(["--config", str(path), *POPULATION_ARGS]) == 1
+
+
+# --------------------------------------------------------------------------- the network guards of conftest.py
+
+#: TEST-NET-1 (RFC 5737): an address that is never in use, so a guard that failed would reach no real host.
+UNROUTABLE = "192.0.2.1"
+
+
+def test_a_non_loopback_connection_fails_the_test_and_loopback_does_not(fr, refused_connections):
+    """`read_url` catches `OSError`: the refusal has to pass through that handler, or a fetch would just "fail"."""
+    with pytest.raises(pytest.fail.Exception, match="non-loopback"):
+        socket.create_connection((UNROUTABLE, 443), timeout=1)
+    with pytest.raises(pytest.fail.Exception, match="non-loopback"):
+        fr.read_url(f"https://{UNROUTABLE}/tileList.txt")
+    assert len(refused_connections) == 2
+    refused_connections.clear()
+
+    with pytest.raises(OSError):  # past the guard: nothing listens there, or the sandbox denies it
+        socket.create_connection(("127.0.0.1", 9), timeout=1)
+    assert refused_connections == []
+
+
+def test_a_dns_lookup_of_a_name_fails_the_test_and_loopback_names_and_ip_literals_do_not(fr, refused_connections):
+    """`.invalid` (RFC 6761) never resolves. Through `read_url` the refusal again has to pass its `OSError` handler."""
+    name = "guard-probe.invalid"
+    for lookup in (socket.getaddrinfo, socket.gethostbyname_ex):
+        with pytest.raises(pytest.fail.Exception, match="DNS lookup"):
+            lookup(name, *([443] if lookup is socket.getaddrinfo else []))
+    with pytest.raises(pytest.fail.Exception, match="DNS lookup"):
+        fr.read_url(f"https://{name}/tileList.txt")
+    assert refused_connections == [name] * 3
+    refused_connections.clear()
+
+    for allowed in ("localhost", "127.0.0.1", "::1", UNROUTABLE):
+        assert socket.getaddrinfo(allowed, 9)
+    assert refused_connections == []
+
+
+def test_every_gdal_read_keeps_tls_verification_on_whatever_the_environment_says(fr, monkeypatch):
+    """The index goes through pyogrio's own GDAL, the tiles through rasterio's: each has to get the options itself."""
+    monkeypatch.setenv("GDAL_HTTP_UNSAFESSL", "YES")
+    seen = []
+
+    def read_file(_url, bbox):
+        seen.extend(pyogrio.get_gdal_config_option(key) for key in ("GDAL_HTTP_UNSAFESSL", "AWS_HTTPS"))
+        return bbox
+
+    monkeypatch.setattr(fr.gpd, "read_file", read_file)
+    assert fr.read_ndvi_index((0.0, 0.0, 1.0, 1.0)) == (0.0, 0.0, 1.0, 1.0)
+    assert seen == ["NO", "YES"]
+    assert pyogrio.get_gdal_config_option("GDAL_HTTP_UNSAFESSL") == "YES"  # back to the environment: scoped to the read
+
+    with rasterio.Env(**fr._S3_ENV):
+        assert rasterio.env.getenv()["GDAL_HTTP_UNSAFESSL"] == "NO"
+
+
+def test_the_three_gdal_reads_end_at_the_closed_loopback_proxy(fr, monkeypatch, capfd):
+    """libcurl bypasses the socket guard. The error names the proxy it dialled; port 443 shows the reads are https."""
+    with rasterio.Env(**fr._S3_ENV, AWS_REGION=fr.LULC_REGION):
+        for open_tile in (fr.open_lulc_tile, fr.open_ndvi_tile):
+            with pytest.raises(rasterio.errors.RasterioIOError, match=r"port 443 via 127\.0\.0\.1"):
+                open_tile("absent.tif")
+
+    monkeypatch.setenv("CPL_DEBUG", "ON")
+    monkeypatch.setenv("CPL_CURL_VERBOSE", "YES")
+    with pytest.raises(pyogrio.errors.DataSourceError):
+        fr.read_ndvi_index((0.0, 0.0, 1.0, 1.0))
+    assert "port 443 via 127.0.0.1" in capfd.readouterr().err
