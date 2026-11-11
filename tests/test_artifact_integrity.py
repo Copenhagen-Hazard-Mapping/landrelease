@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import csv
 import fnmatch
+import functools
 import importlib.util
 import io
 import json
@@ -399,7 +400,8 @@ def test_no_contract_reference_is_committed():  # publication-guard-pattern
 #: displacement, where they are schema rather than evidence, so those are not scanned.
 _GUARD_TERMS_ENV = "LANDRELEASE_GUARD_TERMS"
 
-#: Removed before the second comparison, so a name joined into a file stem is still caught.
+#: Removed from a term, and allowed between its letters in a line, so a name written with a space, hyphen or
+#: underscore inside it (`zorba-ville`) is still caught.
 _TERM_SEPARATORS = str.maketrans("", "", " -_")
 
 #: The one generic pattern kept in the source: a hazard-area id. The lookbehind keeps `SHA-256`
@@ -451,12 +453,40 @@ def _place_scan_files() -> list[Path]:
     return files + top_level + _workspace_scan_files()
 
 
+@functools.cache
+def _term_pattern(term: str) -> re.Pattern[str]:
+    """`term`, case-insensitive, with any run of spaces, hyphens or underscores allowed between its letters; every
+    position is tried, overlapping ones included."""
+    letters = term.translate(_TERM_SEPARATORS)
+    return re.compile("(?=(" + "[ _-]*".join(map(re.escape, letters)) + "))", re.IGNORECASE)
+
+
+def _at_boundaries(line: str, start: int, end: int) -> bool:
+    """No letter directly before `line[start:end]` or after it, unless the case changes from lower to upper there.
+
+    Owner, 2026-11-11: underscores, digits and punctuation separate words, a lower-to-upper case change is a
+    boundary (`loadZorbaville`), and letters are Unicode letters (`str.isalpha`).
+    """
+    before = line[start - 1] if start else ""
+    after = line[end] if end < len(line) else ""
+    opens = not before.isalpha() or (before.islower() and line[start].isupper())
+    closes = not after.isalpha() or (line[end - 1].islower() and after.isupper())
+    return opens and closes
+
+
+def _has_term(line: str, term: str) -> bool:
+    return any(
+        _at_boundaries(line, match.start(1), match.end(1))
+        for match in _term_pattern(term).finditer(line)
+        if match.group(1)
+    )
+
+
 def _place_name_hits(line: str, terms: list[str]) -> list[str]:
-    """What `line` reveals, by kind only: the terms themselves are kept out of the report."""
-    folded = line.casefold()
-    joined = folded.translate(_TERM_SEPARATORS)
+    """What `line` reveals, by kind only: the terms themselves are kept out of the report. A term counts only at
+    letter boundaries (`_at_boundaries`), so a short term inside an ordinary word is no hit."""
     hits = []
-    if any(t.casefold() in folded or t.casefold().translate(_TERM_SEPARATORS) in joined for t in terms):
+    if any(_has_term(line, term) for term in terms):
         hits.append("guard term")
     if _HAZARD_AREA_ID.search(line) and not _INVENTED.search(line):
         hits.append("hazard-area id")
@@ -496,6 +526,31 @@ def test_the_place_name_guard_catches_a_term_inside_a_stem(guard_repo):
     (guard_repo / "src" / "notes.py").write_text('SOURCE = "COMPLETION__FSD_zorba-ville_B4.docx"\n', encoding="utf-8")
     with pytest.raises(AssertionError, match=r"src/notes\.py:1: guard term"):
         test_no_corpus_place_names_are_committed()
+
+
+@pytest.mark.parametrize(
+    ("line", "hit"),
+    [
+        ("Teams travelled north.", False),  # inside an ordinary word
+        ("TRAVELLED", False),
+        ("vell_north = 1", True),  # snake_case
+        ("survey_Vell_2024.csv", True),  # a file name: underscore, digit and dot separate
+        ("load_vell.geojson", True),
+        ("loadVellData()", True),  # camelCase: lower to upper is a boundary
+        ("Near Vell.", True),
+        ("vell-ville", True),
+        ("\u00e9vell", False),  # a Unicode letter directly before: no boundary
+        ("vell\u00e9", False),
+    ],
+)
+def test_the_place_name_guard_matches_a_term_only_at_letter_boundaries(line, hit):
+    """Owner, 2026-11-11: a term matches only when no letter directly precedes or follows it."""
+    assert (_place_name_hits(line, ["Vell"]) == ["guard term"]) is hit
+
+
+def test_a_term_written_with_separators_inside_still_matches_at_its_boundaries():
+    assert _place_name_hits("NOTES_zorba-ville_B4", ["Zorbaville"]) == ["guard term"]
+    assert _place_name_hits("bigzorba villenorth", ["Zorbaville"]) == []
 
 
 def test_the_place_name_guard_reads_docs(guard_repo):
