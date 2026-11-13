@@ -143,3 +143,54 @@ def test_third_party_states_the_terms_of_the_client_supplied_data():
     assert "**non-commercial** NGO access" in flat
     assert "**Commercial use is not permitted.**" in flat
     assert "needs their own access" in flat
+
+
+# Personal data (release addition, 2026-11-13): the README says what the parser copies from a completion form and
+# what the pipeline keeps; both claims are pinned against the code. Synthetic text only.
+
+PERSONAL_DATA_HEADING = "## Personal data"
+
+
+def _personal_data() -> str:
+    start = README.index(PERSONAL_DATA_HEADING)
+    end = README.find("\n## ", start + len(PERSONAL_DATA_HEADING))
+    return " ".join(README[start : end if end != -1 else None].split())
+
+
+def _parser_module():
+    import importlib.util
+    import sys
+
+    path = REPO / "parser" / "parse_completion_reports.py"
+    spec = importlib.util.spec_from_file_location("parse_completion_reports", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["parse_completion_reports"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_personal_data_section_names_the_parsers_free_text_its_outputs_and_the_filter_option() -> None:
+    section = _personal_data()
+    for phrase in ("`notes`", "`findings`", "`--out`", "`--quarantine`", "`--report`", "`--keep`", "masks nothing"):
+        assert phrase in section, phrase
+    parser = (REPO / "parser" / "parse_completion_reports.py").read_text(encoding="utf-8")
+    for option in ("--out", "--quarantine", "--report"):
+        assert f'ap.add_argument("{option}"' in parser
+    assert 'parser.add_argument("--keep"' in (REPO / "scripts" / "filter_layer.py").read_text(encoding="utf-8")
+
+
+def test_the_parser_copies_a_forms_paragraphs_into_notes_and_the_hazard_import_drops_them(tmp_path: Path) -> None:
+    import docx
+
+    from landrelease.hazards import OUTPUT_COLUMNS
+
+    document = docx.Document()
+    document.add_paragraph("Team leader: Zorvel Quandt (invented)")
+    document.add_paragraph("Remarks: made-up text.")
+    path = tmp_path / "form.docx"
+    document.save(str(path))
+    parser = _parser_module()
+    record = parser.Record(stem="form")
+    parser.read_docx(path, record)
+    assert record.notes == "Team leader: Zorvel Quandt (invented) Remarks: made-up text."
+    assert not {"notes", "findings"} & set(OUTPUT_COLUMNS)

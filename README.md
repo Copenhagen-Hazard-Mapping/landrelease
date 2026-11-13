@@ -706,6 +706,26 @@ See [`docs/assumptions.md`](docs/assumptions.md) — which lists where this impl
 deliberately departs from the paper — and [`docs/ethics_and_risks.md`](docs/ethics_and_risks.md)
 before any operational use.
 
+## Personal data
+
+The completion reports the parser reads, and the source layers you filter, can contain personal data, for example a
+name in a report's free text. This is what the code does with them:
+
+- The parser (`parser/parse_completion_reports.py`) copies every paragraph of a `.docx` completion form into the
+  record's `notes` property, and the item types of its findings table into `findings`. Both go into its output and
+  quarantine GeoJSON files (`--out`, `--quarantine`); its validation CSV (`--report`) names the source files. The
+  parser masks nothing.
+- The hazard import keeps neither `notes` nor `findings`: of the parser's output, a run keeps the hazard ID, the
+  date, the district, the area, the item count, the status, the geometry source and the source file stems, and the
+  label state and classes derived from the item count and the findings.
+- `scripts/filter_layer.py` writes the geometry, the filter field and the fields named with `--keep`. A free-text
+  field is copied only if you name it.
+- Everything runs on your machine. No command uploads input data; `scripts/fetch_rasters.py` only downloads public
+  rasters.
+
+How long these files are kept, and deleting them, is up to you: the parser's three output files (by default under
+`DATASET/` in the directory it is run from), the source layers, and the files you derive from them.
+
 ## Security model
 
 LandRelease runs on your own machine, and treats configs, model artefacts and input data as trusted
