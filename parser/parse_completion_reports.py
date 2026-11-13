@@ -72,7 +72,15 @@ POINT_RE = re.compile(r"^(BM|SP|SM|TP\s*\d+|T\s*\d+|MPC)\b", re.I)
 #: TPA1, TP1A, TPB3, SP2, EP2, "End P1", "End Point 1". Widening the point vocabulary to
 #: swallow these would only move the boundary — a label the parser cannot place in a ring is
 #: not thereby a contamination finding. They become a third outcome instead: neither.
-POINT_LIKE_RE = re.compile(r"^(?:BM|SM|SP|EP|TP|T|END\s*P(?:OINT)?)\s*\d{0,3}\s*[A-Z]?\s*\d{0,3}$", re.I)
+#: Possessive whitespace runs (L-11 F2b, 6c): the three ``\s*`` were adjacent whenever the optional items between them
+#: matched nothing, so a failing match tried every split of a space run - cubic, 2,000 spaces 18 s. No other item
+#: matches whitespace, so taking each run whole decides every label as before; the differential test checks it.
+POINT_LIKE_RE = re.compile(r"^(?:BM|SM|SP|EP|TP|T|END\s*+P(?:OINT)?)\s*+\d{0,3}\s*+[A-Z]?\s*+\d{0,3}$", re.I)
+#: The longest label the point rules read (L-11, 6c; the 2 November report's bound). A longer one is never a vertex
+#: nor point-like, and no label regex runs on it.
+LABEL_MAX = 64
+#: What the trailing strip removes: every character ``\s`` matches (``str.isspace``), the no-break space, ``-_.:``.
+LABEL_TRAILING = "".join(c for c in map(chr, range(sys.maxunicode + 1)) if c.isspace()) + "\xa0-_.:"
 MGRS_HINT = re.compile(r"\d{1,2}\s*[C-HJ-NP-X]\s*[A-Z]{2}\s*[\d\s]{6,}", re.I)
 #: A closed hazard polygon's last leg is comparable to its others; a traverse that runs
 #: somewhere and stops has a closing leg orders of magnitude longer. Across this corpus the
@@ -90,10 +98,13 @@ ID_RE = re.compile(r"\b((?:HA|HZ)(?:[\s\-./]{0,6}[A-Z]){0,24}[\s\-./]{0,6}\d{3,6
 
 
 def normalize_point_label(raw: str | None) -> str | None:
-    """SM→SP, T1→TP1, strip trailing punctuation — as in clean_DATASET.py."""
+    """SM→SP, T1→TP1, strip trailing punctuation — as in clean_DATASET.py. A label over `LABEL_MAX` keeps its
+    text, stripped and upper-cased, and is not read further (L-11, 6c)."""
     if not raw:
         return None
-    s = re.sub(r"[\s\xa0\-_.:]+$", "", str(raw).strip()).upper()
+    s = str(raw).strip().rstrip(LABEL_TRAILING).upper()  # str.rstrip, linear (F2: the anchored regex was quadratic)
+    if len(s) > LABEL_MAX:
+        return s
     if s == "SM":
         return "SP"
     m = re.match(r"^T\s*(\d+)$", s)
@@ -120,9 +131,11 @@ def classify_label(raw: str | None) -> tuple[str, str | None]:
         Anything else in a coordinate table carrying an MGRS — MPC, PJ, a munition name.
     """
     norm = normalize_point_label(raw)
+    if norm and len(norm) > LABEL_MAX:  # measured after the trailing strip, as the vertex rules read it (L-11, 6c)
+        return "finding", norm
     if norm in ("BM", "SP") or (norm and re.fullmatch(r"TP\d+", norm)):
         return "point", norm
-    if raw and POINT_LIKE_RE.match(str(raw).strip()):
+    if raw and len(str(raw).strip()) <= LABEL_MAX and POINT_LIKE_RE.match(str(raw).strip()):
         return "unclassified", str(raw).strip()
     return "finding", norm
 
@@ -454,6 +467,8 @@ def _read_pdf_coordinate_table(tbl: list, rec: Record) -> None:
             label = "BM"
         elif label and re.search(r"START|البداية", label, re.I):
             label = "SP"
+        elif label and len(label) > LABEL_MAX:
+            continue  # neither a vertex nor point-like (L-11, 6c)
         elif label and POINT_LIKE_RE.match(label) and not POINT_RE.match(label):
             # Shaped like a point but not one we can place: record it rather than dropping
             # it silently, which is what happened before.

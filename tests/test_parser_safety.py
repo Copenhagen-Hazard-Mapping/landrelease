@@ -186,3 +186,151 @@ def test_an_overlong_mgrs_digit_run_is_an_mgrs_error_not_a_reader_abort(parser, 
 def test_ordinary_mgrs_strings_decode_as_before(parser):
     assert parser.parse_mgrs("38SLE1234567890") == (38, "S", 312345, 3967890)
     assert parser.parse_mgrs("38S LE 1234 6789") == (38, "S", 312340, 3967890)
+
+
+# --------------------------------------------------------------------------- 6c. label regexes (L-11 F2, F2b)
+
+#: The patterns before 6c, kept to show that the new ones decide the same within the length cap.
+OLD_POINT_LIKE_PATTERN = r"^(?:BM|SM|SP|EP|TP|T|END\s*P(?:OINT)?)\s*\d{0,3}\s*[A-Z]?\s*\d{0,3}$"
+OLD_STRIP_PATTERN = r"[\s\xa0\-_.:]+$"
+NBSP, IDEOGRAPHIC_SPACE, NEL = chr(0xA0), chr(0x3000), chr(0x85)
+
+#: Time one call of a parser attribute in a child process, as for ``ID_RE`` (L-10).
+_TIME_CALL = """
+import importlib.util, operator, sys, time
+spec = importlib.util.spec_from_file_location("parse_completion_reports", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+sys.modules["parse_completion_reports"] = module
+sys.path.insert(0, sys.argv[2])
+spec.loader.exec_module(module)
+call = operator.attrgetter(sys.argv[3])(module)
+text = sys.stdin.read()
+start = time.perf_counter()
+call(text)
+print(time.perf_counter() - start)
+"""
+
+
+def _call_seconds(name: str, text: str) -> float:
+    try:
+        result = subprocess.run(
+            [sys.executable, "-c", _TIME_CALL, str(PARSER), str(PARSER.parent), name],
+            input=text,
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=True,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail(f"{name} did not finish within 20 s")
+    return float(result.stdout)
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("classify_label", "TP" + " " * 20000 + "!"),
+        ("classify_label", "end" + " " * 20000 + "p" + " " * 20000 + "!"),
+        ("classify_label", "x" + "-" * 200000 + "x"),
+        ("normalize_point_label", "x" + " -" * 100000 + "x"),
+        ("POINT_LIKE_RE.match", "TP" + " " * 20000 + "!"),
+        ("POINT_LIKE_RE.match", "TP" + " 1" * 10000 + "!"),
+    ],
+    ids=["classify-tp-spaces", "classify-end-spaces", "classify-dashes", "normalize-runs", "regex-spaces", "regex-mix"],
+)
+def test_the_label_functions_finish_in_under_a_second_on_the_worst_shapes(name, text):
+    """F2b: three adjacent ``\\s*`` runs were cubic (2,000 spaces 18 s); F2: the anchored strip was quadratic."""
+    assert _call_seconds(name, text) < 1.0
+
+
+def _old_normalize(raw):
+    """``normalize_point_label`` before 6c, its regex strip included."""
+    if not raw:
+        return None
+    s = re.sub(OLD_STRIP_PATTERN, "", str(raw).strip()).upper()
+    if s == "SM":
+        return "SP"
+    m = re.match(r"^T\s*(\d+)$", s) or re.match(r"^TP\s*(\d+)$", s)
+    return f"TP{int(m.group(1))}" if m else s
+
+
+def _old_classify(raw):
+    norm = _old_normalize(raw)
+    if norm in ("BM", "SP") or (norm and re.fullmatch(r"TP\d+", norm)):
+        return "point", norm
+    if raw and re.match(OLD_POINT_LIKE_PATTERN, str(raw).strip(), re.IGNORECASE):
+        return "unclassified", str(raw).strip()
+    return "finding", norm
+
+
+def _labels(seed: int, count: int, longest: int) -> list[str]:
+    """Seeded labels built from point prefixes, digits, letters, every kind of trailing junk and Unicode spaces."""
+    rng = random.Random(seed)
+    parts = ["TP", "T", "SP", "SM", "BM", "EP", "END", "P", "OINT", "A", "x", "1", "23", "456", " ", "  ", "\t"]
+    parts += ["-", "_", ".", ":", NBSP, IDEOGRAPHIC_SPACE, NEL, "!", "/", "(", "7a", "tp", "End Point "]
+    labels = []
+    while len(labels) < count:
+        label = "".join(rng.choice(parts) for _ in range(rng.randint(1, 12)))
+        if len(label.strip()) <= longest:
+            labels.append(label)
+    return labels
+
+
+def test_the_new_point_like_pattern_matches_the_old_one(parser):
+    """Seeded differential over labels of every length the cap lets through; same match or no match."""
+    old = re.compile(OLD_POINT_LIKE_PATTERN, re.IGNORECASE)
+    for label in _labels(20261113, 40000, 64) + ["TP" + " " * 61 + "1", "END" + " " * 30 + "POINT" + " " * 26]:
+        assert bool(parser.POINT_LIKE_RE.match(label)) == bool(old.match(label)), repr(label)
+
+
+def test_the_trailing_strip_set_is_exactly_the_old_character_class(parser):
+    """Over every code point: ``str.rstrip``'s set is what ``[\\s\\xa0\\-_.:]`` matched, Unicode spaces included."""
+    old = re.compile(r"[\s\xa0\-_.:]")
+    expected = {c for c in map(chr, range(sys.maxunicode + 1)) if old.fullmatch(c)}
+    assert set(parser.LABEL_TRAILING) == expected
+
+
+def test_normalize_and_classify_give_the_old_results_within_the_cap(parser):
+    for label in _labels(20261114, 40000, 64):
+        assert parser.normalize_point_label(label) == _old_normalize(label), repr(label)
+        assert parser.classify_label(label) == _old_classify(label), repr(label)
+
+
+def test_a_label_of_64_characters_is_routed_as_before_and_one_of_65_is_a_finding(parser):
+    """The cap (64, as the 2 November report proposed): a longer label is never a vertex, nor point-like."""
+    at_cap, over_cap = "TP" + " " * 61 + "1", "TP" + " " * 62 + "1"
+    assert parser.classify_label(at_cap) == ("point", "TP1")
+    assert parser.classify_label(over_cap) == ("finding", over_cap)
+    assert parser.classify_label("SP" + " " * 63) == ("point", "SP")  # stripped first, then measured
+
+
+def test_a_long_finding_label_keeps_its_text(parser):
+    """A long munition description stays a finding with the text it had: stripped, trailing junk off, upper case."""
+    raw = "  Mortar round 82 mm, found in rubble beside the north wall of the yard --  "
+    assert len(raw.strip()) > 64
+    assert parser.classify_label(raw) == ("finding", _old_normalize(raw))
+    assert parser.normalize_point_label(raw) == _old_normalize(raw)
+
+
+def _pdf_table(parser, monkeypatch, labels: list[str]):
+    """The pdf coordinate table with Arabic handling switched off; the from-column header built with ``chr``."""
+    monkeypatch.setattr(parser, "fix_bidi", lambda text: text)
+    monkeypatch.setattr(parser, "normalize_arabic", lambda text: text)
+    from_header = "".join(map(chr, [0x645, 0x646, 0x20, 0x627, 0x644, 0x646, 0x642, 0x637, 0x629]))
+    rec = parser.Record(stem="t")
+    rows = [["1", label, "38SLE1234567890"] for label in labels]
+    parser._read_pdf_coordinate_table([["n", from_header, "MGRS"], *rows], rec)
+    return rec
+
+
+def test_a_pdf_label_over_the_cap_is_neither_a_vertex_nor_point_like(parser, monkeypatch):
+    rec = _pdf_table(parser, monkeypatch, ["TP1", "SP" + " " * 70 + "2", "TPA1"])
+    assert list(rec.points) == ["TP1"]
+    assert rec.flags == ["unclassified_label:TPA1"]
+
+
+def test_the_cap_is_measured_after_the_trailing_strip(parser):
+    """A vertex with a long tail of trailing junk is still the vertex it was; a point-like one over the cap is a
+    finding."""
+    assert parser.classify_label("TP1" + "-" * 70) == _old_classify("TP1" + "-" * 70) == ("point", "TP1")
+    assert parser.classify_label("TPA1" + "." * 70) == _old_classify("TPA1" + "." * 70)
