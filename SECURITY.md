@@ -2,9 +2,9 @@
 
 ## Reporting a vulnerability
 
-Report a suspected vulnerability privately, through GitHub's private vulnerability reporting: on the
-repository page, open the **Security** tab and choose **Report a vulnerability**. Please do not open a
-public issue, pull request or discussion for it.
+Report a suspected vulnerability privately to the maintainers at Copenhagen Hazard Mapping and GeoLambda GmbH,
+through GitHub's private vulnerability reporting: on the repository page, open the **Security** tab and choose
+**Report a vulnerability**. Do not use public issues, pull requests or discussions for vulnerabilities.
 
 ## Trust model
 

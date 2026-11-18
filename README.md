@@ -453,7 +453,7 @@ out-of-fold probabilities can differ in the last bit of a double between identic
 ### 10. What is not needed
 
 - **SOURCE and SOURCE.** The reference configuration does not use them.
-- **CHM's ontology workbooks and "DATASET".** No code in this repository reads them. Only
+- **CHM's ontology workbooks and its mapping workbook.** No code in this repository reads them. Only
   landrelease-llm uses them, as the scoring reference of its record extraction.
 
 ## Configurations
@@ -735,8 +735,8 @@ must be local GeoPackage, GeoJSON or GeoTIFF files; the readers refuse some malf
 defence against a crafted one. The completion-report parser (`parser/`) is for files from a trusted
 source only. This trust model covers local use.
 
-To report a vulnerability, use GitHub's private vulnerability reporting, as described in
-[`SECURITY.md`](SECURITY.md).
+Report a vulnerability privately, to the maintainers, through the repository's **Security** tab (see
+[`SECURITY.md`](SECURITY.md)).
 
 ## Authors and license
 
