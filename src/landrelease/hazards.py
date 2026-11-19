@@ -3,7 +3,7 @@
 
 """Build ``data/raw/hazards.gpkg`` from the parser's completion-report output.
 
-This is the one real hazard source: ``DATASET.geojson``, produced by
+This is the one real hazard source: ``completion_reports.geojson``, produced by
 ``parser/parse_completion_reports.py`` from the FSD/DMA report corpus. The pipeline reads a
 polygon layer and nothing else from it - :func:`landrelease.sampling.sample_positives`
 iterates ``hazards.geometry``, and ``hazards.crs`` seeds the metric CRS - but the attributes
@@ -137,7 +137,7 @@ def load_completions(path: str | Path, *, allow_synthetic: bool = False) -> gpd.
 def build_hazards(
     completions: gpd.GeoDataFrame,
     *,
-    source: str = "DATASET.geojson",
+    source: str = "completion_reports.geojson",
     provenance: str = prov.REAL,
     statuses: Sequence[str] = USABLE_STATUSES,
     dedup: bool = True,

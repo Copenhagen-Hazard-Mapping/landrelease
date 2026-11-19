@@ -522,6 +522,66 @@ def guard_repo(tmp_path, monkeypatch):
     return repo
 
 
+#: The naming scheme of CHM's delivery (publication plan, item 2): a stem with a capital letter and a `_clean`,
+#: `_synthetic` or `_SYNTHETIC` suffix, with or without a file suffix, and a theme folder with a capital under
+#: `cleaned/`. Only the pattern is written here, never a delivered name, so a new export name cannot come back
+#: unnoticed. Our own names are lower case (`hazards_merged.gpkg`, `source_01_polygons_synthetic.geojson`).
+_DELIVERY_FILE = re.compile(
+    r"(?<![\w.-])[A-Za-z0-9]*[A-Z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)*?_(?:clean|synthetic|SYNTHETIC)(?:\.[A-Za-z0-9]+)?(?!\w)"
+)
+_DELIVERY_FOLDER = re.compile(r"(?<![\w.-])cleaned/[A-Z][A-Za-z0-9-]*")
+
+
+def _delivery_name_hits(files: list[Path]) -> list[str]:
+    """`path:line: kind` for each line shaped like a name of the delivery; the name itself is kept out."""
+    hits = []
+    for path in files:
+        for number, line in enumerate(path.read_text(errors="ignore").splitlines(), 1):
+            for kind, pattern in (("file name", _DELIVERY_FILE), ("folder", _DELIVERY_FOLDER)):
+                if pattern.search(line):
+                    hits.append(f"{path.relative_to(REPO)}:{number}: {kind}")
+    return hits
+
+
+def test_no_name_of_the_delivery_is_committed():
+    """CHM, 2026-11-16, item 2: the internal dataset and file names of its exports are replaced with neutral ones.
+
+    Not read: `*.egg-info/`, which `.gitignore` keeps out and an install rewrites from the README of its day."""
+    files = [path for path in _place_scan_files() if not any(part.endswith(".egg-info") for part in path.parts)]
+    offenders = _delivery_name_hits(files)
+    assert not offenders, "a name in the delivery's scheme; use a neutral one (plan 2a):\n  " + "\n  ".join(offenders)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'LAYER = "Zorbafield' + '_clean.geojson"',
+        "twin: Zorbafield" + "_synthetic",
+        "TWIN = ZORBA" + "_Points_SYNTHETIC.gpkg",
+        "path: data/raw/cleaned/" + "Zorbatheme/layer.gpkg",
+    ],
+)
+def test_the_delivery_name_guard_catches_a_file_a_twin_and_a_theme_folder(guard_repo, line):
+    (guard_repo / "src" / "names.py").write_text(line + "\n", encoding="utf-8")
+    with pytest.raises(AssertionError, match=r"src/names\.py:1: (file name|folder)"):
+        test_no_name_of_the_delivery_is_committed()
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "out = data/interim/hazards_merged.gpkg",
+        "path = synthetic/hazards/source_13_polygons_synthetic.geojson",
+        "read(allow_synthetic=True)",
+        'ENV = "LANDRELEASE_SYNTHETIC_DIR"',
+        "default: DATASET/completion_reports.geojson",
+    ],
+)
+def test_the_delivery_name_guard_passes_our_own_names(guard_repo, line):
+    (guard_repo / "src" / "names.py").write_text(line + "\n", encoding="utf-8")
+    test_no_name_of_the_delivery_is_committed()
+
+
 def test_the_place_name_guard_catches_a_term_inside_a_stem(guard_repo):
     (guard_repo / "src" / "notes.py").write_text('SOURCE = "COMPLETION__FSD_zorba-ville_B4.docx"\n', encoding="utf-8")
     with pytest.raises(AssertionError, match=r"src/notes\.py:1: guard term"):

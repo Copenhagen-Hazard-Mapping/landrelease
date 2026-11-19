@@ -1,0 +1,64 @@
+# Copyright 2026 Copenhagen Hazard Mapping and GeoLambda GmbH
+# SPDX-License-Identifier: Apache-2.0
+#
+# The source table of scripts/merge_hazards.py (--sources): an example of its form. Keep the real table outside the
+# repository: its file and field names are those of your data provider's delivery.
+#
+# One entry per polygon layer, keyed by its file name in the --layers folder (a file name, no folder):
+#   org               the organisation, written to source_org (required)
+#   status_field      the field holding the survey status
+#   type_field        the field holding the hazard type
+#   class_field       the field holding the hazard class (the value CHA marks a confirmed hazardous area)
+#   count_field       the field holding the device count
+#   area_fields       the area fields, carried verbatim; Area_Cancelled and Area_Remained_CHA are read by the rule
+#   cleared_statuses  the status values that mean a completed clearance (with a count of 0: zero, cleared_no_finds)
+# A field left out is one the layer does not have: the record then carries a null value and a null field name.
+# The field names below are placeholders.
+
+layers:
+  source_01_polygons.geojson:
+    org: NPA
+    status_field: status
+    type_field: hazard_type
+    class_field: hazard_class
+    area_fields: [Area_Cancelled, Area_Cleared, Area_Reduced, Area_Remained_CHA, Area_Remained_SHA]
+  source_02_polygons.geojson:
+    org: NPA
+    status_field: status
+    type_field: hazard_type
+    class_field: hazard_class
+  source_03_polygons.geojson:
+    org: NPA
+  source_04_polygons.geojson:
+    org: NPA
+    status_field: status
+    type_field: hazard_type
+    class_field: hazard_class
+  source_07_polygons.geojson:
+    org: UNMAS
+    status_field: status
+    type_field: hazard_type
+    count_field: device_count
+    cleared_statuses: [Land Cleared]
+  source_08_polygons.geojson:
+    org: UNMAS
+    status_field: status
+  source_09_polygons.geojson:
+    org: UNMAS
+    status_field: status
+    type_field: hazard_type
+    class_field: hazard_class
+    count_field: device_count
+  source_12_polygons.geojson:
+    org: IKMAA
+    status_field: status
+    class_field: hazard_class
+  source_13_polygons.geojson:
+    org: FSD
+    status_field: status
+    type_field: hazard_type
+    class_field: hazard_class
+  source_14_polygons.geojson:
+    org: FSD
+    type_field: hazard_type
+    class_field: hazard_class

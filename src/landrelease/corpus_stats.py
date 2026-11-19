@@ -3,7 +3,7 @@
 
 """Descriptive statistics for the FSD/DMA completion-report corpus.
 
-Pure functions over the parser's output (``DATASET.geojson`` and its
+Pure functions over the parser's output (``completion_reports.geojson`` and its
 quarantine companion). Nothing here trains, imputes, tunes or filters silently: every
 function that drops records returns the count it dropped, and every categorical summary
 returns the raw strings it could not classify.
@@ -223,7 +223,7 @@ def evidential_subset(frame: pd.DataFrame) -> Tuple[pd.DataFrame, Dict[str, int]
 
 # --------------------------------------------------------------------------- hazard class
 
-# Vocabulary copied verbatim from merge_DATASET.py (CHM's internal pilot repository, FSD iedType
+# Vocabulary copied verbatim from the merge script of CHM's internal pilot repository (FSD iedType
 # harmonisation) so this module stays reproducible without reaching outside the repo. Any
 # change there must be mirrored here; test_corpus_stats.py pins the mapping.
 _FSD_IED = {
@@ -262,7 +262,7 @@ def harmonize_fsd(raw: Any) -> str:
     v = _normalize(raw)
     if v is None:
         return "Other"
-    # Kept byte-identical to merge_DATASET.py; do not "simplify" into a
+    # Kept byte-identical to the pilot's merge script; do not "simplify" into a
     # tuple startswith, or the two implementations can silently drift apart.
     if v.startswith("ied uxo") or v.startswith("uxo ied") or "ied-uxo" in v:  # noqa: PIE810
         return "IED/UXO"

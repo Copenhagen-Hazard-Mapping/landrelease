@@ -25,7 +25,7 @@ mapped.
 
 One exception: `src/landrelease/corpus_stats.py` reproduces an FSD `iedType`
 vocabulary together with two small normalisation functions (`_normalize`,
-`harmonize_fsd`) from CHM's internal pilot repository (`scripts/merge_DATASET.py`), written by CHM staff, kept byte-identical deliberately
+`harmonize_fsd`) from CHM's internal pilot repository (its merge script), written by CHM staff, kept byte-identical deliberately
 so the two stay in step. CHM is a joint copyright holder of this repository; the
 origin is recorded in the source comments at each site.
 

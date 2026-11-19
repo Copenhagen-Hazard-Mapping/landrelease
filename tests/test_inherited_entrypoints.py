@@ -4,7 +4,7 @@
 """Guard tests for the inherited ingest/organisation entry points.
 
 These scripts glob a directory by filename. They were inert only because
-``DATASET/`` does not exist on this machine — the moment real data lands and that
+the hazard data folder does not exist on this machine — the moment real data lands and that
 directory is created, they go live. The tests below assert they refuse synthetic input.
 
 Fixtures are generated, not copied from a machine-specific location. An earlier version
@@ -17,7 +17,8 @@ What is reproduced is precisely what the guard keys on: the geometry type, and *
 carry the* ``SYN-`` *marker* in each dataset. That mapping is copied from the real fabricated
 corpus and includes the datasets that carry **no** marker at all - the UNMAS ones are caught
 by their path alone. Giving those a marker would make the staged-clean tests pass for the
-wrong reason, so the table below is load-bearing and must stay faithful.
+wrong reason, so the table is load-bearing and must stay faithful. It and the pilot's script paths are CHM's names,
+so they live in the private file ``LANDRELEASE_INHERITED_NAMES`` names; without it the module skips.
 
 Set ``LANDRELEASE_SYNTHETIC_DIR`` to run against the real fabricated tree instead.
 """
@@ -32,7 +33,7 @@ from pathlib import Path
 import geopandas as gpd
 import numpy as np
 import pytest
-from conftest import INHERITED_PILOT
+from conftest import INHERITED_NAMES_ENV, INHERITED_PILOT, inherited_names
 from shapely.geometry import Point, Polygon
 
 from landrelease.provenance import SyntheticDataError
@@ -44,11 +45,6 @@ INHERITED = INHERITED_PILOT / "scripts"
 #: published - see PROVENANCE.md. Without this the module raises FileNotFoundError in a fresh
 #: clone, so the suite fails on material a clone was never given. Skipping is the honest
 #: outcome: the guards these tests cover are real, they simply cannot be exercised here.
-pytestmark = pytest.mark.skipif(
-    not INHERITED.exists(),
-    reason="inherited/ is not published in this repository; see PROVENANCE.md",
-)
-
 #: Point this at the real fabricated corpus to test against it instead of the generated
 #: stand-ins. Deliberately an environment variable: no machine's layout belongs in the repo.
 SYNTHETIC_DIR_ENV = "LANDRELEASE_SYNTHETIC_DIR"
@@ -57,34 +53,41 @@ SYNTHETIC_DIR_ENV = "LANDRELEASE_SYNTHETIC_DIR"
 #: something when the two are swapped.
 FIXTURE_ROWS = 500
 
-#: ``filename -> (geometry type, columns carrying a SYN- marker)``, taken from the real
-#: fabricated corpus. An empty column list is not an oversight: those datasets are caught by
-#: their path, and the guard's behaviour on them is a different code path worth keeping.
-FIXTURE_SHAPES = {
-    "DATASET.geojson": ("point", ["hazardId", "fid"]),
-    "DATASET.geojson": ("polygon", ["hazardId", "sourceFile", "kmzId"]),
-    "DATASET_synthetic.geojson": ("polygon", ["hazardId", "polyId"]),
-    "DATASET": ("point", ["DMA_Letter_No", "DMA_Task_Order"]),
-    "DATASET.geojson": ("polygon", ["Land_ID", "AllTOLetterNo", "AllTO"]),
-    "DATASET.geojson": ("polygon", ["PolygonNam", "Pidrelatio", "PIMSMA_ID", "Ptask_id"]),
-    "DATASET.geojson": ("point", ["dreportid", "dPolygonNa", "dLandID", "dtask_id"]),
-    "DATASET.geojson": (
-        "polygon",
-        ["PolygonNam", "Polyidrela", "PolyDMALan", "PolyLandID", "Polytask_i"],
-    ),
-    "DATASET.geojson": ("point", []),
-    "DATASET": ("point", []),
-    "DATASET.geojson": ("polygon", []),
-    "DATASET.geojson": ("polygon", []),
-    "DATASET.geojson": ("polygon", ["hazard_haz", "hazard_tas"]),
-}
+#: The pilot's script paths and its corpus are CHM's names (publication plan, item 2): they come from the private file
+#: `INHERITED_NAMES_ENV` names (`conftest.inherited_names`), `None` where it is not set.
+NAMES = inherited_names()
 
-#: Files each script expects, mapped to the fabricated file that stands in the same place.
-MERGE_SOURCES = {
-    "DATASET.geojson": "DATASET.geojson",
-    "DATASET.geojson": "DATASET.geojson",
-    "DATASET.geojson": "DATASET.geojson",
-}
+#: The pilot's scripts the consolidation test reads: the two generic ones by path, the other two by their key in the
+#: names file.
+GENERIC_SCRIPTS = {"ingest": "Ingestion/ingest.py", "validate": "preprocessing/General/validate.py"}
+
+#: ``filename -> (geometry type, columns carrying a SYN- marker)``, taken from the real fabricated corpus, in the
+#: names file's `fixture_shapes`. An empty column list is not an oversight: those datasets are caught by their path,
+#: and the guard's behaviour on them is a different code path worth keeping. `merge_sources` maps the files the merge
+#: script expects to the fabricated file that stands in the same place.
+FIXTURE_SHAPES = NAMES["fixture_shapes"] if NAMES else {}
+MERGE_SOURCES = NAMES["merge_sources"] if NAMES else {}
+
+
+def _script(key: str) -> str:
+    return GENERIC_SCRIPTS.get(key) or NAMES[key]
+
+
+#: Every test in this module reads or imports a script under `inherited/`, which is not
+#: published - see PROVENANCE.md. Without this the module raises FileNotFoundError in a fresh
+#: clone, so the suite fails on material a clone was never given. Skipping is the honest
+#: outcome: the guards these tests cover are real, they simply cannot be exercised here. The
+#: same holds where the names file is not set.
+pytestmark = [
+    pytest.mark.skipif(
+        not INHERITED.exists(),
+        reason="inherited/ is not published in this repository; see PROVENANCE.md",
+    ),
+    pytest.mark.skipif(
+        NAMES is None,
+        reason=f"{INHERITED_NAMES_ENV} is not set - the inherited pilot's file names are not available here",
+    ),
+]
 
 
 def _write_fixture(path: Path, geometry: str, syn_columns) -> None:
@@ -136,8 +139,8 @@ def synthetic_dir(tmp_path_factory):
             pytest.fail(f"{SYNTHETIC_DIR_ENV}={override!r} is not a directory")
         return path
     # "synthetic" in the directory name is deliberate: it is what the path check keys on, and
-    # the real corpus lives under `synthetic/MineHazard/` too.
-    return _generate_corpus(tmp_path_factory.mktemp("synthetic_MineHazard"))
+    # the real corpus lives under a `synthetic/` folder too.
+    return _generate_corpus(tmp_path_factory.mktemp("synthetic_hazards"))
 
 
 @pytest.fixture
@@ -148,7 +151,7 @@ def staged_clean(tmp_path, synthetic_dir):
     ``_synthetic`` suffix are both undone, so the path check cannot fire and only the record
     IDs give the data away.
     """
-    staged = tmp_path / "cleaned" / "MineHazard"
+    staged = tmp_path / "cleaned" / "hazards"
     staged.mkdir(parents=True)
     for clean_name, synthetic_name in MERGE_SOURCES.items():
         source = synthetic_dir / synthetic_name
@@ -162,34 +165,34 @@ def staged_clean(tmp_path, synthetic_dir):
 
 
 def test_merge_reads_are_guarded(synthetic_dir):
-    module = _load("preprocessing/Data-organisation/merge_DATASET.py", "merge_cp")
+    module = _load(_script("merge_script"), "merge_cp")
     with pytest.raises(SyntheticDataError):
-        module.read_guarded(synthetic_dir / "DATASET.geojson")
+        module.read_guarded(synthetic_dir / MERGE_SOURCES[NAMES["merge_read"]])
 
 
 def test_merge_refuses_fabricated_data_wearing_clean_filenames(staged_clean):
     """The decisive case: renamed back to `_clean`, in a directory called `cleaned/`."""
-    module = _load("preprocessing/Data-organisation/merge_DATASET.py", "merge_cp")
-    target = staged_clean / "DATASET.geojson"
+    module = _load(_script("merge_script"), "merge_cp")
+    target = staged_clean / NAMES["merge_read"]
     assert "synthetic" not in str(target).lower(), "fixture must not leak the word into the path"
     with pytest.raises(SyntheticDataError, match=r"\^SYN-"):
         module.read_guarded(target)
 
 
 def test_merge_explicit_override_permits_it(staged_clean):
-    module = _load("preprocessing/Data-organisation/merge_DATASET.py", "merge_cp")
-    gdf = module.read_guarded(staged_clean / "DATASET.geojson", allow_synthetic=True)
+    module = _load(_script("merge_script"), "merge_cp")
+    gdf = module.read_guarded(staged_clean / NAMES["merge_read"], allow_synthetic=True)
     assert len(gdf) == FIXTURE_ROWS
 
 
 def test_merge_main_refuses_a_directory_of_fabricated_data(staged_clean, tmp_path, monkeypatch):
     """End-to-end through main(), the way it would actually be invoked."""
-    module = _load("preprocessing/Data-organisation/merge_DATASET.py", "merge_cp")
-    out = tmp_path / "DATASET.geojson"
+    module = _load(_script("merge_script"), "merge_cp")
+    out = tmp_path / "pilot_points.geojson"
     monkeypatch.setattr(
         sys,
         "argv",
-        ["merge_DATASET.py", "--input-dir", str(staged_clean), "--out", str(out)],
+        [Path(NAMES["merge_script"]).name, "--input-dir", str(staged_clean), "--out", str(out)],
     )
     with pytest.raises(SyntheticDataError):
         module.main()
@@ -198,7 +201,7 @@ def test_merge_main_refuses_a_directory_of_fabricated_data(staged_clean, tmp_pat
 
 def test_merge_has_exactly_one_read_and_it_is_the_guarded_one():
     """`gpd.read_file` may appear once — inside `read_guarded`. Anywhere else is a bypass."""
-    source = (INHERITED / "preprocessing/Data-organisation/merge_DATASET.py").read_text()
+    source = (INHERITED / _script("merge_script")).read_text()
     assert "--allow-synthetic" in source
     assert source.count("gpd.read_file(") == 1, "a second, unguarded read crept back in"
     guarded_body = source[source.index("def read_guarded(") : source.index("# \u2500\u2500 FSD iedType")]
@@ -209,14 +212,14 @@ def test_merge_has_exactly_one_read_and_it_is_the_guarded_one():
 
 
 def test_inventory_reads_are_guarded(synthetic_dir):
-    module = _load("preprocessing/Data-organisation/make_minehazard_inventory.py", "mk_inv")
+    module = _load(_script("inventory_script"), "mk_inv")
     with pytest.raises(SyntheticDataError):
-        module.read_guarded(synthetic_dir / "DATASET.geojson")
+        module.read_guarded(synthetic_dir / NAMES["inventory_read"])
 
 
 def test_inventory_load_polygons_refuses_fabricated_data(tmp_path, synthetic_dir):
-    module = _load("preprocessing/Data-organisation/make_minehazard_inventory.py", "mk_inv")
-    staged = tmp_path / "cleaned" / "MineHazard"
+    module = _load(_script("inventory_script"), "mk_inv")
+    staged = tmp_path / "cleaned" / "hazards"
     staged.mkdir(parents=True)
     for fname, *_ in module.POLYGON_DATASETS:
         source = synthetic_dir / fname.replace("_clean.geojson", "_synthetic.geojson")
@@ -229,8 +232,8 @@ def test_inventory_load_polygons_refuses_fabricated_data(tmp_path, synthetic_dir
 
 
 def test_inventory_override_permits_it(tmp_path, synthetic_dir):
-    module = _load("preprocessing/Data-organisation/make_minehazard_inventory.py", "mk_inv")
-    staged = tmp_path / "cleaned" / "MineHazard"
+    module = _load(_script("inventory_script"), "mk_inv")
+    staged = tmp_path / "cleaned" / "hazards"
     staged.mkdir(parents=True)
     fname = module.POLYGON_DATASETS[0][0]
     source = synthetic_dir / fname.replace("_clean.geojson", "_synthetic.geojson")
@@ -244,7 +247,7 @@ def test_inventory_override_permits_it(tmp_path, synthetic_dir):
 
 
 def test_inventory_has_no_unguarded_read():
-    source = (INHERITED / "preprocessing/Data-organisation/make_minehazard_inventory.py").read_text()
+    source = (INHERITED / _script("inventory_script")).read_text()
     assert "gpd.read_file(BASE" not in source
     assert "gpd.read_file(base" not in source
     assert "--allow-synthetic" in source
@@ -253,17 +256,10 @@ def test_inventory_has_no_unguarded_read():
 # --------------------------------------------------------------------------- consolidation
 
 
-@pytest.mark.parametrize(
-    "relative",
-    [
-        "Ingestion/ingest.py",
-        "preprocessing/General/validate.py",
-        "preprocessing/Data-organisation/merge_DATASET.py",
-        "preprocessing/Data-organisation/make_minehazard_inventory.py",
-    ],
-)
-def test_no_script_carries_its_own_copy_of_the_guard(relative):
+@pytest.mark.parametrize("key", ["ingest", "validate", "merge_script", "inventory_script"])
+def test_no_script_carries_its_own_copy_of_the_guard(key):
     """One implementation. A second copy is the one that drifts and has no tests."""
+    relative = _script(key)
     source = (INHERITED / relative).read_text()
     assert "from landrelease.provenance import" in source, f"{relative} does not import the guard"
     for duplicated in (

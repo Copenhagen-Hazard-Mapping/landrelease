@@ -78,7 +78,7 @@ def test_scale_class_splits_building_from_area():
 def test_synthetic_input_cannot_become_a_hazard_layer(tmp_path):
     """The whole point: fabricated hazards must not reach data/raw/hazards.gpkg."""
     fabricated = _completions([{"geometry": _square(43.2, 34.7), "hazardId": "SYN-HA-6237"}])
-    path = tmp_path / "DATASET_synthetic.geojson"
+    path = tmp_path / "source_13_polygons_synthetic.geojson"
     fabricated.to_file(path, driver="GeoJSON")
 
     with pytest.raises(prov.SyntheticDataError):

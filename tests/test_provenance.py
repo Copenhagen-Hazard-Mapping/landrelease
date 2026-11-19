@@ -33,7 +33,7 @@ from landrelease.provenance import (
 
 def test_missing_provenance_is_a_hard_error_not_a_default():
     with pytest.raises(ProvenanceError, match="missing required field"):
-        require_provenance({"_id_column": "polyId"}, source="DATASET.yaml")
+        require_provenance({"_id_column": "polyId"}, source="source_01_polygons.yaml")
 
 
 @pytest.mark.parametrize("value", [None, "", "   "])
@@ -58,15 +58,15 @@ def test_valid_provenance_is_normalised(value, expected):
 
 def test_declared_synthetic_provenance_raises():
     with pytest.raises(SyntheticDataError, match="refusing to use synthetic data"):
-        guard(provenance="synthetic", source="DATASET")
+        guard(provenance="synthetic", source="source_13_polygons")
 
 
 @pytest.mark.parametrize(
     "path",
     [
-        "synthetic/MineHazard/DATASET_synthetic.geojson",
+        "synthetic/hazards/source_13_polygons_synthetic.geojson",
         "/data/Synthetic/hazards.gpkg",
-        "data/raw/DATASET.geojson",
+        "data/raw/source_15_points_SYNTHETIC.geojson",
     ],
 )
 def test_synthetic_path_raises(path):
@@ -76,8 +76,8 @@ def test_synthetic_path_raises(path):
 
 
 def test_real_path_does_not_raise():
-    assert not path_looks_synthetic("DATASET/DATASET.geojson")
-    guard(path="DATASET/DATASET.geojson", provenance="real")
+    assert not path_looks_synthetic("DATASET/completion_reports.geojson")
+    guard(path="DATASET/completion_reports.geojson", provenance="real")
 
 
 @pytest.mark.parametrize("bad", ["SYN-HA-6237", "syn-ha-1", "SYN_HA_9", "  SYN-X"])
@@ -175,7 +175,7 @@ def test_guard_frame_passes_a_real_layer():
 
 
 def test_the_real_synthetic_datasets_are_refused(tmp_path):
-    """End-to-end on a frame shaped exactly like the moved MineHazard files."""
+    """End-to-end on a frame shaped exactly like the moved hazard files."""
     fabricated = gpd.GeoDataFrame(
         {
             "polyId": ["SYN-HA-6237", "SYN-HA-6238"],
@@ -185,7 +185,7 @@ def test_the_real_synthetic_datasets_are_refused(tmp_path):
         geometry=[Point(43.2, 34.78), Point(43.3, 34.79)],
         crs="EPSG:4326",
     )
-    path = tmp_path / "synthetic" / "MineHazard" / "DATASET_synthetic.geojson"
+    path = tmp_path / "synthetic" / "hazards" / "source_13_polygons_synthetic.geojson"
     path.parent.mkdir(parents=True)
     fabricated.to_file(path, driver="GeoJSON")
 

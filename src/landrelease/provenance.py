@@ -47,7 +47,7 @@ REAL = "real"
 SYNTHETIC = "synthetic"
 VALID_PROVENANCE = (REAL, SYNTHETIC)
 
-#: Record-ID prefix used by the fabricated MineHazard datasets (``SYN-HA-6237``).
+#: Record-ID prefix used by the fabricated hazard datasets (``SYN-HA-6237``).
 SYNTHETIC_ID_PATTERN = re.compile(r"^\s*SYN[-_]", re.IGNORECASE)
 
 #: Any path component containing this substring is treated as synthetic.

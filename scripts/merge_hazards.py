@@ -2,10 +2,12 @@
 # Copyright 2026 Copenhagen Hazard Mapping and GeoLambda GmbH
 # SPDX-License-Identifier: Apache-2.0
 
-"""Merge the ten MineHazard polygon layers into one layer with a label state per record.
+"""Merge the hazard polygon layers named in a source table into one layer with a label state per record.
 
 Each organisation exports its own schema: a survey status here, a hazard class there, device counts
-or area fields elsewhere. This reads all ten, carries the deciding fields verbatim, derives one
+or area fields elsewhere. This reads every layer of the source table (``--sources``, a YAML file the
+owner keeps outside the repository; ``merge_hazards.sources.example.yaml`` shows its form), carries
+the deciding fields verbatim, derives one
 ``label_state`` per record under the precedence rule, and writes a GeoPackage with a sidecar. A
 cleared status is read per layer: only a layer that declares one, and records a count of 0 under
 it, yields ``zero`` for a clearance without finds.
@@ -36,6 +38,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import geopandas as gpd
+import yaml
 
 from landrelease import digest, io
 from landrelease.safe_text import configure_logging
@@ -67,7 +70,7 @@ OUTPUT_COLUMNS = (
 #: The value a class field carries when the land is a confirmed hazardous area.
 CHA = "CHA"
 
-#: NpaPoly's five area fields, read from the layer's header. `Area_Cancelled` decides a cancelled
+#: The five area fields one operator's layer carries, read from the layer's header. `Area_Cancelled` decides a cancelled
 #: record, `Area_Remained_CHA` is confirmed-hazard evidence; all five are carried verbatim.
 AREA_FIELDS = (
     "Area_Cancelled",
@@ -80,7 +83,7 @@ AREA_FIELDS = (
 #: The status value that cancels a record outright. A closed record counts as cancelled only when
 #: `Area_Cancelled` is its one non-zero area, which `_is_cancelled` decides. A completed clearance is
 #: spelled per layer, so its values are `LayerSpec.cleared_statuses`, not a constant here:
-#: `DATASET` and `UnmasPoly2019` say `Cleared` too, but record no count, and a blank is not a zero.
+#: two other layers say `Cleared` too, but record no count, and a blank is not a zero.
 CANCELLED_STATUS = "Cancelled"
 CLOSED_STATUS = "Closed"
 
@@ -113,26 +116,56 @@ class LayerSpec:
     cleared_statuses: tuple[str, ...] = ()
 
 
-#: The ten polygon layers: file name, organisation, then the status, type, class and count fields
-#: the rule reads, the area fields, and the status values that mean a completed clearance. Recorded
-#: in `requirements.md`, "Label mapping per layer"; the point layers in the same directory have no
-#: area and are not read.
-_LAYER_TABLE = (
-    ("DATASET.geojson", "FSD", None, "suspectedHazard", "polygonType", None, ()),
-    ("DATASET_clean.geojson", "FSD", "status", "suspectedHazard", "polygonType", None, ()),
-    ("DATASET.geojson", "IKMAA", "formName", None, "hazardAreaType", None, ()),
-    ("DATASET.geojson", "NPA", "PolyStatus", "Polyhaza_1", "Polyhazard", None, ()),
-    ("DATASET.geojson", "NPA", "LandStatus", "TypeOfContamination", "LandType", None, AREA_FIELDS),
-    ("DATASET.geojson", "NPA", None, None, None, None, ()),
-    ("DATASET.geojson", "NPA", "PolyStatus", "Polyhaza_1", "Polyhazard", None, ()),
-    ("DATASET.geojson", "UNMAS", "StatusChan", "TypeOfHaza", None, "TotalDevic", (), ("Land Cleared",)),
-    ("DATASET.geojson", "UNMAS", "WorkStatus", None, None, None, ()),
-    ("DATASET.geojson", "UNMAS", "hazard_sta", "hazard_dan", "Type", "total_devi", ()),
-)
+class SourceTableError(ValueError):
+    """A source table that cannot be read as one; the message names the layer and the key, never a value."""
 
-LAYERS: Mapping[str, LayerSpec] = {row[0]: LayerSpec(*row[1:]) for row in _LAYER_TABLE}
 
-#: Only IkmaaPoly carries it, and it repeats: kept as a column, counted, never used as an id.
+#: The keys a layer may have in the source table (`--sources`, YAML): `org` is required, a field left out is one the
+#: layer does not have, and the two lists default to empty.
+FIELD_KEYS = ("status_field", "type_field", "class_field", "count_field")
+LIST_KEYS = ("area_fields", "cleared_statuses")
+
+
+def _layer_spec(name: str, entry: object) -> LayerSpec:
+    """One layer's entry, checked: a mapping with a text `org`, text or null fields and lists of text."""
+    if not isinstance(entry, Mapping) or not isinstance(entry.get("org"), str):
+        raise SourceTableError(f"{name}: org is required, as text")
+    unknown = sorted(set(entry) - {"org", *FIELD_KEYS, *LIST_KEYS})
+    if unknown:
+        raise SourceTableError(f"{name}: unknown key {', '.join(unknown)}")
+    for key in FIELD_KEYS:
+        if not isinstance(entry.get(key), str | None):
+            raise SourceTableError(f"{name}: {key} must be a field name or null")
+    for key in LIST_KEYS:
+        values = entry.get(key, [])
+        if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
+            raise SourceTableError(f"{name}: {key} must be a list of text")
+    fields = {key: entry.get(key) for key in FIELD_KEYS}
+    return LayerSpec(entry["org"], **fields, **{key: tuple(entry.get(key, [])) for key in LIST_KEYS})
+
+
+def parse_sources(document: object) -> dict[str, LayerSpec]:
+    """The source table, from its loaded YAML: ``{"layers": {file name: entry}}``, file names without a folder."""
+    if not isinstance(document, Mapping) or set(document) != {"layers"} or not isinstance(document["layers"], Mapping):
+        raise SourceTableError("the source table must be a mapping with one key, layers")
+    if not document["layers"]:
+        raise SourceTableError("the source table names no layer")
+    for name in document["layers"]:
+        if not isinstance(name, str) or Path(name).name != name or name in (".", ".."):
+            raise SourceTableError("each layer must be a file name, without a folder")
+    return {name: _layer_spec(name, entry) for name, entry in document["layers"].items()}
+
+
+def load_sources(path: Path) -> dict[str, LayerSpec]:
+    """The source table the owner keeps outside the repository; `merge_hazards.sources.example.yaml` shows its form."""
+    try:
+        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        raise SourceTableError(f"the source table is not valid YAML: {exc}") from exc
+    return parse_sources(document)
+
+
+#: Only one layer of the delivery carries it, and it repeats: kept as a column, counted, never used as an id.
 GEO_KEY = "geoKey"
 
 
@@ -256,28 +289,30 @@ def _rows_for_layer(name: str, spec: LayerSpec, frame: gpd.GeoDataFrame) -> Iter
         }
 
 
-def merge_layers(layers: Mapping[str, gpd.GeoDataFrame]) -> gpd.GeoDataFrame:
+def merge_layers(layers: Mapping[str, gpd.GeoDataFrame], sources: Mapping[str, LayerSpec]) -> gpd.GeoDataFrame:
     """Concatenate the layers into one frame carrying :data:`OUTPUT_COLUMNS`, dropping nothing.
 
     ``source_id`` is the file name plus the row index as delivered, so a re-delivery in another
     order reassigns it; the sidecar's per-layer sha256 says which delivery an id belongs to.
     """
-    rows = [row for name, frame in layers.items() for row in _rows_for_layer(name, LAYERS[name], frame)]
+    rows = [row for name, frame in layers.items() for row in _rows_for_layer(name, sources[name], frame)]
     if not rows:
         raise ValueError("no input records; refusing to write an empty layer")
     merged = gpd.GeoDataFrame(rows, geometry="geometry", crs=OUTPUT_CRS)
     return merged[list(OUTPUT_COLUMNS)]
 
 
-def read_layers(directory: Path) -> tuple[dict[str, gpd.GeoDataFrame], dict[str, dict[str, int]]]:
-    """Read the ten layers through ``landrelease.io``, which repairs invalid geometry.
+def read_layers(
+    directory: Path, sources: Mapping[str, LayerSpec]
+) -> tuple[dict[str, gpd.GeoDataFrame], dict[str, dict[str, int]]]:
+    """Read the source table's layers through ``landrelease.io``, which repairs invalid geometry.
 
     Returns the frames and, per layer, how many geometries were repaired and dropped, so the report
     states what the repair did rather than leaving it in the log.
     """
     frames: dict[str, gpd.GeoDataFrame] = {}
     repairs: dict[str, dict[str, int]] = {}
-    for name in LAYERS:
+    for name in sources:
         path = directory / name
         if not path.exists():
             raise ValueError(f"missing input layer: {path}")
@@ -366,7 +401,7 @@ def overlap_report(
     """Counts and areas only: no coordinate, no record id, no place name.
 
     Areas are measured in :data:`EQUAL_AREA_CRS`. ``repeated_geokeys`` counts rows whose ``geoKey``
-    repeats an earlier row's, which only ``IkmaaPoly`` can have.
+    repeats an earlier row's, which only one layer of the delivery can have.
 
     Two pair tables, because ground counted twice is the subject and which organisation exported a
     polygon has no bearing on it: one over organisations, one over layers. The layer table lists the
@@ -450,7 +485,9 @@ def _serialisable(merged: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
     return writable
 
 
-def write_outputs(merged: gpd.GeoDataFrame, report: Mapping[str, object], out: Path, inputs: Path) -> Path:
+def write_outputs(
+    merged: gpd.GeoDataFrame, report: Mapping[str, object], out: Path, inputs: Path, names: Sequence[str]
+) -> Path:
     """Write the GeoPackage and its sidecar, and return the sidecar's path."""
     out.parent.mkdir(parents=True, exist_ok=True)
     _serialisable(merged).to_file(out, driver="GPKG", layer=LAYER_NAME)
@@ -462,7 +499,7 @@ def write_outputs(merged: gpd.GeoDataFrame, report: Mapping[str, object], out: P
         "sha256": digest.sha256(out),
         "records": len(merged),
         "crs": OUTPUT_CRS,
-        "sources": {name: {"path": str(inputs / name), "sha256": digest.sha256(inputs / name)} for name in LAYERS},
+        "sources": {name: {"path": str(inputs / name), "sha256": digest.sha256(inputs / name)} for name in names},
         "label_state": _totals(report["label_state"]),
         "label_evidence": _totals(report["label_evidence"]),
         "report": {
@@ -489,7 +526,8 @@ def write_outputs(merged: gpd.GeoDataFrame, report: Mapping[str, object], out: P
 
 def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="merge_hazards.py", description=__doc__.strip().splitlines()[0])
-    parser.add_argument("--layers", type=Path, required=True, help="directory holding the ten cleaned layers")
+    parser.add_argument("--sources", type=Path, required=True, help="the source table (YAML), kept outside the repo")
+    parser.add_argument("--layers", type=Path, required=True, help="directory holding the source table's layers")
     parser.add_argument("--out", type=Path, help="GeoPackage to write; the sidecar sits beside it")
     parser.add_argument("--dry-run", action="store_true", help="print the report and write nothing")
     parser.add_argument("--verbose", action="store_true")
@@ -503,8 +541,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
     configure_logging(logging.DEBUG if args.verbose else logging.INFO, "%(levelname)s %(message)s")
     try:
-        frames, repairs = read_layers(args.layers)
-        merged = merge_layers(frames)
+        sources = load_sources(args.sources)
+        frames, repairs = read_layers(args.layers, sources)
+        merged = merge_layers(frames, sources)
         report = overlap_report(merged, repairs)
     except (RuntimeError, ValueError, OSError) as exc:
         log.error("%s", exc)
@@ -516,7 +555,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.dry_run:
         print("Nothing was written. Drop --dry-run and give --out to write the layer.")
         return 0
-    write_outputs(merged, report, args.out, args.layers)
+    write_outputs(merged, report, args.out, args.layers, list(sources))
     return 0
 
 

@@ -224,7 +224,7 @@ chain can be checked afterwards.
 W=workspaces/<name>/configs/run.yaml
 python scripts/fetch_rasters.py --config $W --country <ISO3> --variant <constrained|unconstrained> --year <year>
 python scripts/fetch_rasters.py --config $W --rasters lulc,ndvi --lulc-year <year> --ndvi-year <year>
-python scripts/merge_hazards.py --layers <folder of the cleaned hazard layers> --out workspaces/<name>/data/interim/hazards_merged.gpkg
+python scripts/merge_hazards.py --sources <source table> --layers <folder of the hazard layers> --out workspaces/<name>/data/interim/hazards_merged.gpkg
 python scripts/filter_layer.py --source <file> --field <field> --value <value> --out workspaces/<name>/data/interim/<layer>.geojson
 landrelease check    --config $W
 landrelease sample   --config $W
@@ -320,17 +320,17 @@ project:
 
 paths:
   hazards:    data/interim/hazards_merged.gpkg
-  boundary:   data/raw/DATASET/DATASET.geojson
-  roads:      data/raw/DATASET/DATASET.geojson
-  waterways:  data/raw/DATASET/DATASET.geojson
-  buildings:  data/raw/DATASET/DATASET.geojson
+  boundary:   data/raw/boundary.geojson
+  roads:      data/raw/roads.geojson
+  waterways:  data/raw/waterways.geojson
+  buildings:  data/raw/buildings.geojson
   elevation:  data/raw/elevation.tif
   population: data/raw/population.tif
-  education:  data/raw/DATASET/DATASET.geojson
-  airports:   data/raw/DATASET/DATASET.geojson
-  health:     data/raw/DATASET/DATASET.geojson
-  conflicts:  data/raw/DATASET/DATASET.geojson
-  financial:  data/raw/DATASET/DATASET.geojson
+  education:  data/raw/education.geojson
+  airports:   data/raw/airports.geojson
+  health:     data/raw/health.geojson
+  conflicts:  data/raw/conflicts.geojson
+  financial:  data/raw/financial.geojson
 
 evaluation:
   study_areas: []
@@ -349,24 +349,25 @@ them (`data/raw/rs/` and `data/raw/llm/aoav_mine.geojson`). `control_areas` is l
 
 ### 3. CHM's files, by config key
 
-Copy each file from CHM's data folder to the workspace path in the config. CHM's folder holds one country folder with
-the subfolders named below. All paths on the right are relative to `workspaces/replica/`.
+Copy each of CHM's files to the workspace path in the config, under the name given here. All paths on the right are
+relative to `workspaces/replica/`.
 
-| config key | in CHM's data folder | workspace path |
-|---|---|---|
-| `boundary` | `border/DATASET.geojson` | `data/raw/DATASET/DATASET.geojson` |
-| `roads` | `landuse/DATASET.geojson` | `data/raw/DATASET/DATASET.geojson` |
-| `waterways` | `landuse/DATASET.geojson` | `data/raw/DATASET/DATASET.geojson` |
-| `buildings` | `landuse/DATASET.geojson` | `data/raw/DATASET/DATASET.geojson` |
-| `education` | `landuse/DATASET.geojson` | `data/raw/DATASET/DATASET.geojson` |
-| `financial` | `landuse/DATASET.geojson` | `data/raw/DATASET/DATASET.geojson` |
-| `health` | `landuse/DATASET.geojson` | `data/raw/DATASET/DATASET.geojson` |
-| `conflicts` | `event/DATASET.geojson` | `data/raw/DATASET/DATASET.geojson` |
-| `airports` | `DATASET.geojson`, from CHM's full context-layer delivery (see below) | `data/raw/DATASET/DATASET.geojson` |
-| hazard layers | `mineHazard/` and CHM's full hazard delivery (step 5) | `data/raw/DATASET/` (the input of step 5, not a config key) |
+| config key | workspace path |
+|---|---|
+| `boundary` | `data/raw/boundary.geojson` |
+| `roads` | `data/raw/roads.geojson` |
+| `waterways` | `data/raw/waterways.geojson` |
+| `buildings` | `data/raw/buildings.geojson` |
+| `education` | `data/raw/education.geojson` |
+| `financial` | `data/raw/financial.geojson` |
+| `health` | `data/raw/health.geojson` |
+| `conflicts` | `data/raw/conflicts.geojson` |
+| `airports` | `data/raw/airports.geojson` |
+| hazard layers | `data/raw/hazards/` (the input of step 5, not a config key) |
 
-The airport points and some of the hazard layers may not be in the data folder as distributed: they come from
-CHM's full delivery of the context and hazard layers. Ask CHM for them by file name.
+CHM names the file in its delivery that belongs to each key. The airport points and some of the hazard layers may
+not be in the data folder as distributed: they come from CHM's full delivery of the context and hazard layers; ask
+CHM for them.
 
 ### 4. The rasters
 
@@ -382,12 +383,13 @@ sources are public and can change; step 7 shows whether they still give the same
 
 ### 5. The hazard layer
 
-`scripts/merge_hazards.py` reads a fixed set of polygon layers by file name from one directory. The script names
-them in its layer table, `_LAYER_TABLE`, with the fields it reads from each; a layer missing from the directory stops
-the merge. Put those files in `data/raw/DATASET/`, then:
+`scripts/merge_hazards.py` reads the polygon layers a source table names, by file name from one directory. The source
+table is a YAML file you keep outside the repository: per layer its organisation and the fields the script reads
+(`scripts/merge_hazards.sources.example.yaml` shows its form; ask CHM for the table that matches its delivery). A
+layer missing from the directory stops the merge. Put those files in `data/raw/hazards/`, then:
 
 ```bash
-python scripts/merge_hazards.py --layers workspaces/replica/data/raw/DATASET \
+python scripts/merge_hazards.py --sources <source table> --layers workspaces/replica/data/raw/hazards \
     --out workspaces/replica/data/interim/hazards_merged.gpkg
 ```
 

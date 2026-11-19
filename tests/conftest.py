@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import functools
 import ipaddress
+import json
 import os
 import socket
 import stat
@@ -36,6 +37,38 @@ from landrelease.config import Config
 #: The inherited pilot repository under `inherited/` (unpublished, PROVENANCE.md), named here and nowhere else. The
 #: folder name is neutral on purpose; a checkout that holds the material renames its local folder to match.
 INHERITED_PILOT = ROOT / "inherited" / "chm_pilot"
+
+#: The pilot's script paths and the file names and marker columns of its fabricated corpus are CHM's (publication
+#: plan, item 2): they are read from the private JSON file this variable names, as `LANDRELEASE_GUARD_TERMS` is read.
+INHERITED_NAMES_ENV = "LANDRELEASE_INHERITED_NAMES"
+#: The keys of that file: the two pilot scripts (relative to its `scripts/` folder), the corpus as
+#: `{file name: [geometry type, [marker columns]]}`, the merge script's inputs as `{name it expects: corpus file}`, and
+#: the corpus file each script's guarded read is tried on.
+INHERITED_NAMES_KEYS = (
+    "merge_script",
+    "inventory_script",
+    "fixture_shapes",
+    "merge_sources",
+    "merge_read",
+    "inventory_read",
+)
+
+
+def inherited_names() -> dict | None:
+    """The names file's content, or `None` when `INHERITED_NAMES_ENV` is unset. A file that is named but missing or
+    incomplete is an error, not a skip: whoever set the variable asked for these tests to run."""
+    name = os.environ.get(INHERITED_NAMES_ENV)
+    if not name:
+        return None
+    path = Path(name).expanduser()
+    if not path.is_file():
+        raise ValueError(f"{INHERITED_NAMES_ENV} names a file that does not exist")
+    names = json.loads(path.read_text(encoding="utf-8"))
+    missing = [key for key in INHERITED_NAMES_KEYS if not isinstance(names, dict) or key not in names]
+    if missing:
+        raise ValueError(f"{INHERITED_NAMES_ENV}: the file lacks {', '.join(missing)}")
+    return names
+
 
 #: A 20 x 20 km scene over central Afghanistan, large enough for the 2000 m hard buffers.
 SCENE_CRS = "EPSG:32642"

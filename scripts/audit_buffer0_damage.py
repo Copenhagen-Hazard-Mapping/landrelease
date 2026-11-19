@@ -38,8 +38,8 @@ diff the areas. Nothing here substitutes for that.
 
 Usage
 -----
-    python scripts/audit_buffer0_damage.py DATASET_clean.geojson [more.geojson ...]
-    python scripts/audit_buffer0_damage.py --json out.json DATASET_clean.geojson
+    python scripts/audit_buffer0_damage.py source_13_polygons.geojson [more.geojson ...]
+    python scripts/audit_buffer0_damage.py --json out.json source_13_polygons.geojson
 """
 
 from __future__ import annotations
