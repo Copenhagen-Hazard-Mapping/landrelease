@@ -62,9 +62,9 @@ from landrelease.safe_text import csv_safe, terminal_safe  # noqa: E402
 
 warnings.filterwarnings("ignore")
 
-DEFAULT_OUT = Path("DATASET/completion_reports.geojson")
-DEFAULT_QUAR = Path("DATASET/completion_reports_quarantine.geojson")
-DEFAULT_CSV = Path("DATASET/completion_reports_validation.csv")
+DEFAULT_OUT = Path("parsed/completion_reports.geojson")
+DEFAULT_QUAR = Path("parsed/completion_reports_quarantine.geojson")
+DEFAULT_CSV = Path("parsed/completion_reports_validation.csv")
 
 POINT_RE = re.compile(r"^(BM|SP|SM|TP\s*\d+|T\s*\d+|MPC)\b", re.I)
 

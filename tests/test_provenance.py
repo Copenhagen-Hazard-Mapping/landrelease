@@ -76,8 +76,8 @@ def test_synthetic_path_raises(path):
 
 
 def test_real_path_does_not_raise():
-    assert not path_looks_synthetic("DATASET/completion_reports.geojson")
-    guard(path="DATASET/completion_reports.geojson", provenance="real")
+    assert not path_looks_synthetic("parsed/completion_reports.geojson")
+    guard(path="parsed/completion_reports.geojson", provenance="real")
 
 
 @pytest.mark.parametrize("bad", ["SYN-HA-6237", "syn-ha-1", "SYN_HA_9", "  SYN-X"])
@@ -108,7 +108,7 @@ def test_error_names_every_reason_at_once():
 
 
 def test_clean_dataset_passes_and_reports_findings():
-    findings = guard(provenance="real", path="DATASET.gpkg", ids=["HZ-CI-1"], source="FSD")
+    findings = guard(provenance="real", path="data/raw/hazards.gpkg", ids=["HZ-CI-1"], source="FSD")
     assert findings["reasons"] == []
     assert findings["provenance"] == "real"
     assert findings["n_synthetic_ids"] == 0

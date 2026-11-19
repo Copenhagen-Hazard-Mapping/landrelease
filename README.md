@@ -726,7 +726,7 @@ name in a report's free text. This is what the code does with them:
   rasters.
 
 How long these files are kept, and deleting them, is up to you: the parser's three output files (by default under
-`DATASET/` in the directory it is run from), the source layers, and the files you derive from them.
+`parsed/` in the directory it is run from), the source layers, and the files you derive from them.
 
 ## Security model
 

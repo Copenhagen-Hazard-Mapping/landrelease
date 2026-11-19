@@ -523,13 +523,14 @@ def guard_repo(tmp_path, monkeypatch):
 
 
 #: The naming scheme of CHM's delivery (publication plan, item 2): a stem with a capital letter and a `_clean`,
-#: `_synthetic` or `_SYNTHETIC` suffix, with or without a file suffix, and a theme folder with a capital under
-#: `cleaned/`. Only the pattern is written here, never a delivered name, so a new export name cannot come back
-#: unnoticed. Our own names are lower case (`hazards_merged.gpkg`, `source_01_polygons_synthetic.geojson`).
+#: `_synthetic` or `_SYNTHETIC` suffix, with or without a file suffix, and any folder under `cleaned/` (a lower-case
+#: one of ours equalled a delivery folder, acceptance re-run 2026-11-19). Only the pattern is written here, never a
+#: delivered name, so a new export name cannot come back unnoticed. Our own names are lower case and stay out of
+#: `cleaned/` (`hazards_merged.gpkg`, `source_01_polygons_synthetic.geojson`, `parsed/`).
 _DELIVERY_FILE = re.compile(
     r"(?<![\w.-])[A-Za-z0-9]*[A-Z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)*?_(?:clean|synthetic|SYNTHETIC)(?:\.[A-Za-z0-9]+)?(?!\w)"
 )
-_DELIVERY_FOLDER = re.compile(r"(?<![\w.-])cleaned/[A-Z][A-Za-z0-9-]*")
+_DELIVERY_FOLDER = re.compile(r"(?<![\w.-])cleaned/[A-Za-z][A-Za-z0-9-]*")
 
 
 def _delivery_name_hits(files: list[Path]) -> list[str]:
@@ -559,6 +560,7 @@ def test_no_name_of_the_delivery_is_committed():
         "twin: Zorbafield" + "_synthetic",
         "TWIN = ZORBA" + "_Points_SYNTHETIC.gpkg",
         "path: data/raw/cleaned/" + "Zorbatheme/layer.gpkg",
+        "out: cleaned/" + "zorbatheme/layer.gpkg",  # a lower-case folder too (acceptance re-run, 2026-11-19)
     ],
 )
 def test_the_delivery_name_guard_catches_a_file_a_twin_and_a_theme_folder(guard_repo, line):
@@ -574,12 +576,23 @@ def test_the_delivery_name_guard_catches_a_file_a_twin_and_a_theme_folder(guard_
         "path = synthetic/hazards/source_13_polygons_synthetic.geojson",
         "read(allow_synthetic=True)",
         'ENV = "LANDRELEASE_SYNTHETIC_DIR"',
-        "default: DATASET/completion_reports.geojson",
+        "default: parsed/completion_reports.geojson",
     ],
 )
 def test_the_delivery_name_guard_passes_our_own_names(guard_repo, line):
     (guard_repo / "src" / "names.py").write_text(line + "\n", encoding="utf-8")
     test_no_name_of_the_delivery_is_committed()
+
+
+def test_the_parser_writes_its_default_outputs_outside_any_cleaned_folder(parser_module):
+    """A `cleaned/<folder>` of ours can equal a folder of the delivery (acceptance re-run, 2026-11-19); the parser's
+    defaults sit in `parsed/` instead, under the neutral names of D-16."""
+    defaults = (parser_module.DEFAULT_OUT, parser_module.DEFAULT_QUAR, parser_module.DEFAULT_CSV)
+    assert [str(path) for path in defaults] == [
+        "parsed/completion_reports.geojson",
+        "parsed/completion_reports_quarantine.geojson",
+        "parsed/completion_reports_validation.csv",
+    ]
 
 
 def test_the_place_name_guard_catches_a_term_inside_a_stem(guard_repo):
