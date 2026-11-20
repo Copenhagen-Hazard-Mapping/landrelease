@@ -5,15 +5,15 @@
 """parse_completion_reports.py — FSD/DMA completion reports → validated GeoJSON.
 
 Reads the three report formats found in the CHM corpus and emits one
-FeatureCollection in the same conventions as clean_DATASET.py, so the
+FeatureCollection in the same conventions as the inherited pilot's polygon-cleaning script, so the
 output drops straight into the existing mappings/ + ingest_all.py chain.
 
   .docx   FSD completion form   — python-docx, native tables, no OCR
   .xlsx   geometry sidecar      — openpyxl; authoritative coordinate source
   .pdf    DMA IMSMA form v22    — pdfplumber text layer + checkbox XObjects
 
-Ring rule (identical to clean_DATASET.py, and independently re-derived
-here from one record where the shoelace area reproduces field 4.1 exactly):
+Ring rule (identical to the inherited pilot's polygon-cleaning script, and independently
+re-derived here from one record where the shoelace area reproduces field 4.1 exactly):
 ring = [SP, TP1 … TPn, SP];  BM is a benchmark reference point and
 is NOT a vertex — it is carried as bmLon/bmLat.
 
@@ -98,8 +98,8 @@ ID_RE = re.compile(r"\b((?:HA|HZ)(?:[\s\-./]{0,6}[A-Z]){0,24}[\s\-./]{0,6}\d{3,6
 
 
 def normalize_point_label(raw: str | None) -> str | None:
-    """SM→SP, T1→TP1, strip trailing punctuation — as in clean_DATASET.py. A label over `LABEL_MAX` keeps its
-    text, stripped and upper-cased, and is not read further (L-11, 6c)."""
+    """SM→SP, T1→TP1, strip trailing punctuation — as in the inherited pilot's polygon-cleaning script. A label
+    over `LABEL_MAX` keeps its text, stripped and upper-cased, and is not read further (L-11, 6c)."""
     if not raw:
         return None
     s = str(raw).strip().rstrip(LABEL_TRAILING).upper()  # str.rstrip, linear (F2: the anchored regex was quadratic)

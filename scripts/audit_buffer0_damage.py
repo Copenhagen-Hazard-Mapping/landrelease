@@ -6,7 +6,7 @@
 
 Why this exists
 ---------------
-``clean_DATASET.py`` used to repair self-intersecting rings with ``geom.buffer(0)``.
+The inherited pilot's polygon-cleaning script used to repair self-intersecting rings with ``geom.buffer(0)``.
 buffer(0) resolves a self-intersection by keeping only the lobe whose ring orientation places
 it inside the polygon and **silently discarding the rest**. On a symmetric bowtie that is
 exactly half the area. Measured on the FSD completion-report corpus, buffer(0) discarded 7.5%

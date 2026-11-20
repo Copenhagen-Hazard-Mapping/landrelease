@@ -198,7 +198,7 @@ def test_the_real_synthetic_datasets_are_refused(tmp_path):
         guard(provenance="synthetic")
     # and its mapping YAML would be refused for having no provenance at all
     with pytest.raises(ProvenanceError):
-        require_provenance({"_id_column": "polyId"}, source="DATASET_synthetic.yaml")
+        require_provenance({"_id_column": "polyId"}, source="source_01_polygons_synthetic.yaml")
 
 
 def test_frame_scan_is_not_defeated_by_string_dtype():

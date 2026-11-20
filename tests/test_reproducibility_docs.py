@@ -48,6 +48,7 @@ SPECS_ALLOWED = {
     "configs/ml_phase.yaml",
     "tests/test_artifact_integrity.py",
     "tests/test_config.py",
+    "tests/test_dataset_names_guard.py",
     "tests/test_reproducibility_docs.py",
 }
 
