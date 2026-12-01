@@ -42,8 +42,8 @@ from sklearn.metrics import (
     recall_score,
     roc_auc_score,
 )
-from sklearn.model_selection import GroupKFold
 
+from landrelease.folds import split_indices
 from landrelease.sampling import HARD, KIND_COL, LABEL_COL, POSITIVE, RANDOM, SOURCE_COL, ZERO_LAND
 
 log = logging.getLogger(__name__)
@@ -252,8 +252,8 @@ class BlockGrid:
         return train_idx[~drop]
 
 
-def fold_labels(groups: np.ndarray, y: Sequence[int], n_splits: int = 5) -> np.ndarray:
-    """Test-fold id per row, from the same ``GroupKFold`` :func:`spatial_cross_validate` uses.
+def fold_labels(groups: np.ndarray, y: Sequence[int], n_splits: int = 5, fold_seed: int | None = None) -> np.ndarray:
+    """Test-fold id per row, from the same split :func:`spatial_cross_validate` uses (:func:`folds.split_indices`).
 
     Written once by the sampling stage and read back by everything else, so the split a run
     reports is the split it trained on rather than a second computation that happens to agree.
@@ -268,8 +268,7 @@ def fold_labels(groups: np.ndarray, y: Sequence[int], n_splits: int = 5) -> np.n
     n_groups = len(np.unique(groups))
     n_splits = max(2, min(int(n_splits), n_groups))
     folds = np.full(len(y), -1, dtype=np.int64)
-    gkf = GroupKFold(n_splits=n_splits)
-    for number, (train_idx, test_idx) in enumerate(gkf.split(np.zeros(len(y)), y, groups)):
+    for number, (train_idx, test_idx) in enumerate(split_indices(groups, y, n_splits, fold_seed)):
         if len(np.unique(y[train_idx])) < 2 or len(np.unique(y[test_idx])) < 2:
             log.warning("fold %d holds a single class and is never scored; its rows are marked -1", number)
             continue
@@ -331,7 +330,7 @@ def _score_with_probability(
 class FoldFit:
     """One scored fold: what it held out, the model fitted without it, and how that model scored it."""
 
-    #: The fold's position in ``GroupKFold.split`` - the number :func:`fold_labels` records.
+    #: The fold's position in :func:`folds.split_indices` - the number :func:`fold_labels` records.
     fold: int
     test_idx: np.ndarray
     model: object
@@ -384,6 +383,7 @@ def spatial_cross_validate(
     seed: int = 0,
     grid: BlockGrid | None = None,
     block_buffer_m: float = 0.0,
+    fold_seed: int | None = None,
 ) -> dict[str, object]:
     """Run group-aware CV and return aggregate + per-fold metrics.
 
@@ -424,6 +424,7 @@ def spatial_cross_validate(
             seed=seed,
             grid=grid,
             block_buffer_m=block_buffer_m,
+            fold_seed=fold_seed,
         )
     )
 
@@ -442,11 +443,13 @@ def fit_folds(
     seed: int = 0,
     grid: BlockGrid | None = None,
     block_buffer_m: float = 0.0,
+    fold_seed: int | None = None,
 ) -> CrossValidation:
     """Fit and score every fold of the split :func:`spatial_cross_validate` describes, keeping the models.
 
     The arguments are :func:`spatial_cross_validate`'s. Folds are numbered by their position in
-    ``GroupKFold.split``, as :func:`fold_labels` numbers them, skipped folds included.
+    :func:`folds.split_indices`, as :func:`fold_labels` numbers them, skipped folds included. ``fold_seed`` ``None``
+    is the unshuffled ``GroupKFold`` of every run before the setting existed.
     """
     y = np.asarray(y)
     groups = np.asarray(groups)
@@ -457,8 +460,7 @@ def fit_folds(
 
     fits: list[FoldFit] = []
     skipped: list[tuple[int, np.ndarray]] = []
-    gkf = GroupKFold(n_splits=n_splits)
-    for number, (train_idx, test_idx) in enumerate(gkf.split(np.zeros(len(y)), y, groups)):
+    for number, (train_idx, test_idx) in enumerate(split_indices(groups, y, n_splits, fold_seed)):
         kept = _training_rows(train_idx, test_idx, y, groups, grid, block_buffer_m)
         if kept is None:
             skipped.append((number, test_idx))

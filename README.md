@@ -683,13 +683,28 @@ landrelease/
 │   ├── areal.py                # metrics that need the grid: FAR per km², polygon overlap
 │   ├── grid_aggregate.py       # fine rasters aggregated onto the prediction lattice
 │   ├── records.py              # the hazard record each sample belongs to: the cross-validation groups
+│   ├── folds.py                # which group goes to which fold: unseeded GroupKFold, or seeded and balanced
 │   ├── oof.py                  # out-of-fold evaluation: scores on ground training never saw
 │   ├── oof_io.py               # reading and writing the out-of-fold artefacts
 │   ├── oof_metrics.py          # coverage curve, area-budget table, threshold-free figures
+│   ├── cell_features.py        # the prediction grid's features, built once and read by every repeat
+│   ├── repeats.py              # item 1's repeats: the base run refitted under other seeds, scored out of fold
+│   ├── repeat_runner.py        # `landrelease repeat`: one subprocess per task, peak memory, the set record
+│   ├── repeat_summary.py       # `landrelease repeat-summary`: bands, paired differences, the noise band
+│   ├── site_bootstrap.py       # the bootstrap over sites of one repeat: no refit, 2.5-97.5 % intervals
+│   ├── baselines.py            # item 2's baselines: population alone, the forest on feature subsets
 │   ├── audit.py                # recomputes oof_metrics.json from the artefacts alone
+│   ├── score_check.py          # two runs' per-row scores compared, one model at a time, rows matched by key
+│   ├── input_paths.py          # two differing recorded input paths: another notation, or another directory
 │   ├── heatmap.py              # heat-map rasters of the final and out-of-fold surfaces, for QGIS
 │   ├── explain.py              # per-cell path contributions of the random forest, and their sentences
 │   ├── styles/                 # QGIS styles for the heat maps (score.qml, class.qml)
+│   ├── field_text.py           # the field map's label table and its plain-language check
+│   ├── field_config.py         # the `field:` config block: the class rule and its limits
+│   ├── field_map.py            # the field map's classes and numbers, read from oof_metrics.json, in words
+│   ├── field_render.py         # the field map's QGIS styles, legend page and mock-up map
+│   ├── field_output.py         # `landrelease field-map`: reads a finished run, writes the field map
+│   ├── field/                  # labels.csv (the field map's words and colours) and banned_terms.csv
 │   ├── artefacts.py            # the header every metrics artefact carries, and the strict JSON writer
 │   ├── predict.py              # the predict stage: the prediction grid, scoring, the map and the final surface
 │   ├── experiments.py          # the experiment suite: CV per feature set, strategy matrix, study areas, diagnostics

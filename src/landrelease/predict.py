@@ -81,16 +81,7 @@ def run_predict(pipe: Pipeline, model_name: str | None = None) -> Path:
 
     area = _prediction_area(pipe)
     grid = _grid_in(pipe, area)
-    builder = F.FeatureBuilder(pipe.cfg, crs=pipe.crs)
-    chunk = max(int(pipe.cfg.predict.chunk_size), 1)
-
-    # Feature building is the expensive, index-heavy step, so it runs in chunks; scoring
-    # then happens in a single call. That ordering matters for the graph models: their
-    # neighbourhood is built over whatever points are handed to them at once, so scoring
-    # chunk by chunk would make a cell's risk depend on the chunk size it happened to land
-    # in. One call keeps `predict.chunk_size` a pure memory knob.
-    parts = [builder.transform(grid.iloc[start : start + chunk]) for start in range(0, len(grid), chunk)]
-    feats = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=cols)
+    feats = cell_feature_table(pipe, grid, cols)
 
     risk = np.full(len(grid), np.nan)
     usable = np.flatnonzero(feats[cols].notna().any(axis=1).to_numpy()) if len(feats) else np.zeros(0, dtype=int)
@@ -121,6 +112,20 @@ def run_predict(pipe: Pipeline, model_name: str | None = None) -> Path:
     }
     pipe._write_heatmaps(area.bounds, grid, run_id, surfaces)
     return path
+
+
+def cell_feature_table(pipe: Pipeline, grid: gpd.GeoDataFrame, columns: list[str]) -> pd.DataFrame:
+    """The feature table of the prediction grid, row for row; ``columns`` name the frame of an empty grid.
+
+    Feature building is the expensive, index-heavy step, so it runs in chunks; scoring then happens in a single
+    call. That ordering matters for the graph models: their neighbourhood is built over whatever points are handed
+    to them at once, so scoring chunk by chunk would make a cell's risk depend on the chunk size it happened to land
+    in. One call keeps `predict.chunk_size` a pure memory knob.
+    """
+    builder = F.FeatureBuilder(pipe.cfg, crs=pipe.crs)
+    chunk = max(int(pipe.cfg.predict.chunk_size), 1)
+    parts = [builder.transform(grid.iloc[start : start + chunk]) for start in range(0, len(grid), chunk)]
+    return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=columns)
 
 
 def _write_final_surface(

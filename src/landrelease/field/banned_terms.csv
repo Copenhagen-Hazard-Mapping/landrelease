@@ -1,0 +1,32 @@
+term,why
+safe,reads as no hazard; only the fixed line may say it does not mean safe
+clear,reads as cleared ground
+cleared,clearance is a field outcome; the map is not one
+clean,reads as free of hazards
+free,reads as free of hazards
+release,land release is a survey outcome (IMAS 07.11); the map never releases land
+released,land release is a survey outcome (IMAS 07.11); the map never releases land
+cancel,cancellation is a decision taken after non-technical survey
+cancelled,cancellation is a decision taken after non-technical survey
+reduced,reduction is the output of a technical survey (IMAS 07.11)
+reduction,reduction is the output of a technical survey (IMAS 07.11)
+risk-free,promises what desk assessment cannot
+no risk,promises what desk assessment cannot
+guarantee,promises what desk assessment cannot
+certain,promises what desk assessment cannot
+detect,the map is decision support never detection
+detection,the map is decision support never detection
+probability,a cell carries no probability a reader can act on; jargon
+likelihood,jargon
+model,jargon
+score,jargon
+rank,jargon in a class text; the fixed lines may use it
+budget,jargon
+percentile,jargon
+threshold,jargon
+fold,jargon
+out-of-fold,jargon
+auc,jargon
+pod,jargon
+far,jargon
+contamination probability,jargon; PoD is a metric and a cell carries no PoD

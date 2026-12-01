@@ -32,6 +32,8 @@ import yaml
 from pyproj import CRS
 from pyproj.exceptions import CRSError
 
+from landrelease.field_config import FieldCfg
+
 #: Paper feature sets (Table 1). ``base`` is the seven starred features, ``expanded`` adds
 #: the eleven remaining ones for eighteen in total.
 FEATURE_SETS = ("base", "expanded")
@@ -201,6 +203,11 @@ class PathsCfg:
     population: Path = Path("data/raw/population")
     samples: Path = Path("data/processed/samples.parquet")
     features: Path = Path("data/processed/features.parquet")
+    #: The prediction grid's features, built once per feature configuration (`landrelease cell-features`) and read
+    #: by every repeat and trial; one subdirectory per cache key, see :mod:`landrelease.cell_features`.
+    cell_features: Path = Path("data/interim/cell_features")
+    #: Item 1's repeat sets (`landrelease repeat`): one directory per set, one per repeat inside it.
+    repeats: Path = Path("data/outputs/repeats")
     #: The split as GeoJSON, written beside the samples: one point per sample with its block
     #: and fold, so a reviewer can open the partition in QGIS without reading the parquet.
     splits: Path = Path("data/processed/splits.geojson")
@@ -218,6 +225,8 @@ class PathsCfg:
     final_surface: Path = Path("data/outputs/final_surface.parquet")
     hazard_cells: Path = Path("data/outputs/hazard_cells.parquet")
     oof_metrics: Path = Path("data/outputs/oof_metrics.json")
+    #: The field map's folder (`landrelease field-map`): priority classes, styles, lookup and legend.
+    field_map: Path = Path("data/outputs/field")
     heatmap: Path = Path("data/outputs/heatmap")
     experiments: Path = Path("data/outputs/experiments.json")
     report: Path = Path("data/outputs/report.json")
@@ -369,6 +378,12 @@ def _require_int(key: str, value: object, low: int, high: int | None = None) -> 
         return
     allowed = f">= {low}" if high is None else f"from {low} to {high}"
     raise ValueError(f"{key} must be an integer {allowed}, got {value!r}")
+
+
+def _require_seed(key: str, value: object) -> None:
+    """Refuse a seed that is set but not an integer every random generator here accepts; ``None`` is unset."""
+    if value is not None:
+        _require_int(key, value, 0, 2**32 - 1)
 
 
 def _require_fraction(key: str, value: float) -> None:
@@ -533,6 +548,21 @@ class GraphCfg:
 class ModelsCfg:
     enabled: list[str] = field(default_factory=lambda: ["random_forest"])
     params: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: The models' ``random_state``; ``None`` falls back to ``project.seed``, as every run before it existed. It
+    #: also seeds permutation importance. Sampling never reads it: ``project.seed`` alone decides the samples.
+    seed: int | None = None
+    #: Models that skip ``models.DEFAULTS``: what the config names is passed, and every other parameter falls to the
+    #: library's default (held by the lock). A later change of ``DEFAULTS`` cannot move a pinned model.
+    pinned: list[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        _require_seed("models.seed", self.seed)
+        names = self.pinned if isinstance(self.pinned, list) else None
+        if names is None or not all(isinstance(name, str) for name in names):
+            raise ValueError(f"models.pinned must be a list of model names, got {self.pinned!r}")
+        stray = sorted(set(names) - set(self.enabled))
+        if stray:
+            raise ValueError(f"models.pinned names {stray}, which models.enabled does not: pin enabled models only")
 
     def get_params(self, name: str) -> dict[str, Any]:
         """Hyper-parameters for a model, dropping keys left empty in the YAML."""
@@ -600,9 +630,13 @@ class EvaluationCfg:
     threshold: float = 0.4
     #: Permutation importance during training; see :class:`PermutationImportanceCfg`.
     permutation_importance: PermutationImportanceCfg = field(default_factory=PermutationImportanceCfg)
+    #: Seed of the assignment of cross-validation groups to folds (:func:`landrelease.folds.split_indices`).
+    #: ``None`` is the unshuffled ``GroupKFold`` every run before it existed was scored on.
+    fold_seed: int | None = None
 
     def __post_init__(self) -> None:
         _require_int("evaluation.n_splits", self.n_splits, 2)
+        _require_seed("evaluation.fold_seed", self.fold_seed)
         _require_positive("evaluation.block_size_m", self.block_size_m)
         _require_at_least("evaluation.block_buffer_m", self.block_buffer_m, 0)
         if self.block_buffer_m >= self.block_size_m / 2:
@@ -694,6 +728,8 @@ class Config:
     evaluation: EvaluationCfg
     predict: PredictCfg
     synthetic: SyntheticCfg
+    #: The ``field:`` block (:mod:`landrelease.field_config`); named ``field_map`` so as not to shadow ``field``.
+    field_map: FieldCfg = field(default_factory=FieldCfg)
     #: The merged YAML as loaded. Never serialised: no artefact, pickle or log line carries it (reviewed for L-07;
     #: guarded by tests/test_pipeline.py::test_no_run_artefact_holds_the_workspace_s_absolute_path).
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
@@ -769,6 +805,8 @@ class Config:
         data = data or {}
         models_block = dict(data.get("models", {}) or {})
         enabled = models_block.pop("enabled", ["random_forest"])
+        seed = models_block.pop("seed", None)
+        pinned = models_block.pop("pinned", None)
         # everything left in the models block is treated as per-model hyper-parameters
         model_params = {k: (v or {}) for k, v in models_block.items()}
         evaluation = dict(data.get("evaluation") or {})
@@ -780,11 +818,14 @@ class Config:
             paths=_paths_from_dict(data.get("paths") or {}),
             sampling=SamplingCfg(**(data.get("sampling") or {})),
             features=_features_from_dict(data.get("features") or {}),
-            models=ModelsCfg(enabled=list(enabled), params=model_params),
+            models=ModelsCfg(
+                enabled=list(enabled), params=model_params, seed=seed, pinned=[] if pinned is None else pinned
+            ),
             graph=GraphCfg(**(data.get("graph") or {})),
             evaluation=EvaluationCfg(study_areas=study_areas, permutation_importance=importance, **evaluation),
             predict=PredictCfg(**(data.get("predict") or {})),
             synthetic=SyntheticCfg(**(data.get("synthetic") or {})),
+            field_map=FieldCfg(**(data.get("field") or {})),
             raw=data,
         )
 

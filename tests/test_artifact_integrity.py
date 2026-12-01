@@ -290,6 +290,13 @@ _SCAN_SUFFIXES = {
 #: here would only date the file. `workspaces/` holds per-deployment data, also unpublished, and
 #: `reports/` is git-ignored working material that no test reads.
 _SCAN_SKIP = {"__pycache__", "reports", "workspaces"}
+#: Published files that match a deny glob of `.gitignore` and are tracked through a `!` rule: exact paths, no globs,
+#: each with its reason. `test_no_data_file_would_reach_a_clone` passes these and only these; the content scanners
+#: read them whatever their suffix (`_is_scannable`), so a value pasted into one is still caught.
+_PUBLISHED_DESPITE_GLOB = {
+    Path("src/landrelease/field/labels.csv"): "the field map's label table: legend titles and class texts, no data",
+    Path("src/landrelease/field/banned_terms.csv"): "the field map's plain-language banned terms, no data",
+}
 
 
 def _is_scannable(path: Path) -> bool:
@@ -308,7 +315,7 @@ def _is_scannable(path: Path) -> bool:
     parts = relative.parts
     if set(parts) & _SCAN_SKIP or any(part.startswith(".") for part in parts[:-1]):
         return False
-    return path.is_file() and path.suffix in _SCAN_SUFFIXES
+    return path.is_file() and (path.suffix in _SCAN_SUFFIXES or relative in _PUBLISHED_DESPITE_GLOB)
 
 
 def _is_text(path: Path) -> bool:
@@ -776,16 +783,52 @@ def test_no_data_file_would_reach_a_clone(tmp_path):
     themselves, which is the route the rules were written for and the one nothing tested.
     """
     globs, _ = _ignore_rules()
-    offenders = [
-        f"{path}  (matches {glob!r} in .gitignore)"
-        for path in _published_paths(tmp_path / "probe")
-        for glob in globs
-        if fnmatch.fnmatch(path.name, glob)
-    ]
+    offenders = _data_file_offenders(_published_paths(tmp_path / "probe"), globs)
     assert not offenders, (
         "these files would reach a clone despite a rule denying them - the corpus is "
         "restricted material and must stay outside the repository:\n  " + "\n  ".join(offenders)
     )
+
+
+def _data_file_offenders(paths: list[Path], globs: list[str]) -> list[str]:
+    """Each published path matching a deny glob, except the exact paths of `_PUBLISHED_DESPITE_GLOB`."""
+    return [
+        f"{path}  (matches {glob!r} in .gitignore)"
+        for path in paths
+        if path not in _PUBLISHED_DESPITE_GLOB
+        for glob in globs
+        if fnmatch.fnmatch(path.name, glob)
+    ]
+
+
+def test_the_data_file_allowlist_passes_its_exact_paths_and_nothing_else():
+    """A twin of an allowed file in another folder, a sibling with the same suffix and a glob all still fail."""
+    allowed = sorted(_PUBLISHED_DESPITE_GLOB)
+    others = [
+        Path("labels.csv"),
+        Path("data/labels.csv"),
+        Path("src/landrelease/field/hazards.csv"),
+        Path("src/landrelease/field/*.csv"),
+        Path("src/landrelease/field/labels.csv.bak.csv"),
+    ]
+    offenders = _data_file_offenders([*allowed, *others], ["*.csv"])
+    assert offenders == [f"{path}  (matches '*.csv' in .gitignore)" for path in others]
+
+
+def test_every_allowlisted_data_file_exists_and_is_scanned():
+    """The allowlist cannot go stale, and what it lets into a clone is read by the content scanners."""
+    missing = [str(path) for path in _PUBLISHED_DESPITE_GLOB if not (REPO / path).is_file()]
+    assert not missing, f"the allowlist names files that do not exist: {missing}"
+    scanned = set(_scannable_files())
+    assert all(REPO / path in scanned for path in _PUBLISHED_DESPITE_GLOB)
+    placed = set(_place_scan_files())
+    assert all(REPO / path in placed for path in _PUBLISHED_DESPITE_GLOB)
+
+
+def test_every_allowlisted_data_file_has_a_reason_and_no_glob():
+    for path, reason in _PUBLISHED_DESPITE_GLOB.items():
+        assert not any(ch in str(path) for ch in "*?["), path
+        assert reason.strip(), path
 
 
 #: Hidden paths that are genuinely part of the project and may be tracked. Everything else

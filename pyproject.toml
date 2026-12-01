@@ -80,9 +80,10 @@ package-dir = {"" = "src"}
 [tool.setuptools.packages.find]
 where = ["src"]
 
-# The heat-map styles, copied beside each raster for QGIS to load as its default style.
+# The heat-map styles, copied beside each raster for QGIS to load as its default style; the field map's label
+# table and the banned terms of its plain-language check.
 [tool.setuptools.package-data]
-landrelease = ["styles/*.qml"]
+landrelease = ["styles/*.qml", "field/*.csv"]
 
 [build-system]
 requires = ["setuptools>=77"]

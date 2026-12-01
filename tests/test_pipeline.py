@@ -387,11 +387,14 @@ def test_the_writer_refuses_nan_and_leaves_no_file(cfg, tmp_path):
 
 
 def test_the_metrics_envelope_holds_each_cv_fact_once(featured):
-    """Pooled counts and fold counts live inside `cv`; nothing is copied out beside it."""
+    """Pooled counts and fold counts live inside `cv`; nothing is copied out beside it.
+
+    ``params`` (2026-11-23) is not a cross-validation fact: it records what the final model was built with.
+    """
     scene, feats = featured
     Pipeline(scene).run_training(features=feats)
     model = _strict(scene.path("metrics"))["models"]["random_forest"]
-    assert set(model) == {"cv", "impurity_importance"}
+    assert set(model) == {"cv", "impurity_importance", "params"}
     assert {"pooled", "confusion_matrix_total", "n_folds"} <= set(model["cv"])
 
 

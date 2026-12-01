@@ -16,6 +16,8 @@ point coordinates they need, which a plain scikit-learn pipeline has no channel 
 
 from __future__ import annotations
 
+import inspect
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -179,8 +181,13 @@ def _as_frame(X, spec: FeatureSpec) -> pd.DataFrame:
 
 
 def _resolve_params(cfg: Config, name: str) -> dict[str, Any]:
-    """Defaults, then config overrides, then the seed and the graph settings."""
-    params: dict[str, Any] = dict(DEFAULTS.get(name, {}))
+    """Defaults, then config overrides, then the seed and the graph settings.
+
+    A model listed in ``models.pinned`` skips :data:`DEFAULTS`: only what the config names is passed, and the library's
+    own default (held by the lock) supplies the rest.
+    """
+    pinned = name in cfg.models.pinned
+    params: dict[str, Any] = {} if pinned else dict(DEFAULTS.get(name, {}))
     params.update(cfg.models.get_params(name))
 
     if name in {"gnn", "gnn_weighted"}:
@@ -191,16 +198,62 @@ def _resolve_params(cfg: Config, name: str) -> dict[str, Any]:
         params.setdefault("weight", "none" if name == "gnn" else cfg.graph.weight)
 
     seed_key = "random_seed" if name == "catboost" else "random_state"
-    params.setdefault(seed_key, cfg.project.seed)
+    params.setdefault(seed_key, model_seed(cfg))
     return params
 
 
-def build_model(cfg: Config, name: str, feature_set: str | None = None) -> Model:
-    """Build a configured, unfitted :class:`Model` for ``name``."""
+def model_seed(cfg: Config) -> int:
+    """The models' seed: ``models.seed`` when set, else ``project.seed``. Permutation importance uses it too."""
+    return cfg.project.seed if cfg.models.seed is None else cfg.models.seed
+
+
+def parameter_report(cfg: Config) -> dict[str, dict[str, Any]]:
+    """Per enabled model: pinned or not, the parameters the config names, and those :data:`DEFAULTS` would supply."""
+    report: dict[str, dict[str, Any]] = {}
+    for name in cfg.models.enabled:
+        named = sorted(cfg.models.get_params(name))
+        pinned = name in cfg.models.pinned
+        supplied = [] if pinned else sorted(set(DEFAULTS.get(name, {})) - set(named))
+        report[name] = {"pinned": pinned, "named": named, "from_defaults": supplied}
+    return report
+
+
+def estimator_params(estimator: Any) -> dict[str, Any]:
+    """``estimator.get_params(deep=False)`` as strict JSON values: what the model was actually built with.
+
+    The network models of :mod:`landrelease.nn` are not scikit-learn estimators; their constructor arguments, read
+    back from the attributes of the same name, stand in for ``get_params``.
+    """
+    if hasattr(estimator, "get_params"):
+        params = estimator.get_params(deep=False)
+    else:
+        names = [n for n in inspect.signature(type(estimator).__init__).parameters if n not in ("self", "kwargs")]
+        params = {name: getattr(estimator, name) for name in names if hasattr(estimator, name)}
+    return {key: _json_value(value) for key, value in sorted(params.items())}
+
+
+def _json_value(value: Any) -> Any:
+    if value is None or isinstance(value, bool | str):
+        return value
+    if isinstance(value, np.generic):
+        value = value.item()
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return value if np.isfinite(value) else repr(value)
+    if isinstance(value, list | tuple):
+        return [_json_value(item) for item in value]
+    if isinstance(value, dict):
+        return {str(key): _json_value(item) for key, item in value.items()}
+    return repr(value)
+
+
+def build_model(cfg: Config, name: str, feature_set: str | None = None, columns: Sequence[str] | None = None) -> Model:
+    """Build a configured, unfitted :class:`Model` for ``name``, on ``columns`` of the set if given."""
     if name not in REGISTRY:
         raise ValueError(f"Unknown model: {name}. Known models: {sorted(REGISTRY)}")
     traits = REGISTRY[name]
-    spec = feature_spec(cfg, feature_set)
+    spec = feature_spec(cfg, feature_set, columns)
     estimator = build_estimator(name, **_resolve_params(cfg, name))
     return Model(
         name=name,

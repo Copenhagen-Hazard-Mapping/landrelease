@@ -29,7 +29,7 @@ Distances rely on the geometry already being in a metric CRS - see :mod:`landrel
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -102,12 +102,26 @@ def _layer_columns(layer: LayerCfg) -> tuple[list[str], list[str]]:
     return numeric, categorical
 
 
-def feature_spec(cfg: Config, feature_set: str | None = None) -> FeatureSpec:
+def feature_spec(cfg: Config, feature_set: str | None = None, columns: Sequence[str] | None = None) -> FeatureSpec:
     """Columns handed to the model for the requested feature set.
 
     ``base`` keeps only the layers/rasters flagged ``base: true`` (the paper's seven starred
-    features); ``expanded`` keeps everything declared.
+    features); ``expanded`` keeps everything declared. ``columns`` keeps only the named ones, in the set's order and
+    each in its own kind (a baseline's feature subset, Gate 2 item 2); a name the set lacks is refused.
     """
+    spec = _full_spec(cfg, feature_set)
+    if columns is None:
+        return spec
+    missing = sorted(set(columns) - set(spec.columns))
+    if missing:
+        raise ValueError(f"feature set {feature_set or cfg.features.feature_set!r} has no column(s) {missing}")
+    wanted = set(columns)
+    return FeatureSpec(
+        numeric=[c for c in spec.numeric if c in wanted], categorical=[c for c in spec.categorical if c in wanted]
+    )
+
+
+def _full_spec(cfg: Config, feature_set: str | None) -> FeatureSpec:
     wanted = feature_set or cfg.features.feature_set
     base_only = wanted == "base"
 

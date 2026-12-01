@@ -94,6 +94,13 @@ close together are correlated, so whole blocks of ground stay inside one fold.
 | `f1_macro`, `precision`, `recall`, `accuracy`, `balanced_accuracy`, `roc_auc`, `average_precision` | standard classification metrics. F1 is macro-averaged over both classes. |
 | `cv.importance` | permutation importance — see *Feature rankings*. |
 | `models.<name>.impurity_importance` | how often the fitted trees split on each column. A different question from permutation importance, so a different key; never merge the two rankings. |
+| `models.<name>.params` | every parameter the final model was built with, resolved: what the config names, then `models.DEFAULTS` (skipped for a model in `models.pinned`), then the library's default. Floats rounded like every other float in the file. Absent from artefacts written before 2026-11-23. |
+| `library_versions` | the installed versions of the libraries that decide what an unnamed parameter resolves to (numpy, pandas, scipy, scikit-learn, and lightgbm, xgboost, catboost and optuna where installed). `params` holds only with these. |
+
+The split behind every fold is recorded in the config: `evaluation.fold_seed` unset is the unshuffled `GroupKFold`
+of every run before the setting existed; set, the groups are taken in a seeded order, each into the fold with the
+fewest rows so far (`landrelease.folds`). `models.seed` unset falls back to `project.seed`; it seeds the models and
+the permutation importance, never the sampling.
 
 ## `areal_metrics.json` — on the grid
 
@@ -263,6 +270,73 @@ the file can apply it again. The out-of-fold files hold every model, but `predic
 `areal_metrics.json` hold one: the model named by `predict --model`, by default the first enabled.
 If the rule chooses another, `predict` is run again with `--model <name>`.
 
+## Repeats — `repeats/<set>/`, written by `landrelease repeat`
+
+A repeat refits the run's own samples under another fold seed and model seed and scores them out of fold; it never
+resamples, so the spread over a set's repeats is **seed noise on fixed samples**, not uncertainty about new ground.
+Every model runs on one thread. A set's folder holds `repeat_set.json` and one folder per repeat (`seed_<n>`, or
+`legacy` when no seed is set).
+
+- **`repeat_set.json`** links the repeats to the run they came from: the base run's `run_id`, the samples' sha256
+  (and whether it was unchanged at the end), the config fingerprint, the mode (`seeded`, `legacy`,
+  `model_seed_only`), the seeds, the models, the cell-feature cache, each repeat's `run_id` and wall time, and every
+  task's exit, wall time and peak memory.
+- **Per repeat:** `oof_metrics.json` (the section above, with `models.<name>.params` and `library_versions`),
+  `oof_predictions.parquet`, `folds.parquet` (`sample_id`, `group`, `fold`, `label`), `assignment.json`, and:
+  - **`fold_balance.json`** — per fold its rows, positives, sites (hazard records with a positive row in the fold)
+    and hazard ground held out, each also as a share of the total; ground no sampled record covers is reported once,
+    beside the folds;
+  - **`sites.parquet`** — per model and scored hazard record (released land is no site): whether it touches the
+    assessed area, its positive hazard ground in assessed cells, and per table row (the four budgets, then the
+    threshold) its ground under flagged cells and whether a flagged cell reaches it. No record id, no geometry. A
+    cell's union ground is shared among the positive records touching it in proportion to their overlap, so the
+    sites' ground adds up to `positive_area_covered_share`'s denominator;
+  - a **legacy** repeat also writes `oof_surface.parquet`, so that its comparison with the base run can check the
+    scores themselves. In that comparison a thread parameter that differs (`n_jobs`, CatBoost's `thread_count`)
+    is listed as *set by repeat* and does not fail; every other parameter is compared strictly.
+
+`landrelease repeat-summary` prints, per model, each figure's mean, sd (ddof 1), min and max over a seeded set, with
+a legacy set's value beside and a model-seed-only set in its own table; per repeat its cells per out-of-fold rule and
+its fold balance; with `--pair`, per-seed differences against the set before, how many seeds share the mean's sign,
+the ratio `|mean| / sd` (column `|mean|:sd`), and whether `|mean| > 2 sd` with at least N - 1 seeds of that sign. It
+prints no path and no coordinate.
+
+- **`bootstrap.json`** (`--bootstrap <seed>`, beside that repeat) — 1,000 resamples with a fixed seed: of the sites
+  for capture and polygon PoD, of the cross-validation groups for PR and ROC AUC; per figure the point estimate (every
+  site and group drawn once, which gives the report's value) and the 2.5-97.5 % interval. It does not refit, so it
+  understates the uncertainty of a retrained model.
+- **`noise_band.json`** (`--noise-band`, in the set's folder) — per model, `class_held_sd`: the sd over the repeats
+  of what each field-map class held at the configured `field.limits`. `field-map --noise` reads it. Built for the
+  `area_share` rule only. With `--bootstrap <seed>` too, the site bootstrap of that repeat also gives per class the
+  2.5-97.5 % interval of what the class held (target ground, every site drawn as in `bootstrap.json`), and the file
+  (schema `noise_band/2`) holds per class `class_band` - the wider of twice the sd and the interval's half-width -
+  and `band_source`, `seeds` or `sites` (a tie goes to the seeds). Each repeat's `sites.parquet` carries the target
+  ground per site for this, at the `field.limits` of its config.
+
+### Baselines — `repeat --baseline <name>`
+
+A baseline set is a seeded repeat set of one baseline instead of the models: the same samples, rows and split per
+seed, and the same `oof_metrics.json`, filed under the model name `population_rank` or `random_forest`.
+`repeat_set.json` records `baseline`, and `reference` for the population baseline.
+
+- **`population_rank`** fits nothing. A cell's score is its `population` feature. Ties are broken per seed by a
+  seeded permutation (`SeedSequence([seed, 1])`), and assessed cells without a value rank last. The score written is
+  the rank, from 1 down to 1/n, so every budget flags exactly the seeded top cells.
+  - **Threshold row:** there is no probability to threshold, so this row is taken at the random forest's flagged
+    count at the threshold. That count comes from the same seed of the `--reference` set, which must have split
+    identically and assessed the same cells, or the set is refused. `threshold_row_at` says so.
+  - **PoD and FAR:** a sample counts as flagged when its cell is.
+  - **PR and ROC AUC:** they take the population at the samples as the score; a tie counts as half in ROC AUC.
+  - **`tie_expected_capture`:** per budget, the capture expected over every tie order. A tie straddling the cut is
+    credited with the selected share of its cells' ground. It needs no seed.
+- **`rf_population`, `rf_population_roads`, `rf_without_population_roads`:** the random forest at its configured
+  parameters, on that subset of the set's columns (`feature_spec(columns=...)`, kept in the set's order), scored at
+  the threshold. The entry records `columns`. Rows and assessed cells are those of the full set, and the subset's
+  model imputes what its columns lack, so its figures are measured on the forest's area.
+
+`repeat-summary --baseline <set>` prints each baseline's figures over its repeats and, per seed, the baseline minus
+the forest of `--set`, by the same paired rule. For the population baseline it also prints the tie-expected capture.
+
 ## Heat maps — `heatmap/`, beside `predictions.gpkg`
 
 For each surface — `final`, the models fitted on all samples (`final_surface.parquet`, every enabled
@@ -282,6 +356,36 @@ exactly the flagged set of that budget row. Tags: `run_id`, `settings_fingerprin
 training labels. Each file has a `.qml` of the same name beside it, which QGIS loads as its default
 style; class 5 is transparent. A class is a share of area by model rank: low rank is not cleared
 ground, and no class is a survey outcome.
+
+## Field map — `field/`, written by `landrelease field-map`
+
+The field map is for survey team leaders: four priority classes of one model's **final** surface, in plain
+language, and a legend that says what each class held in testing. Every word comes from
+`src/landrelease/field/labels.csv`, which a plain-language check holds to its rules (`field_text.py`).
+
+- **Classes.** Rule A (`field.rule: area_share`, the default): the top 2 %, 2-5 % and 5-10 % of the assessed
+  area, then the rest. Rule B (`hazard_share`): each edge is the first 0.5 % step of the coverage curve that held
+  half, three quarters and nine tenths of the known hazard ground in testing, capped by `field.max_limits`; below
+  `field.min_sites` known hazard sites it falls back to A. Cells with no score are class 0, "No map data", drawn
+  as a hatch.
+- **Numbers.** Read from `oof_metrics.json` for the model, never typed in: a class's area share is its edges'
+  difference; its km² the cells at those edges times one cell's area (`flagged_area_km2 / n_flagged` of a budget
+  row), shown to two significant figures; what it **held** is the difference of `curve.hazard_area_covered.targets`
+  at its edges (out-of-fold, so an estimate for ground like the known hazards, not a guarantee). The legend's
+  "does not mean safe" line carries the lowest class's share; when that share is exactly 0 the line carries no
+  number and says that testing used known hazards only, since "none" would read as reassurance.
+- **Words.** A share is never printed as a percentage on the map: it goes to the nearest word of a ladder (ties to
+  the lower word, 0 is "none", 1 is "all", below 0.05 on the fine ladder "less than a tenth") chosen by the class's band, twice the sd of its share across the noise
+  repeats (`noise_band.json`), or the wider of that and the site bootstrap's half-width where the file holds it. The
+  legend's small print names what set the bands: the hazards on record (every class by the sites), rebuilding the
+  model (every class by the seeds), or both. Without a band file the command refuses, unless `--no-noise-band` is
+  given: then every class uses the coarsest ladder and the legend's small print says the spread between runs was not
+  measured. Below `field.min_sites` the sentences
+  carrying a number of testing are left out and the legend says too few hazards are known.
+- **What travels with it.** `run_id`, the model, the rule, the label policy (`positive_label_states`) and the
+  `hazard_filter` are in the lookup table, the GeoPackage metadata and the legend's small print, read from the
+  evaluation artefact; the final surface's caveat is in the lookup. The classes rank ground for non-technical
+  survey: no class cancels or releases land.
 
 ## The upper bound
 

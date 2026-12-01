@@ -43,10 +43,10 @@ from landrelease import (
 from landrelease import crs as crs_mod
 from landrelease import evaluation as E
 from landrelease import features as F
-from landrelease.artefacts import AREAL_BASIS, _label_state_counts, _now, _run_stamp, _version
+from landrelease.artefacts import AREAL_BASIS, _label_state_counts, _now, _run_stamp, _version, library_versions
 from landrelease.config import Config
 from landrelease.model_store import _model_path, _write_model
-from landrelease.models import build_model
+from landrelease.models import build_model, estimator_params, model_seed
 
 log = logging.getLogger(__name__)
 
@@ -134,7 +134,9 @@ class Pipeline:
         log.info("split: %d block(s) in %d cross-validation group(s)", len(np.unique(blocks)), len(np.unique(groups)))
         samples[sampling.BLOCK_COL] = blocks
         samples[sampling.GROUP_COL] = groups
-        samples[sampling.FOLD_COL] = E.fold_labels(groups, samples[sampling.LABEL_COL], self.cfg.evaluation.n_splits)
+        samples[sampling.FOLD_COL] = E.fold_labels(
+            groups, samples[sampling.LABEL_COL], self.cfg.evaluation.n_splits, fold_seed=self.cfg.evaluation.fold_seed
+        )
         sampling.save_samples(samples, self.cfg)
         self._write_split(samples)
         return samples
@@ -221,6 +223,7 @@ class Pipeline:
 
         importance_cfg = self.cfg.evaluation.permutation_importance
         impurity: dict[str, Any] = {}
+        params: dict[str, Any] = {}
         held_out: list[pd.DataFrame] = []
         runs: dict[str, E.CrossValidation] = {}
         for name in self.cfg.models.enabled:
@@ -246,7 +249,8 @@ class Pipeline:
                 coords=coords,
                 importance=importance_cfg.enabled,
                 importance_repeats=importance_cfg.n_repeats,
-                seed=self.cfg.project.seed,
+                seed=model_seed(self.cfg),
+                fold_seed=self.cfg.evaluation.fold_seed,
             )
             cv = E.summarise_folds(runs[name])
             model = build_model(self.cfg, name, feature_set)  # final model, trained on everything
@@ -288,6 +292,7 @@ class Pipeline:
             held_out.append(oof.oof_frame(runs[name], clean, name, self.run_id))
             result.metrics[name] = cv
             impurity[name] = bundle["impurity_importance"]
+            params[name] = estimator_params(model.estimator)
             log.info("[%s] spatial-CV mean: %s", name, json.dumps(cv.get("mean", {}), sort_keys=True))
 
         envelope = {
@@ -297,6 +302,8 @@ class Pipeline:
             "label_state_counts": _label_state_counts(clean),
             "n_samples": len(clean),
             "n_positives": int((y == 1).sum()),
+            # The resolved parameters hold only with these: an unnamed parameter is the library's default.
+            "library_versions": library_versions(),
             "models": {
                 name: {
                     # `cv` is exactly what `spatial_cross_validate` returned: the pooled counts,
@@ -304,6 +311,8 @@ class Pipeline:
                     # copied out, so there is never a second version to disagree with.
                     "cv": cv,
                     "impurity_importance": impurity[name],
+                    # What the final model was built with, every parameter resolved: config, DEFAULTS, library.
+                    "params": params[name],
                 }
                 for name, cv in result.metrics.items()
             },
@@ -456,11 +465,20 @@ def _development_fingerprint(cfg: Config) -> str:
     """
     evaluation = dataclasses.asdict(cfg.evaluation)
     evaluation.pop("study_areas", None)
+    # Settings added later enter the digest only when set, so a config that leaves them out keeps the fingerprint
+    # it had before they existed.
+    if cfg.evaluation.fold_seed is None:
+        evaluation.pop("fold_seed")
+    models = dataclasses.asdict(cfg.models)
+    if cfg.models.seed is None:
+        models.pop("seed")
+    if not cfg.models.pinned:
+        models.pop("pinned")
     payload = {
         "project": dataclasses.asdict(cfg.project),
         "sampling": dataclasses.asdict(cfg.sampling),
         "features": dataclasses.asdict(cfg.features),
-        "models": dataclasses.asdict(cfg.models),
+        "models": models,
         "graph": dataclasses.asdict(cfg.graph),
         "evaluation": evaluation,
     }

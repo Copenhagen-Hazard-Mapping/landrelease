@@ -13,6 +13,8 @@ Exposes the pipeline stages as subcommands:
     landrelease predict  --config configs/default.yaml [--model random_forest]
     landrelease run-all  --config configs/default.yaml
     landrelease experiment --config configs/default.yaml
+    landrelease repeat   --config configs/default.yaml --seeds 42,1,2 [--legacy | --model-seed-only] [--workers N]
+    landrelease repeat-summary --config configs/default.yaml --set <set> [--legacy <set>] [--pair <set> ...]
 """
 
 from __future__ import annotations
@@ -20,7 +22,9 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 from landrelease import __version__
@@ -30,6 +34,11 @@ from landrelease.pipeline import Pipeline
 from landrelease.safe_text import configure_logging, terminal_safe
 
 log = logging.getLogger("landrelease")
+#: Commands whose output is pasted back as aggregates: they log the config line, which names the workspace, at
+#: debug only (owner, 2026-11-26).
+AGGREGATE_ONLY = frozenset({"repeat", "repeat-summary"})
+#: ``landrelease.baselines.NAMES``, spelled out so that the parser needs no import of the pipeline (a test checks).
+BASELINE_NAMES = "population_rank, rf_population, rf_population_roads, rf_without_population_roads"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -47,6 +56,7 @@ def build_parser() -> argparse.ArgumentParser:
         ("features", "build the feature matrix"),
         ("run-all", "sample -> features -> train -> predict"),
         ("audit", "recompute every number in oof_metrics.json from the artefacts; non-zero exit on a difference"),
+        ("cell-features", "build the prediction grid's features once, for every repeat and trial to read"),
     ]:
         p = sub.add_parser(name, help=help_text)
         add_common(p)
@@ -59,6 +69,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="also score the declared study areas. Every run of this spends part of what makes "
         "them held out, so it is opt-in and each use is appended to paths.holdout_log.",
     )
+
+    _add_repeat_parsers(sub, add_common)
 
     p_check = sub.add_parser("check", help="validate the configured input layers without running a stage")
     add_common(p_check)
@@ -79,7 +91,45 @@ def build_parser() -> argparse.ArgumentParser:
     add_common(p_pred)
     p_pred.add_argument("--model", default=None, help="model name to predict with (defaults to first enabled)")
 
+    p_field = sub.add_parser("field-map", help="the field map: priority classes, styles, lookup and legend")
+    add_common(p_field)
+    p_field.add_argument("--model", required=True, help="the model whose final surface the map classes")
+    band = p_field.add_mutually_exclusive_group(required=True)
+    band.add_argument("--noise", help="noise band file (repeat-summary); the words are rounded to its band")
+    band.add_argument(
+        "--no-noise-band",
+        action="store_true",
+        help="no noise band: every class on the coarsest ladder, and the legend says the spread was not measured",
+    )
+    p_field.add_argument("--summary-only", action="store_true", help="print the class numbers, write nothing")
+
     return parser
+
+
+def _add_repeat_parsers(sub: argparse._SubParsersAction, add_common: Callable[[argparse.ArgumentParser], None]) -> None:
+    """``repeat`` and ``repeat-summary``: item 1 of the Gate 2 plan."""
+    p_rep = sub.add_parser("repeat", help="item 1: refit the run's samples under other fold and model seeds")
+    add_common(p_rep)
+    mode = p_rep.add_mutually_exclusive_group()
+    mode.add_argument("--legacy", action="store_true", help="no seed set: must reproduce the run's oof_metrics.json")
+    mode.add_argument("--model-seed-only", action="store_true", help="legacy folds, model seed varied (random forest)")
+    p_rep.add_argument("--seeds", type=_seed_list, default=[], help="comma-separated seeds, e.g. 42,1,2")
+    p_rep.add_argument("--models", type=lambda s: [m for m in s.split(",") if m], help="default: every enabled model")
+    p_rep.add_argument("--workers", type=int, default=os.cpu_count() or 1, help="subprocesses at once (default: cores)")
+    p_rep.add_argument("--set-name", help="the set's directory under paths.repeats (default: mode and UTC time)")
+    p_rep.add_argument("--baseline", help=f"item 2: run a baseline instead of the models, one of {BASELINE_NAMES}")
+    p_rep.add_argument("--reference", type=Path, help="population_rank: the seeded set whose forest it is matched to")
+
+    p_sum = sub.add_parser("repeat-summary", help="item 1: figures over a repeat set's repeats, aggregated only")
+    add_common(p_sum)
+    p_sum.add_argument("--set", required=True, type=Path, help="a seeded repeat set's folder (or its repeat_set.json)")
+    p_sum.add_argument("--legacy", type=Path, help="a legacy set: its values beside the table")
+    p_sum.add_argument("--model-seed-only", type=Path, help="a model-seed-only set: its own small table")
+    p_sum.add_argument("--pair", type=Path, action="append", default=[], help="paired against the set before it")
+    p_sum.add_argument("--bootstrap", type=int, metavar="SEED", help="the bootstrap over sites of this seed's repeat")
+    p_sum.add_argument("--noise-band", action="store_true", help="also write noise_band.json for the field map")
+    helps = "a baseline set: its figures, and it minus the forest"
+    p_sum.add_argument("--baseline", type=Path, action="append", default=[], help=helps)
 
 
 def _run_check(cfg, json_out: str | None) -> int:
@@ -160,6 +210,89 @@ def _run_audit(cfg) -> int:
     return 1 if result.differences else 0
 
 
+def _run_cell_features(cfg) -> int:
+    """Build the cell-feature cache; exit 1 when one exists for these settings already (it is never overwritten)."""
+    from landrelease import cell_features
+
+    try:
+        target = cell_features.build(cfg)
+    except FileExistsError as exc:
+        log.error("%s", exc)
+        return 1
+    log.info("cell features -> %s", target)
+    return 0
+
+
+def _seed_list(text: str) -> list[int]:
+    try:
+        return [int(part) for part in text.split(",") if part.strip()]
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"seeds must be whole numbers separated by commas, got {text!r}") from None
+
+
+def _run_repeat_summary(cfg, args: argparse.Namespace) -> int:
+    """The summary of a repeat set; exit 1 when a set cannot be summarised. Prints aggregated figures only."""
+    from landrelease import repeat_summary
+
+    request = repeat_summary.Request(
+        args.set,
+        args.legacy,
+        args.model_seed_only,
+        tuple(args.pair),
+        args.bootstrap,
+        cfg.field_map if args.noise_band else None,
+        tuple(args.baseline),
+    )
+    try:
+        lines = repeat_summary.summary(request)
+    except (FileNotFoundError, KeyError, ValueError) as exc:
+        log.error("repeat summary refused: %s", exc)
+        return 1
+    for line in lines:
+        print(line)
+    return 0
+
+
+def _run_repeat(args: argparse.Namespace) -> int:
+    """A repeat set; exit 1 when it is refused or a task fails. Prints counts, times and peaks only."""
+    from datetime import UTC, datetime
+
+    from landrelease import baselines, repeat_runner, repeats
+
+    mode = repeats.LEGACY if args.legacy else repeats.MODEL_SEED_ONLY if args.model_seed_only else repeats.SEEDED
+    name = args.set_name or f"{mode}_{datetime.now(UTC):%Y%m%dT%H%M%SZ}"
+    baseline = None if args.baseline is None else baselines.Choice(args.baseline, args.reference)
+    try:
+        if args.reference is not None and baseline is None:
+            raise ValueError("--reference goes with --baseline")
+        set_dir = repeat_runner.run_set(Path(args.config), mode, args.seeds, args.workers, name, args.models, baseline)
+    except (FileExistsError, FileNotFoundError, ValueError) as exc:
+        log.error("repeat refused: %s", exc)
+        return 1
+    lines = repeat_runner.summary_lines(set_dir)
+    for line in lines:
+        print(line)
+    return 0 if json.loads((set_dir / repeat_runner.SET_NAME).read_text())["complete"] else 1
+
+
+def _run_field_map(cfg, model: str, noise: str | None, summary_only: bool) -> int:
+    """Write the field map, or print its summary; exit 1 when the run or the band cannot be read for ``model``."""
+    from landrelease import field_output
+
+    band = None if noise is None else Path(noise)  # None: --no-noise-band, which argparse made the only other way
+    try:
+        if summary_only:
+            for line in field_output.summary_lines(cfg, model, band):
+                print(line)
+            return 0
+        written = field_output.run_field_map(cfg, model, band)
+    except (FileNotFoundError, KeyError, ValueError) as exc:
+        log.error("field map refused: %s", exc)
+        return 1
+    log.info("field map -> %d file(s) in %s", len(written), cfg.path("field_map"))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     configure_logging(
@@ -168,13 +301,21 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     cfg = load_config(args.config)
-    # Stated on every run: with one checkout shared by several deployments, which workspace a
-    # run read and wrote is the first thing anyone reading a log needs to know.
-    log.info("config %s -> workspace root %s", Path(args.config).resolve(), cfg.root)
     command = args.command
+    # Stated on every run but those of AGGREGATE_ONLY: which workspace a run read and wrote comes first in a log.
+    level = logging.DEBUG if command in AGGREGATE_ONLY else logging.INFO
+    log.log(level, "config %s -> workspace root %s", Path(args.config).resolve(), cfg.root)
 
-    if command in ("check", "audit"):  # neither runs a stage, so neither needs a Pipeline
-        return _run_check(cfg, getattr(args, "json_out", None)) if command == "check" else _run_audit(cfg)
+    standalone = {
+        "check": lambda: _run_check(cfg, getattr(args, "json_out", None)),
+        "audit": lambda: _run_audit(cfg),
+        "cell-features": lambda: _run_cell_features(cfg),
+        "field-map": lambda: _run_field_map(cfg, args.model, args.noise, args.summary_only),
+        "repeat": lambda: _run_repeat(args),
+        "repeat-summary": lambda: _run_repeat_summary(cfg, args),
+    }
+    if command in standalone:  # none runs a stage, so none needs a Pipeline
+        return standalone[command]()
 
     pipe = Pipeline(cfg)
 

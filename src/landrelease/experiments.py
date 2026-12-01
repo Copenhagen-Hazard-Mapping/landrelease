@@ -200,6 +200,7 @@ def _cross_validate_models(pipe: Pipeline, feature_set: str, rows: _Rows) -> dic
             block_buffer_m=pipe.cfg.evaluation.block_buffer_m,
             threshold=pipe.cfg.evaluation.threshold,
             coords=rows.coords,
+            fold_seed=pipe.cfg.evaluation.fold_seed,
         )
         models[name] = cv.get("mean", {})
     return models

@@ -23,6 +23,7 @@ from typing import Any
 import geopandas as gpd
 import numpy as np
 import pandas as pd
+import shapely
 from scipy.spatial import cKDTree
 from sklearn.metrics import average_precision_score, roc_auc_score
 
@@ -131,6 +132,50 @@ def hazard_cells(squares: np.ndarray, hazards: gpd.GeoDataFrame, record_ids: np.
     return HazardCells(touches, overlaps, records)
 
 
+#: The group of hazard ground no sampled record covers: records never sampled hold it, and no fold held it out.
+UNSAMPLED_GROUP = -1
+
+
+def hazard_ground_by_group(
+    squares: np.ndarray, hazards: gpd.GeoDataFrame, record_ids: np.ndarray, record_groups: dict[str, int]
+) -> pd.DataFrame:
+    """Hazard ground per (cell, cross-validation group): ``cell``, ``group``, ``area_m2``, positive areas only.
+
+    Per group, the union of its records; then :data:`UNSAMPLED_GROUP`, the union of the records no group lists, less
+    the ground of every group. Overlapping sampled records share a group (``records.record_groups`` links them), so
+    the groups' unions are disjoint and the rows of a cell sum to :func:`areal.hazard_overlap` of ``hazards`` there -
+    overlaps counted once. Dropping a group's rows drops exactly the ground its records cover.
+    """
+    ids = np.asarray(record_ids, dtype=object).astype(str)
+    group_of = np.array([record_groups.get(r, UNSAMPLED_GROUP) for r in ids], dtype=np.int64)
+    parts, labels = [], []
+    sampled_union = None
+    for group in sorted(set(group_of.tolist()) - {UNSAMPLED_GROUP}):
+        union = shapely.union_all(np.asarray(hazards.geometry.to_numpy())[group_of == group])
+        sampled_union = union if sampled_union is None else shapely.union(sampled_union, union)
+        parts.append(union)
+        labels.append(group)
+    unsampled = group_of == UNSAMPLED_GROUP
+    if unsampled.any():
+        rest = shapely.union_all(np.asarray(hazards.geometry.to_numpy())[unsampled])
+        parts.append(rest if sampled_union is None else shapely.difference(rest, sampled_union))
+        labels.append(UNSAMPLED_GROUP)
+    return _ground_rows(squares, np.asarray(parts, dtype=object), np.asarray(labels, dtype=np.int64))
+
+
+def _ground_rows(squares: np.ndarray, parts: np.ndarray, labels: np.ndarray) -> pd.DataFrame:
+    empty = pd.DataFrame({"cell": np.zeros(0, np.int64), "group": np.zeros(0, np.int64), "area_m2": np.zeros(0)})
+    keep = ~shapely.is_empty(parts) if len(parts) else np.zeros(0, dtype=bool)
+    if not keep.any() or len(squares) == 0:
+        return empty
+    parts, labels = parts[keep], labels[keep]
+    cell_idx, part_idx = shapely.STRtree(parts).query(squares, predicate="intersects")
+    area = shapely.area(shapely.intersection(squares[cell_idx], parts[part_idx]))
+    rows = pd.DataFrame({"cell": cell_idx.astype(np.int64), "group": labels[part_idx], "area_m2": area})
+    rows = rows[rows["area_m2"] > 0].groupby(["cell", "group"], as_index=False)["area_m2"].sum()
+    return rows.astype({"cell": np.int64, "group": np.int64}).reset_index(drop=True)
+
+
 # --------------------------------------------------------------------------- ranking
 
 
@@ -177,6 +222,21 @@ def budget_table(
     ``polygon_pod`` and the hazard-area columns with those cells - and the samples in them - left out.
     """
     score = np.asarray(score, dtype="float64")
+    out = []
+    for kind, budget, cut, flagged in flagged_rows(score, threshold):
+        row = {"row": kind, "area_budget": budget, "threshold": threshold if kind == "threshold" else None}
+        row |= _row(grid, score, hazards, cells, flagged, cut, step_m=step_m)
+        row |= _sample_rates(samples, cut, np.ones(len(samples), dtype=bool))
+        row["mixed_excluded"] = _mixed_excluded(
+            grid, score, hazards, cells, samples, sample_cells, flagged, cut, mixed, step_m
+        )
+        out.append(row)
+    return out
+
+
+def flagged_rows(score: np.ndarray, threshold: float) -> list[tuple[str, float | None, float | None, np.ndarray]]:
+    """Each table row's kind, area budget, cut-off and flagged cells: the budgets, then the threshold row."""
+    score = np.asarray(score, dtype="float64")
     order = rank_order(score)
     rows = [("budget", b, budget_count(b, len(order))) for b in BUDGETS]
     rows.append(("threshold", None, int((score >= threshold).sum())))
@@ -185,13 +245,7 @@ def budget_table(
         flagged = np.zeros(len(score), dtype=bool)
         flagged[order[:k]] = True
         cut = threshold if kind == "threshold" else (float(score[order[k - 1]]) if k else None)
-        row = {"row": kind, "area_budget": budget, "threshold": threshold if kind == "threshold" else None}
-        row |= _row(grid, score, hazards, cells, flagged, cut, step_m=step_m)
-        row |= _sample_rates(samples, cut, np.ones(len(samples), dtype=bool))
-        row["mixed_excluded"] = _mixed_excluded(
-            grid, score, hazards, cells, samples, sample_cells, flagged, cut, mixed, step_m
-        )
-        out.append(row)
+        out.append((kind, budget, cut, flagged))
     return out
 
 

@@ -139,3 +139,6 @@ workspaces/*
 .DS_Store
 reports/
 .claude/
+
+# field map label tables, no data
+!src/landrelease/field/*.csv

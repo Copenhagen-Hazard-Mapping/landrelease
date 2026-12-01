@@ -210,6 +210,23 @@ def _json_default(obj: Any):
     return str(obj)
 
 
+#: Distributions whose versions decide what a model resolved to: an unnamed parameter is the library's default.
+LIBRARIES = ("numpy", "pandas", "scipy", "scikit-learn", "lightgbm", "xgboost", "catboost", "optuna")
+
+
+def library_versions() -> dict[str, str]:
+    """The installed version of each of :data:`LIBRARIES`; a library that is not installed is left out."""
+    import importlib.metadata
+
+    versions: dict[str, str] = {}
+    for name in LIBRARIES:
+        try:
+            versions[name] = importlib.metadata.version(name)
+        except importlib.metadata.PackageNotFoundError:
+            continue  # an optional extra not installed: nothing built with it, so nothing to record
+    return versions
+
+
 def _version() -> str:
     from landrelease import __version__
 

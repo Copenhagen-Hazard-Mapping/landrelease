@@ -153,6 +153,14 @@ def write_surface(
     return written
 
 
+def write_classes(
+    path: Path, lattice: Lattice, xy: tuple[np.ndarray, np.ndarray], classes: np.ndarray, tags: dict[str, str]
+) -> Path:
+    """A uint8 class raster on ``lattice``, nodata :data:`CLASS_NODATA`: the field map's priority classes."""
+    pixels = lattice.pixels(*xy)
+    return _write_tif(path, lattice, pixels, classes.astype("uint8"), CLASS_NODATA, Resampling.nearest, tags)
+
+
 def style_template(kind: str) -> bytes:
     """The packaged QGIS style for ``kind`` (``score`` or ``class``), read through importlib.resources."""
     return resources.files("landrelease").joinpath("styles", f"{kind}.qml").read_bytes()

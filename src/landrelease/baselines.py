@@ -1,0 +1,319 @@
+# Copyright 2026 Copenhagen Hazard Mapping and GeoLambda GmbH
+# SPDX-License-Identifier: Apache-2.0
+
+"""Gate 2 item 2: the baselines the models are measured against, on the seeds and folds of item 1's repeats.
+
+``landrelease repeat --baseline NAME`` runs one of :data:`NAMES` as a seeded repeat set (:mod:`landrelease.repeats`):
+the same samples, the same rows, the same split per seed, the same report.
+
+* **population_rank**, no model: a cell's score is its ``population`` feature. Ties - many cells share a value, 0
+  above all - are broken per seed by a seeded permutation (``SeedSequence([seed, 1])``, :func:`population_score`),
+  so the baseline has a seed band like the models; assessed cells without a value rank last. Beside it, the
+  **tie-expected capture** (:func:`tie_expected_capture`) credits a tied value straddling a budget's cut with the
+  selected fraction of its cells' ground; it needs no seed. With no probability there is no threshold: its threshold
+  row is scored at **the random forest's flagged area** in the same seed of a ``--reference`` set - the top *k*
+  cells, *k* the forest's flagged count at the threshold (:func:`at_forest_area`). PR and ROC AUC take the
+  population at the samples as the score (scikit-learn counts a tie as half in ROC AUC).
+* **rf_population**, **rf_population_roads**, **rf_without_population_roads**: the random forest at its configured
+  parameters on a subset of the set's columns (:func:`subset_spec`; ``features.feature_spec(columns=...)``), scored
+  at the threshold like the models. The rows, and the cells a baseline assesses, stay those of the full set: a
+  subset's model imputes what its columns lack, so its figures are measured on the forest's area.
+
+The plan is section 5 of the Gate 2 plan (owner, 2026-11-23); the build, owner 2026-11-30.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+from scipy.stats import rankdata
+
+from landrelease import cell_features as CF
+from landrelease import oof_metrics, repeats, site_bootstrap
+from landrelease.config import Config
+from landrelease.features import FeatureSpec, feature_spec
+from landrelease.pipeline import Pipeline
+
+POPULATION, ROADS = "population", "dist_roads"
+POPULATION_RANK = "population_rank"
+FOREST = repeats.SEED_DEPENDENT_MODEL
+#: Each forest baseline: the columns it keeps, or (``None``) every column but :data:`WITHOUT`.
+SUBSETS: dict[str, tuple[str, ...] | None] = {
+    "rf_population": (POPULATION,),
+    "rf_population_roads": (POPULATION, ROADS),
+    "rf_without_population_roads": None,
+}
+WITHOUT = (POPULATION, ROADS)
+NAMES = (POPULATION_RANK, *SUBSETS)
+#: The stream of the tie-break, beside the seed: ``SeedSequence([seed, TIE_STREAM])``.
+TIE_STREAM = 1
+#: The column the population baseline's stand-in model reads at the samples.
+RANK_COLUMN = "_population_rank"
+AT_FOREST_AREA = "the random forest's flagged area at the threshold, same seed"
+
+
+def model_key(name: str) -> str:
+    """The model name a baseline's figures are filed under in ``oof_metrics.json``."""
+    _known(name)
+    return POPULATION_RANK if name == POPULATION_RANK else FOREST
+
+
+def _known(name: str) -> None:
+    if name not in NAMES:
+        raise ValueError(f"unknown baseline {name!r}; one of {', '.join(NAMES)}")
+
+
+# --------------------------------------------------------------------------- the forest on a subset
+
+
+def subset_columns(cfg: Config, name: str, feature_set: str | None = None) -> list[str]:
+    """The columns a forest baseline keeps; refused when the set lacks one it names or leaves out."""
+    _known(name)
+    if name not in SUBSETS:
+        raise ValueError(f"baseline {name!r} fits no model and has no column subset")
+    full = feature_spec(cfg, feature_set).columns
+    lacking = sorted(set(WITHOUT) - set(full))
+    if lacking:
+        raise ValueError(f"the feature set has no column(s) {lacking}; the baselines need both")
+    kept = SUBSETS[name]
+    return [c for c in full if (c not in WITHOUT if kept is None else c in kept)]  # the set's order
+
+
+def subset_spec(cfg: Config, name: str, feature_set: str | None = None) -> FeatureSpec:
+    """A forest baseline's columns as a spec, in the set's order and each in its own kind."""
+    return feature_spec(cfg, feature_set, subset_columns(cfg, name, feature_set))
+
+
+# --------------------------------------------------------------------------- population alone
+
+
+def _ranked_value(population: np.ndarray) -> np.ndarray:
+    """The population with no value below every value, so that such cells rank last."""
+    population = np.asarray(population, dtype="float64")
+    return np.where(np.isnan(population), -np.inf, population)
+
+
+def population_score(population: np.ndarray, assessed: np.ndarray, seed: int) -> np.ndarray:
+    """A score whose order is the population's, ties broken by a seeded permutation; NaN where not assessed.
+
+    Strictly decreasing along that order, from 1 down to ``1 / n``, so that ``oof_metrics.rank_order`` and every
+    cut-off of the report give exactly the seeded order.
+    """
+    position = np.flatnonzero(np.asarray(assessed, dtype=bool))
+    tie = np.random.default_rng(np.random.SeedSequence([int(seed), TIE_STREAM])).permutation(len(position))
+    order = position[np.lexsort((tie, -_ranked_value(population)[position]))]
+    score = np.full(len(population), np.nan)
+    n = len(order)
+    score[order] = (n - np.arange(n)) / n if n else score[order]
+    return score
+
+
+def tie_expected_capture(
+    population: np.ndarray, overlap: np.ndarray | None, assessed: np.ndarray, shares: Sequence[float]
+) -> list[float | None]:
+    """Per area budget, the capture expected over every tie order: a straddling tie credited pro rata."""
+    assessed = np.asarray(assessed, dtype=bool)
+    if overlap is None:
+        return [None] * len(shares)
+    value, ground = _ranked_value(population)[assessed], np.asarray(overlap, dtype="float64")[assessed]
+    total = float(ground.sum())
+    if total <= 0:
+        return [None] * len(shares)
+    descending = np.sort(value)[::-1]
+    out: list[float | None] = []
+    for share in shares:
+        k = oof_metrics.budget_count(share, len(value))
+        if k == 0:
+            out.append(0.0)
+            continue
+        cut = descending[k - 1]
+        above, tied = value > cut, value == cut
+        fraction = (k - int(above.sum())) / int(tied.sum())
+        out.append(float((ground[above].sum() + fraction * ground[tied].sum()) / total))
+    return out
+
+
+def cut_for(score: np.ndarray, k: int) -> float:
+    """The cut-off at which exactly the ``k`` top cells of a strictly ordered ``score`` are flagged."""
+    order = oof_metrics.rank_order(score)
+    if not 0 <= k <= len(order):
+        raise ValueError(f"cannot flag {k} of {len(order)} assessed cell(s)")
+    if k == 0:
+        return float(score[order[0]]) + 1.0 if len(order) else 1.0
+    return float(score[order[k - 1]])
+
+
+def at_forest_area(score: np.ndarray, forest: np.ndarray, threshold: float) -> np.ndarray:
+    """The cells a baseline flags at the forest's flagged area: its top *k*, *k* the forest's count at ``threshold``."""
+    score, forest = np.asarray(score, dtype="float64"), np.asarray(forest, dtype="float64")
+    if not np.array_equal(np.isfinite(score), np.isfinite(forest)):
+        raise ValueError("the baseline and the forest must assess the same cells")
+    k = int((forest[np.isfinite(forest)] >= threshold).sum())
+    return np.isfinite(score) & (score >= cut_for(score, k))
+
+
+@dataclasses.dataclass
+class _PopulationRank:
+    """The stand-in model of the population baseline: it learns nothing and reads its score off the samples."""
+
+    requires_coords: bool = False
+    estimator: None = None
+
+    def fit(self, X: pd.DataFrame, y: np.ndarray) -> _PopulationRank:
+        return self
+
+    def positive_proba(self, X: pd.DataFrame) -> np.ndarray:
+        return X[RANK_COLUMN].to_numpy(dtype="float64")
+
+
+def _sample_rank(population: pd.Series) -> np.ndarray:
+    """The population at the samples as a share in (0, 1]: its order and its ties, nothing else (for the AUCs)."""
+    value = population.to_numpy(dtype="float64")
+    if np.isnan(value).all():
+        return np.ones(len(value))
+    filled = np.where(np.isnan(value), np.nanmin(value) - 1.0, value)
+    return rankdata(filled, method="average") / len(filled)
+
+
+def fit_population(cfg: Config, set_dir: Path, repeat_dir: Path, run_id: str, seed: int) -> None:
+    """The population baseline's parts for one seed: the split, the samples' population and each cell's score."""
+    repeats.require_samples(cfg, set_dir)
+    feature_spec(cfg, cfg.features.feature_set, [POPULATION])  # refused when the set has no population
+    rows = repeats.training_rows(Pipeline(cfg))
+    rows = dataclasses.replace(rows, clean=rows.clean.assign(**{RANK_COLUMN: _sample_rank(rows.clean[POPULATION])}))
+    run = repeats.fold_split(cfg, rows, _PopulationRank, [RANK_COLUMN])
+    scored = [fit.fold for fit in run.fits]
+    feats = CF.load(cfg)[1]
+    usable = feats[rows.spec.columns].notna().any(axis=1).to_numpy()
+    population = feats[POPULATION].to_numpy(dtype="float64")
+
+    def cell_scores(cell_fold: np.ndarray) -> np.ndarray:
+        return population_score(population, np.isin(cell_fold, scored) & usable, seed)
+
+    fitted = repeats.Fitted(set_dir, repeat_dir, rows, run, POPULATION_RANK, run_id)
+    repeats.write_parts(cfg, fitted, cell_scores, {"params": {}})
+
+
+# --------------------------------------------------------------------------- the reference set
+
+
+def check_reference(reference: Path, seeds: Sequence[int], samples_sha256: str) -> str:
+    """Refuse a reference set that cannot give the forest's flagged area for every seed; returns its name."""
+    path = Path(reference) / "repeat_set.json"
+    if not path.is_file():
+        raise ValueError("the reference is no repeat set")
+    record = json.loads(path.read_text())
+    if record.get("mode") != repeats.SEEDED or record.get("baseline") or not record.get("complete"):
+        raise ValueError(f"reference {Path(reference).name} must be a complete seeded set of the models")
+    if FOREST not in record["models"]:
+        raise ValueError(f"reference {Path(reference).name} holds no {FOREST}")
+    missing = sorted(set(seeds) - set(record["seeds"]))
+    if missing:
+        raise ValueError(f"reference {Path(reference).name} has no repeat for seed(s) {missing}")
+    if record.get("samples_sha256") != samples_sha256:
+        raise ValueError(f"reference {Path(reference).name} was run on other samples")
+    return Path(reference).name
+
+
+def _forest_row(reference: Path, seed: int, folds: pd.DataFrame) -> dict[str, Any]:
+    """The forest's threshold and budget rows in ``seed``'s reference repeat, its split checked to be ours."""
+    repeat_dir = Path(reference) / repeats.repeat_dir_name(seed)
+    theirs = pd.read_parquet(repeat_dir / "folds.parquet", columns=["sample_id", "fold"]).sort_values("sample_id")
+    ours = folds[["sample_id", "fold"]].sort_values("sample_id")
+    if theirs["sample_id"].tolist() != ours["sample_id"].tolist() or theirs["fold"].tolist() != ours["fold"].tolist():
+        raise ValueError(f"seed {seed}: the reference repeat was split differently")
+    table = json.loads((repeat_dir / "oof_metrics.json").read_text())["models"][FOREST]["table"]
+    return {row["row"] if row["row"] == "threshold" else row["area_budget"]: row for row in table}
+
+
+def assemble_population(cfg: Config, set_dir: Path, repeat_dir: Path, run_id: str, seed: int, reference: Path) -> None:
+    """The population baseline's ``oof_metrics.json`` for one seed, at the forest's flagged area of that seed."""
+    gathered = repeats.gather(cfg, set_dir, repeat_dir, [POPULATION_RANK])
+    surface = gathered.surface
+    folds = pd.read_parquet(repeat_dir / repeats.PARTS / f"{POPULATION_RANK}.folds.parquet")
+    forest = _forest_row(reference, seed, folds)
+    score = surface.scores[POPULATION_RANK]
+    cut = cut_for(score, int(forest["threshold"]["n_flagged"]))
+    shown = dataclasses.replace(surface, samples=_samples_at_cells(surface, score, cfg.predict.grid_resolution_m))
+    body = oof_metrics.report(shown, step_m=cfg.predict.grid_resolution_m, threshold=cut)
+    entry = body["models"][POPULATION_RANK]
+    _require_forest_area(entry["table"], forest, seed)
+    entry["threshold_free"] = oof_metrics.threshold_free(surface.samples)
+    population = CF.load(cfg)[1][POPULATION].to_numpy(dtype="float64")
+    overlap = surface.hazard_cells.overlaps.get("positive")
+    entry["tie_expected_capture"] = tie_expected_capture(population, overlap, np.isfinite(score), oof_metrics.BUDGETS)
+    entry["threshold_row_at"] = {"area": AT_FOREST_AREA, "reference_set": Path(reference).name, "seed": seed}
+    sites = site_bootstrap.site_table(shown, cut, cfg.field_map.limits)
+    repeats.write_repeat(cfg, repeat_dir, run_id, gathered, body, sites)
+
+
+def _samples_at_cells(surface: oof_metrics.OofSurface, score: np.ndarray, step_m: float) -> pd.DataFrame:
+    """The samples with their cell's score as probability, so a sample is flagged where its cell is (-1: no cell)."""
+    samples, grid = surface.samples, surface.grid
+    located = oof_metrics.cell_of_points(
+        grid["x"].to_numpy(), grid["y"].to_numpy(), samples["x"].to_numpy(), samples["y"].to_numpy(), step_m
+    )
+    at_cell = np.where(located >= 0, score[np.clip(located, 0, None)], np.nan)
+    return samples.assign(probability=np.where(np.isfinite(at_cell), at_cell, -1.0))
+
+
+def _require_forest_area(table: list[dict[str, Any]], forest: dict[str, Any], seed: int) -> None:
+    """Same assessed cells (every budget flags as many as the forest's) and the forest's flagged count at the cut."""
+    for row in table:
+        key = "threshold" if row["row"] == "threshold" else row["area_budget"]
+        if row["n_flagged"] != forest[key]["n_flagged"]:
+            raise ValueError(f"seed {seed}: the baseline and the forest assess or flag different cells ({key})")
+
+
+# --------------------------------------------------------------------------- the tasks
+
+
+def fit_task(cfg: Config, set_dir: Path, repeat_dir: Path, name: str, run_id: str, seed: int) -> None:
+    """One baseline's ``fit`` task for one seed."""
+    if name == POPULATION_RANK:
+        fit_population(cfg, set_dir, repeat_dir, run_id, seed)
+        return
+    repeats.fit(cfg, set_dir, repeat_dir, FOREST, run_id, subset_columns(cfg, name, cfg.features.feature_set))
+
+
+def assemble_task(cfg: Config, set_dir: Path, repeat_dir: Path, run_id: str, seed: int, choice: Choice) -> None:
+    """One baseline's ``assemble`` task for one seed."""
+    if choice.name != POPULATION_RANK:
+        repeats.assemble(cfg, set_dir, repeat_dir, run_id)
+        return
+    if choice.reference is None:
+        raise ValueError(f"{POPULATION_RANK} needs --reference")
+    assemble_population(cfg, set_dir, repeat_dir, run_id, seed, choice.reference)
+
+
+@dataclasses.dataclass(frozen=True)
+class Choice:
+    """A baseline asked for: its name and, for :data:`POPULATION_RANK`, the seeded set of the models it matches."""
+
+    name: str
+    reference: Path | None = None
+
+    def check(self, seeds: Sequence[int], samples_sha256: str) -> str | None:
+        """Refuse what cannot run; returns the reference set's name, if any."""
+        _known(self.name)
+        if (self.name == POPULATION_RANK) != (self.reference is not None):
+            raise ValueError(f"--reference is needed by {POPULATION_RANK} and by no other baseline")
+        if self.reference is None:
+            return None
+        return check_reference(self.reference, seeds, samples_sha256)
+
+
+def tie_expected_mean(entries: Sequence[dict[str, Any]]) -> list[float | None]:
+    """Per budget, the tie-expected capture averaged over repeats (it changes only with the assessed cells)."""
+    columns = list(zip(*(e.get("tie_expected_capture") or [None] * len(oof_metrics.BUDGETS) for e in entries)))
+    out: list[float | None] = []
+    for values in columns:
+        defined = [v for v in values if v is not None]
+        out.append(sum(defined) / len(defined) if defined else None)
+    return out

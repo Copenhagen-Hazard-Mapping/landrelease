@@ -165,14 +165,14 @@ def _fold_of_row(run: CrossValidation, n_rows: int) -> np.ndarray:
     return folds
 
 
-def _one_fold_each(pairs: Iterable[tuple[Hashable, int]], what: str) -> dict[Hashable, int]:
-    """``{key: fold}``, refusing a key seen in two folds."""
+def _one_fold_each(pairs: Iterable[tuple[Hashable, int]], what: str, of: str = "folds") -> dict[Hashable, int]:
+    """``{key: fold}`` (or group), refusing a key seen in two."""
     out: dict[Hashable, int] = {}
     for key, fold in pairs:
         seen = out.setdefault(key, fold)
         if seen != fold:
             raise ValueError(
-                f"{what} {key!r} holds rows of folds {seen} and {fold}: the split did not keep it whole, "
+                f"{what} {key!r} holds rows of {of} {seen} and {fold}: the split did not keep it whole, "
                 f"so no single fold model can be said to have never seen it"
             )
     return out
@@ -197,10 +197,54 @@ def assign_cells(x: np.ndarray, y: np.ndarray, assignment: dict[str, Any], touch
     on that ground. ``touches`` holds one row per (``cell`` position, ``record_id``, ``area_m2``)
     with positive area; records the assignment does not list were never sampled and are ignored.
     """
+    rule, fold = _assign(x, y, assignment, touches)
+    return pd.DataFrame({"rule": rule, "fold": fold})
+
+
+def group_assignment(
+    frame: pd.DataFrame, anchor: tuple[float, float], block_size_m: float, groups: np.ndarray
+) -> dict[str, Any]:
+    """Which cross-validation group holds each block and each hazard record - :func:`fold_assignment` for groups.
+
+    A split's fold assignment is this with every group replaced by its fold, so a cell assigned once to a group
+    (:func:`assign_cell_groups`) has its fold in any split of the same groups. Raises when a block or a record holds
+    rows of two groups, which grouping by connected components never produces.
+    """
+    groups = np.asarray(groups, dtype=np.int64)
+    ax, ay = (float(v) for v in anchor)
+    bx = np.floor((frame["x"].to_numpy(dtype="float64") - ax) / block_size_m).astype(np.int64)
+    by = np.floor((frame["y"].to_numpy(dtype="float64") - ay) / block_size_m).astype(np.int64)
+    blocks = _one_fold_each(zip(zip(bx.tolist(), by.tolist()), groups.tolist()), "block", "groups")
+    records = None
+    if RECORDS_COL in frame.columns:
+        keyed = ((str(record), group) for keys, group in zip(frame[RECORDS_COL], groups.tolist()) for record in keys)
+        records = _one_fold_each(keyed, "record", "groups")
+    return {
+        "block_size_m": float(block_size_m),
+        "anchor": [ax, ay],
+        "blocks": [[x, y, group] for (x, y), group in sorted(blocks.items())],
+        "records": None if records is None else dict(sorted(records.items())),
+    }
+
+
+def assign_cell_groups(x: np.ndarray, y: np.ndarray, assignment: dict[str, Any], touches: pd.DataFrame) -> pd.DataFrame:
+    """The rule and the cross-validation group of each cell, by :func:`assign_cells`' precedence.
+
+    ``assignment`` is :func:`group_assignment`'s. The groups are those of the sampling stage, so every cell gets one:
+    a cell's fold in any split is then ``group -> fold`` of that split, the answer :func:`assign_cells` gives for it.
+    """
+    rule, group = _assign(x, y, assignment, touches)
+    return pd.DataFrame({"rule": rule, "group": group})
+
+
+def _assign(
+    x: np.ndarray, y: np.ndarray, assignment: dict[str, Any], touches: pd.DataFrame
+) -> tuple[np.ndarray, np.ndarray]:
+    """``(rule, label)`` per cell, the label being whatever the assignment lists per block and record."""
     rule = np.full(len(x), "", dtype=object)
-    fold = np.full(len(x), SKIPPED_FOLD, dtype=np.int64)
-    cells, cell_rules, cell_folds = _record_folds(touches, assignment.get("records") or {})
-    rule[cells], fold[cells] = cell_rules, cell_folds
+    label = np.full(len(x), SKIPPED_FOLD, dtype=np.int64)
+    cells, cell_rules, cell_labels = _record_folds(touches, assignment.get("records") or {})
+    rule[cells], label[cells] = cell_rules, cell_labels
 
     size = float(assignment["block_size_m"])
     ax, ay = (float(v) for v in assignment["anchor"])
@@ -211,11 +255,11 @@ def assign_cells(x: np.ndarray, y: np.ndarray, assignment: dict[str, Any], touch
     rest = np.flatnonzero(rule == "")
     position = _block_position(bx[rest], by[rest], blocks)
     found = position >= 0
-    rule[rest[found]], fold[rest[found]] = BLOCK, blocks[position[found], 2]
+    rule[rest[found]], label[rest[found]] = BLOCK, blocks[position[found], 2]
 
     rest = rest[~found]
-    rule[rest], fold[rest] = NEAREST, _nearest_block_fold(bx[rest], by[rest], blocks)
-    return pd.DataFrame({"rule": rule, "fold": fold})
+    rule[rest], label[rest] = NEAREST, _nearest_block_fold(bx[rest], by[rest], blocks)
+    return rule, label
 
 
 def _record_folds(touches: pd.DataFrame, records: dict[str, int]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
