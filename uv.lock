@@ -811,7 +811,7 @@ requires-dist = [
     { name = "mgrs", marker = "extra == 'crosscheck'" },
     { name = "numpy", specifier = ">=2.4.6" },
     { name = "openpyxl", marker = "extra == 'parser'", specifier = ">=3.1.5" },
-    { name = "optuna", marker = "extra == 'tuning'", specifier = ">=4.6.0" },
+    { name = "optuna", marker = "extra == 'tuning'", specifier = ">=5.1" },
     { name = "pandas", specifier = ">=3.0.5" },
     { name = "pdfplumber", marker = "extra == 'parser'", specifier = ">=0.11.10" },
     { name = "pillow", marker = "extra == 'parser'", specifier = ">=13" },

@@ -1,0 +1,225 @@
+# Copyright 2026 Copenhagen Hazard Mapping and GeoLambda GmbH
+# SPDX-License-Identifier: Apache-2.0
+
+"""Gate 2 item 3, one study of the nested search: its inputs, its inner objective and its outer score (synthetic).
+
+Written before :mod:`landrelease.tuning_prepare` and :mod:`landrelease.tuning`. Pinned (plan sections 6.0, 6.1):
+
+- the prepared cell samples: the inner area is the cells of the other outer folds, its ground without the ground of
+  the held-out fold's groups; every cell with ground is kept; the features are the cache's;
+- **no leakage**: poisoning every outer-test row (labels flipped, features at extremes) and every held-out cell leaves
+  every inner objective value identical;
+- the group cap is checked on every outer training set before anything is trained, and names the pair and counts;
+- a study is reproducible, its trial 0 is the current defaults, and its outer score is computed on the held-out fold;
+- the model choice uses inner values only; a third model with a toy space runs through the harness unchanged.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+
+import numpy as np
+import optuna
+import pandas as pd
+import pytest
+from optuna.distributions import FloatDistribution
+from tuning_fixtures import KM, N_OUTER, OUTER_SEED, build_run
+
+from landrelease import cell_features as CF
+from landrelease import outer_regions as OR
+from landrelease import tuning as T
+from landrelease import tuning_prepare as TP
+from landrelease import tuning_spaces as TS
+from landrelease.sampling import LABEL_COL
+
+SEED, BACKGROUND = 42, 30
+PAIRS = [(SEED, 0), (SEED, 1)]
+
+
+@pytest.fixture(scope="module")
+def prepared(tmp_path_factory):
+    root = tmp_path_factory.mktemp("tuning")
+    path, cfg = build_run(root)
+    set_dir = root / "tuning_set"
+    settings = TP.Settings(km=KM, n_folds=N_OUTER, outer_seed=OUTER_SEED, background=BACKGROUND)
+    TP.prepare(cfg, set_dir, PAIRS, settings)
+    return path, cfg, set_dir
+
+
+def _inputs(prepared, model="random_forest", fold=0):
+    path, _, set_dir = prepared
+    return T.load_inputs(path, set_dir, SEED, fold, model)
+
+
+# --------------------------------------------------------------------------- the prepared samples
+
+
+@pytest.mark.parametrize("fold", [0, 1])
+def test_the_inner_area_is_the_other_folds_and_the_outer_area_the_held_out_one(prepared, fold):
+    _, _, set_dir = prepared
+    split = OR.OuterSplit.read(set_dir / TP.SHARED / TP.SPLIT)
+    inner, _ = TP.read_sample(set_dir, TP.INNER, SEED, fold)
+    outer, _ = TP.read_sample(set_dir, TP.OUTER, SEED, fold)
+    assert (split.fold_of(inner.group) != fold).all()
+    assert (split.fold_of(outer.group) == fold).all()
+    assert not set(inner.cell.tolist()) & set(outer.cell.tolist())
+
+
+@pytest.mark.parametrize("fold", [0, 1])
+def test_every_ground_cell_is_kept_and_the_held_out_ground_is_left_out(prepared, fold):
+    _, _, set_dir = prepared
+    cells = pd.read_parquet(set_dir / TP.SHARED / TP.CELLS)
+    ground = pd.read_parquet(set_dir / TP.SHARED / TP.GROUND)
+    split = OR.OuterSplit.read(set_dir / TP.SHARED / TP.SPLIT)
+    area = cells[cells["usable"] & (cells["fold"] != fold) & (cells["fold"] != OR.NO_FOLD)]
+    kept = ground[ground["cell"].isin(area["cell"]) & (split.fold_of(ground["group"].to_numpy()) != fold)]
+    inner, _ = TP.read_sample(set_dir, TP.INNER, SEED, fold)
+    assert set(kept.loc[kept["area_m2"] > 0, "cell"]) <= set(inner.cell.tolist())
+    assert inner.ground.sum() == pytest.approx(kept["area_m2"].sum())
+    assert inner.n_area == len(area)
+
+
+def test_the_sample_features_are_the_caches(prepared):
+    _, cfg, set_dir = prepared
+    inner, X = TP.read_sample(set_dir, TP.INNER, SEED, 0)
+    feats = CF.load(cfg)[1]
+    expected = feats.iloc[inner.cell].reset_index(drop=True)
+    pd.testing.assert_frame_equal(X[expected.columns].reset_index(drop=True), expected)
+
+
+def test_the_prepared_record_names_the_ground_and_the_largest_group(prepared):
+    _, _, set_dir = prepared
+    record = json.loads((set_dir / TP.SHARED / TP.PREPARED).read_text())
+    assert record["ground_union"] in {"positive", "targets"}
+    assert record["largest_group_fold"]["by_rows"] in range(N_OUTER)
+    assert record["largest_group_fold"]["by_ground"] in range(N_OUTER)
+    assert record["pairs"] == [list(p) for p in PAIRS]
+
+
+# --------------------------------------------------------------------------- the inner objective
+
+
+def _poisoned(inputs: T.Inputs) -> T.Inputs:
+    clean = inputs.rows.clean.copy()
+    held = inputs.outer_test
+    clean.loc[clean.index[held], LABEL_COL] = 1 - clean.loc[clean.index[held], LABEL_COL]
+    numeric = [c for c in inputs.rows.spec.numeric]
+    clean.loc[clean.index[held], numeric] = 1e9
+    rows = dataclasses.replace(inputs.rows, clean=clean)
+    outer_X = inputs.outer_X.copy()
+    outer_X[numeric] = -1e9
+    return dataclasses.replace(inputs, rows=rows, outer_X=outer_X)
+
+
+@pytest.mark.parametrize("model", ["random_forest", "lightgbm"])
+def test_no_outer_test_row_or_cell_reaches_the_inner_objective(prepared, model):
+    inputs = _inputs(prepared, model)
+    params = TS.to_params(model, TS.trial_zero(inputs.cfg, model))
+    clean = T.evaluate(inputs, params, T.inner_seed(SEED, 0))
+    dirty = T.evaluate(_poisoned(inputs), params, T.inner_seed(SEED, 0))
+    assert dirty.value == clean.value
+    assert dirty.captures == clean.captures
+    assert dirty.pr_auc == clean.pr_auc
+
+
+def test_the_inner_folds_split_the_outer_training_rows_only(prepared):
+    inputs = _inputs(prepared)
+    folds = T.inner_folds(inputs, T.inner_seed(SEED, 0))
+    outer_test = set(inputs.outer_test.tolist())
+    for fold in folds:
+        assert not (set(fold.train.tolist()) | set(fold.test.tolist())) & outer_test
+    tested = np.concatenate([f.test for f in folds])
+    assert len(np.unique(tested)) == len(tested)
+
+
+def test_the_inner_objective_is_reproducible(prepared):
+    inputs = _inputs(prepared)
+    params = TS.to_params("random_forest", TS.trial_zero(inputs.cfg, "random_forest"))
+    a = T.evaluate(inputs, params, T.inner_seed(SEED, 0))
+    b = T.evaluate(inputs, params, T.inner_seed(SEED, 0))
+    assert (a.value, a.captures, a.pr_auc) == (b.value, b.captures, b.pr_auc)
+    assert 0.0 <= a.value <= 1.0
+
+
+# --------------------------------------------------------------------------- the group cap
+
+
+def test_the_cap_passes_the_synthetic_split_and_names_a_failing_pair():
+    groups = np.array([1] * 30 + list(range(2, 72)))
+    fold = np.array([0] * 50 + [1] * 50)
+    failures = T.cap_failures(groups, fold, [0, 1])
+    assert len(failures) == 1
+    assert "outer fold 1" in failures[0] and "30 of 50 rows" in failures[0]
+
+
+def test_the_synthetic_split_passes_the_cap(prepared):
+    inputs = _inputs(prepared)
+    split = OR.OuterSplit.read(prepared[2] / TP.SHARED / TP.SPLIT)
+    assert T.cap_failures(inputs.rows.groups, split.fold_of(inputs.rows.groups), range(N_OUTER)) == []
+
+
+# --------------------------------------------------------------------------- a study
+
+
+def test_a_study_is_reproducible_and_its_trial_zero_is_the_defaults(prepared, tmp_path):
+    inputs = _inputs(prepared, "lightgbm")
+    a = T.run_study(inputs, 3, tmp_path / "a.log", model_index=1)
+    b = T.run_study(inputs, 3, tmp_path / "b.log", model_index=1)
+    assert [t["value"] for t in a["trials"]] == [t["value"] for t in b["trials"]]
+    untimed = [{k: v for k, v in r["best"].items() if k != "seconds"} for r in (a, b)]
+    assert untimed[0] == untimed[1]
+    zero = TS.trial_zero(inputs.cfg, "lightgbm")
+    assert a["trials"][0]["values"] == zero
+    defaults = T.evaluate(inputs, TS.to_params("lightgbm", zero), T.inner_seed(SEED, 0))
+    assert a["trials"][0]["value"] == defaults.value
+
+
+def test_a_study_scores_the_held_out_fold_for_the_defaults_and_the_best(prepared, tmp_path):
+    inputs = _inputs(prepared)
+    result = T.run_study(inputs, 2, tmp_path / "s.log", model_index=0)
+    for side in ("defaults", "best"):
+        outer = result["outer"][side]
+        assert 0.0 <= outer["objective"] <= 1.0
+        assert len(outer["captures"]) == 4
+        assert {"pr_auc", "roc_auc", "pod", "far_rate", "n_test_rows"} <= set(outer)
+        assert outer["n_test_rows"] == len(inputs.outer_test)
+    assert result["seed"] == SEED and result["fold"] == 0 and result["model"] == "random_forest"
+
+
+def test_the_pilot_spread_uses_other_inner_assignments(prepared):
+    inputs = _inputs(prepared)
+    values = T.pilot_spread(inputs, 3)
+    assert len(values) == 3
+    seeds = [T.inner_seed(SEED, 0, k) for k in (1, 2, 3)]
+    assert len(set(seeds)) == 3 and T.inner_seed(SEED, 0) not in seeds
+
+
+def test_a_third_model_runs_through_the_harness_with_a_toy_space(prepared, tmp_path, monkeypatch):
+    monkeypatch.setitem(TS.DISTRIBUTIONS, "logistic_regression", {"C": FloatDistribution(0.01, 100.0, log=True)})
+    monkeypatch.setitem(TS.SPACES, "logistic_regression", TS._space("logistic_regression"))
+    inputs = _inputs(prepared, "logistic_regression")
+    result = T.run_study(inputs, 2, tmp_path / "lr.log", model_index=2)
+    assert result["trials"][0]["values"] == {"C": 1.0}
+    assert len(result["trials"]) == 2
+
+
+# --------------------------------------------------------------------------- the choice between models
+
+
+def test_the_model_choice_uses_inner_values_only():
+    def study(model, inner, pr_auc, outer):
+        return {
+            "model": model,
+            "best": {"value": inner, "pr_auc": pr_auc},
+            "outer": {"best": {"objective": outer}},
+        }
+
+    assert T.choose([study("random_forest", 0.30, 0.5, 0.9), study("lightgbm", 0.31, 0.4, 0.1)]) == "lightgbm"
+    assert T.choose([study("random_forest", 0.30, 0.5, 0.1), study("lightgbm", 0.30, 0.6, 0.9)]) == "lightgbm"
+    assert T.choose([study("lightgbm", 0.30, 0.5, 0.9), study("random_forest", 0.30, 0.5, 0.1)]) == "random_forest"
+
+
+def test_optuna_logs_quietly():
+    T.quiet_optuna()
+    assert optuna.logging.get_verbosity() == optuna.logging.WARNING

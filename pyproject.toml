@@ -56,9 +56,9 @@ analysis = ["matplotlib>=3.11.1"]
 # ever verified against; pin it in the lock once it is actually used.
 crosscheck = ["mgrs"]
 
-# The nested hyperparameter search of Gate 2. Imported lazily by the tuning harness only, with an error naming
-# this extra when it is missing; the floor is raised to the version uv.lock resolves.
-tuning = ["optuna>=4.6.0"]
+# The nested hyperparameter search of Gate 2 (`landrelease.tuning`); the harness is written against Optuna 5, and
+# 5.1.0 is the version uv.lock resolved (2026-12-01).
+tuning = ["optuna>=5.1"]
 
 [project.scripts]
 landrelease = "landrelease.cli:main"

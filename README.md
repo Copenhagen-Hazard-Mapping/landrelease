@@ -693,6 +693,13 @@ landrelease/
 │   ├── repeat_summary.py       # `landrelease repeat-summary`: bands, paired differences, the noise band
 │   ├── site_bootstrap.py       # the bootstrap over sites of one repeat: no refit, 2.5-97.5 % intervals
 │   ├── baselines.py            # item 2's baselines: population alone, the forest on feature subsets
+│   ├── outer_regions.py        # the nested search's outer split: whole regions of a grid held out, groups never cut
+│   ├── cell_sample.py          # the cells a search scores: every hazard cell and a weighted, seeded background
+│   ├── tuning_spaces.py        # the search spaces per model; trial 0 is the current defaults
+│   ├── tuning_prepare.py       # a tuning set's shared inputs: the outer split, cell ground, the cell samples
+│   ├── tuning.py               # one study: inner folds, the capture objective, Optuna, the held-out fold's score
+│   ├── tuning_runner.py        # `python -m landrelease.tuning_runner`: one subprocess per study, the set record
+│   ├── tuning_summary.py       # the pilot's reading: spreads, best - trial 0, sample against full area, memory
 │   ├── audit.py                # recomputes oof_metrics.json from the artefacts alone
 │   ├── score_check.py          # two runs' per-row scores compared, one model at a time, rows matched by key
 │   ├── input_paths.py          # two differing recorded input paths: another notation, or another directory
