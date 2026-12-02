@@ -7,8 +7,9 @@ Per model: the inner objective's sd across the trials and best - trial 0 (means 
 several); the defaults' inner objective under the other inner fold assignments, its sd and range, and whether best -
 trial 0 is above twice that sd (if not, the tuning signal on that fold does not rise above the inner split's own
 noise); seconds per trial; the sample against the whole inner area (accepted when the difference is below a quarter
-of the assignments' sd); and the held-out fold, defaults against best. Then the model the inner values choose per
-(seed, outer fold), and the processes' peak memory with the ``--workers`` it allows.
+of the assignments' sd); the held-out fold, defaults against best; and per study the best values on a bound of their
+space (``tuning_spaces.on_bound``), a hint that the range may need widening. Then the model the inner values choose
+per (seed, outer fold), and the processes' peak memory with the ``--workers`` it allows.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from typing import Any
 from landrelease import repeat_runner as RR
 from landrelease import tuning as T
 from landrelease import tuning_runner as TR
+from landrelease import tuning_spaces as TS
 
 GB = 1e9
 #: Kept for the system and the parent process (owner, 2026-11-25).
@@ -92,6 +94,15 @@ def _outer_lines(studies: list[dict[str, Any]]) -> list[str]:
     return lines
 
 
+def _bound_lines(model: str, studies: list[dict[str, Any]]) -> list[str]:
+    lines = []
+    for s in studies:
+        flagged = TS.on_bound(model, s["best"]["values"])
+        text = ", ".join(f"{name} {side} ({bound:g})" for name, side, bound in flagged) or "none"
+        lines.append(f"  best on a bound of its space, held-out fold {s['fold']}, seed {s['seed']}: {text}")
+    return lines
+
+
 def _choice_line(studies: list[dict[str, Any]]) -> str:
     by_pair: dict[tuple[int, int], list[dict[str, Any]]] = {}
     for s in studies:
@@ -136,4 +147,5 @@ def pilot_lines(set_dir: Path) -> list[str]:
         fulls = [r for name, r in results.items() if name == TR.full_name(own[0]["seed"], own[0]["fold"], model)]
         lines += [_full_line(fulls[0], own[0])] if fulls else []
         lines += _outer_lines(own)
+        lines += _bound_lines(model, own)
     return [*lines, _choice_line(studies), *_memory_lines(record["tasks"])]

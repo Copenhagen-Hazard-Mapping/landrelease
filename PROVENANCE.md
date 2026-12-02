@@ -93,7 +93,8 @@ Two consequences for how the work is described:
 Where this implementation departs from the paper — the coordinate reference system, distance
 to lines, hard-negative placement, graph edge weights, graph convolution at inference time,
 the neural network implementation, held-out study areas, what a positive label means, negatives
-on released land, missing values, geometry repair, cross-validation and detection metrics: PoD, FAR, polygon overlap —
+on released land, missing values, geometry repair, cross-validation, detection metrics: PoD, FAR, polygon overlap
+and the hyperparameter search —
 each deviation and its reasoning is recorded in `docs/assumptions.md`. That file is the authority; this list is a pointer to it.
 
 ## Third-party

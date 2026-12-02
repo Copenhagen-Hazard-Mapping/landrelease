@@ -337,6 +337,76 @@ seed, and the same `oof_metrics.json`, filed under the model name `population_ra
 `repeat-summary --baseline <set>` prints each baseline's figures over its repeats and, per seed, the baseline minus
 the forest of `--set`, by the same paired rule. For the population baseline it also prints the tie-expected capture.
 
+## Tuning — `tuning/<set>/`, written by `landrelease tune`
+
+The nested search over a few parameters of the random forest and LightGBM (optional `tuning` extra, Optuna). It
+measures whether other settings carry over to ground the models never saw; it changes no default. A set sits beside
+the repeat sets. The command refuses, before anything is written:
+- a model without a search space, or one whose current default lies outside it;
+- an outer fold that does not exist;
+- a config that declares study areas;
+- any outer training set on which the group cap fails. It prints each failing fold with its counts and exits 1.
+
+- **The outer split** holds out whole regions:
+  - squares of `--km` kilometres (default 100), anchored at the training rows' lower-left corner;
+  - each cross-validation group goes whole to the region holding most of its rows (a tie goes to the lower region);
+  - `--n-outer` folds (default 5) of whole regions, in a seeded balanced order (`--outer-seed`, default 42).
+
+  A cell, and a group's hazard ground, follow their group's fold.
+- **The inner objective** is the mean capture at the four budgets over a cell sample, not the whole area:
+  - **The sample:** every inner cell with hazard ground, plus a seeded background draw of `--background` cells,
+    weighted so that the budgets are counted over the whole inner area.
+  - **What it equals:** kept whole, the sample gives `positive_area_covered_share` exactly.
+  - **What the inner area holds:** the other outer folds' scored cells and their ground, without the ground of the
+    held-out fold's groups.
+  - **The inner folds** are seeded group folds of the outer training rows, with the block buffer, as in
+    cross-validation.
+- **The ground** is that of the `positive` records when the hazard layer declares label states. Otherwise it is every
+  target record's ground (`prepared.json`, `ground_union`).
+- **Trial 0** is the current defaults. TPE is seeded per (seed, outer fold, model), the trials run in sequence, and
+  the model runs on one thread.
+- **The outer score:** the defaults and the best trial are each fitted on every outer training row and scored on the
+  held-out fold:
+  - capture over its own cell sample;
+  - PR and ROC AUC;
+  - PoD and the false-alarm rate at the threshold. These two are over its sample points, not polygons or area. Both
+    false-alarm figures are upper bounds, as everywhere.
+- **Pilot** (`--pilot`), with the first (seed, outer fold) only:
+  - the defaults are also scored under 10 other inner assignments (`pilot_spread`);
+  - the sample is compared once per model with the whole inner area (`full_*.json`).
+
+Files:
+
+- **`tuning_set.json`:**
+  - the request: seeds, outer folds, models, trials, the pilot settings and the split settings. A rerun with other
+    settings is refused, and a rerun with the same settings keeps finished studies;
+  - whether the set is complete;
+  - per task, its exit, wall time and peak memory.
+- **`shared/`**, built once by the `prepare` task:
+  - `outer_split.parquet`: each group's region and fold;
+  - `cells.parquet`: per cell its group, fold, whether any feature has a value, and its hazard ground;
+  - `ground.parquet`: the hazard ground per (cell, group);
+  - `samples/inner_seed<s>_fold<o>.parquet` and `samples/outer_...`: the drawn cells with their features;
+  - `prepared.json`: the samples' sha256 and the counts per fold. It also names the fold holding the largest group,
+    by rows and by hazard ground, for the mean without that fold.
+- **`results/study_seed<s>_fold<o>_<model>.json`:**
+  - every trial's parameters, inner objective, captures, PR AUC and seconds;
+  - the best trial;
+  - `outer`, with the defaults and the best.
+
+  Optuna's journal sits beside it. **`results/full_..._<model>.json`** (pilot) holds the sample's and the whole
+  area's objective for the defaults.
+
+`landrelease tune-summary --set <set>` prints:
+- per model, the sd of the inner objective across trials, best − trial 0, and seconds per trial;
+- under the pilot, the defaults' spread over the other assignments, and the sample against the whole area;
+- the held-out fold, defaults against best;
+- per study, each searched parameter whose best value sits on a bound of its space: an integer on it, a float within 1 % of its range (log range when log-scaled). A categorical is never flagged. A flag suggests the range may need widening;
+- the model the inner values choose;
+- each task's peak memory.
+
+It prints no path.
+
 ## Heat maps — `heatmap/`, beside `predictions.gpkg`
 
 For each surface — `final`, the models fitted on all samples (`final_surface.parquet`, every enabled

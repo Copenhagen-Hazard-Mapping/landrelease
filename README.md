@@ -698,7 +698,7 @@ landrelease/
 │   ├── tuning_spaces.py        # the search spaces per model; trial 0 is the current defaults
 │   ├── tuning_prepare.py       # a tuning set's shared inputs: the outer split, cell ground, the cell samples
 │   ├── tuning.py               # one study: inner folds, the capture objective, Optuna, the held-out fold's score
-│   ├── tuning_runner.py        # `python -m landrelease.tuning_runner`: one subprocess per study, the set record
+│   ├── tuning_runner.py        # `landrelease tune`: one subprocess per study, the set record
 │   ├── tuning_summary.py       # the pilot's reading: spreads, best - trial 0, sample against full area, memory
 │   ├── audit.py                # recomputes oof_metrics.json from the artefacts alone
 │   ├── score_check.py          # two runs' per-row scores compared, one model at a time, rows matched by key

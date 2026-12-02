@@ -15,6 +15,8 @@ Exposes the pipeline stages as subcommands:
     landrelease experiment --config configs/default.yaml
     landrelease repeat   --config configs/default.yaml --seeds 42,1,2 [--legacy | --model-seed-only] [--workers N]
     landrelease repeat-summary --config configs/default.yaml --set <set> [--legacy <set>] [--pair <set> ...]
+    landrelease tune     --config configs/default.yaml --seeds 42 --outer-folds 0 --set-name <name> [--pilot]
+    landrelease tune-summary --config configs/default.yaml --set <tuning set>
 """
 
 from __future__ import annotations
@@ -36,7 +38,7 @@ from landrelease.safe_text import configure_logging, terminal_safe
 log = logging.getLogger("landrelease")
 #: Commands whose output is pasted back as aggregates: they log the config line, which names the workspace, at
 #: debug only (owner, 2026-11-26).
-AGGREGATE_ONLY = frozenset({"repeat", "repeat-summary"})
+AGGREGATE_ONLY = frozenset({"repeat", "repeat-summary", "tune", "tune-summary"})
 #: ``landrelease.baselines.NAMES``, spelled out so that the parser needs no import of the pipeline (a test checks).
 BASELINE_NAMES = "population_rank, rf_population, rf_population_roads, rf_without_population_roads"
 
@@ -71,6 +73,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     _add_repeat_parsers(sub, add_common)
+    _add_tune_parsers(sub, add_common)
 
     p_check = sub.add_parser("check", help="validate the configured input layers without running a stage")
     add_common(p_check)
@@ -130,6 +133,48 @@ def _add_repeat_parsers(sub: argparse._SubParsersAction, add_common: Callable[[a
     p_sum.add_argument("--noise-band", action="store_true", help="also write noise_band.json for the field map")
     helps = "a baseline set: its figures, and it minus the forest"
     p_sum.add_argument("--baseline", type=Path, action="append", default=[], help=helps)
+
+
+def add_tune_arguments(p: argparse.ArgumentParser) -> None:
+    """The options of a tuning set but ``--config``; ``python -m landrelease.tuning_runner run`` takes the same."""
+    p.add_argument("--seeds", type=_ints, required=True, help="comma-separated search seeds")
+    p.add_argument("--outer-folds", type=_ints, required=True, help="comma-separated outer folds")
+    p.add_argument("--models", default="random_forest,lightgbm")
+    p.add_argument("--trials", type=int, default=40)
+    p.add_argument("--workers", type=int, default=1)
+    p.add_argument("--set-name", required=True)
+    p.add_argument("--pilot", action="store_true")
+    p.add_argument("--km", type=float, default=100.0, help="region size, km (owner, 2026-12-01: 100)")
+    p.add_argument("--n-outer", type=int, default=5)
+    p.add_argument("--outer-seed", type=int, default=42)
+    p.add_argument("--background", type=int, default=225_000, help="background cells per sample")
+
+
+def _add_tune_parsers(sub: argparse._SubParsersAction, add_common: Callable[[argparse.ArgumentParser], None]) -> None:
+    """``tune`` and ``tune-summary``: item 3 of the Gate 2 plan, the nested search (needs the ``tuning`` extra)."""
+    p_tune = sub.add_parser("tune", help="item 3: the nested search, whole regions held out (a pilot with --pilot)")
+    add_common(p_tune)
+    add_tune_arguments(p_tune)
+    p_sum = sub.add_parser("tune-summary", help="item 3: a tuning set's summary, counts and spreads only")
+    add_common(p_sum)
+    p_sum.add_argument("--set", required=True, type=Path, help="a tuning set's folder")
+
+
+def _ints(text: str) -> tuple[int, ...]:
+    try:
+        return tuple(int(part) for part in text.split(",") if part.strip())
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected whole numbers separated by commas, got {text!r}") from None
+
+
+def _run_tune(args: argparse.Namespace, summary: bool) -> int:
+    """``tune`` or ``tune-summary``; exit 1 when the ``tuning`` extra is missing or the runner refuses."""
+    try:
+        from landrelease import tuning_runner
+    except ImportError as exc:
+        log.error("tune refused: %s", exc)
+        return 1
+    return tuning_runner.summary_command(args.set) if summary else tuning_runner.command(args)
 
 
 def _run_check(cfg, json_out: str | None) -> int:
@@ -313,6 +358,8 @@ def main(argv: list[str] | None = None) -> int:
         "field-map": lambda: _run_field_map(cfg, args.model, args.noise, args.summary_only),
         "repeat": lambda: _run_repeat(args),
         "repeat-summary": lambda: _run_repeat_summary(cfg, args),
+        "tune": lambda: _run_tune(args, summary=False),
+        "tune-summary": lambda: _run_tune(args, summary=True),
     }
     if command in standalone:  # none runs a stage, so none needs a Pipeline
         return standalone[command]()

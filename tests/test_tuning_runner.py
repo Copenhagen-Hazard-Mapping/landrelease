@@ -7,20 +7,24 @@ Written before :mod:`landrelease.tuning_runner` and :mod:`landrelease.tuning_sum
 6.4, 6.11, 6.11b): a pilot set prepares once, runs one study per (seed, outer fold, model) in its own process and the
 pilot's full-area comparison; the results do not depend on ``--workers``; a rerun keeps finished studies; the group
 cap is checked before anything is written; unusable requests are refused; the summary's figures are the result
-files' and it prints no path.
+files' and it prints no path. ``landrelease tune`` and ``tune-summary`` are the same commands (owner, 2026-12-02).
 """
 
 from __future__ import annotations
 
 import json
 import statistics
+import sys
 
 import pytest
+import yaml
 from tuning_fixtures import KM, N_OUTER, OUTER_SEED, build_run
 
-from landrelease import records
+import landrelease
+from landrelease import cli, records
 from landrelease import tuning_prepare as TP
 from landrelease import tuning_runner as TR
+from landrelease import tuning_spaces as TS
 from landrelease import tuning_summary as TSUM
 
 MODELS = ("random_forest", "lightgbm")
@@ -108,6 +112,18 @@ def test_unusable_requests_are_refused_before_anything_is_written(pilot, changes
     assert not (TR.tuning_dir(cfg) / "refused").exists()
 
 
+def test_a_config_with_study_areas_is_refused_before_anything_is_written(pilot):
+    """The search reads the run's training rows, which still hold any declared study area: it must not tune there."""
+    path, cfg, _ = pilot
+    d = yaml.safe_load(path.read_text())
+    d["evaluation"]["study_areas"] = [{"name": "reserved", "bounds": [0.0, 0.0, 1.0, 1.0]}]
+    reserved = path.with_name("with_study_area.yaml")
+    reserved.write_text(yaml.safe_dump(d))
+    with pytest.raises(ValueError, match="study area"):
+        TR.run_set(_request(reserved, "with_area"))
+    assert not (TR.tuning_dir(cfg) / "with_area").exists()
+
+
 def test_an_existing_set_with_other_settings_is_refused(pilot):
     path, _, _ = pilot
     with pytest.raises(ValueError, match="other settings"):
@@ -158,8 +174,94 @@ def test_the_pilot_summary_reads_the_comparison_and_the_held_out_fold(pilot):
     assert "/" not in text.replace(" / ", "")
 
 
+def test_the_summary_flags_each_studys_best_values_on_a_bound(pilot):
+    _, _, set_dir = pilot
+    lines = TSUM.pilot_lines(set_dir)
+    for model in MODELS:
+        study = _results(set_dir)[TR.study_name(42, 0, model)]
+        flagged = TS.on_bound(model, study["best"]["values"])
+        expected = ", ".join(f"{name} {side} ({bound:g})" for name, side, bound in flagged) or "none"
+        assert f"  best on a bound of its space, held-out fold 0, seed 42: {expected}" in lines
+
+
 def test_the_summary_command_prints_and_exits_0(pilot, capsys):
     _, _, set_dir = pilot
     assert TR.main(["summary", "--set", str(set_dir)]) == 0
     out = capsys.readouterr().out
     assert "model random_forest" in out and str(set_dir) not in out
+
+
+# --------------------------------------------------------------------------- `landrelease tune` and `tune-summary`
+
+
+def _options(parser):
+    """Each option of ``parser`` with its default, ``--config`` and help left out."""
+    return {a.dest: a.default for a in parser._actions if a.option_strings and a.dest not in {"help", "config"}}
+
+
+def test_landrelease_tune_takes_the_options_of_the_runner():
+    tune = _subparser("tune")
+    assert _options(tune) == _options(TR._parser()._subparsers._group_actions[0].choices["run"]) | {"verbose": False}
+
+
+def test_the_tune_commands_log_the_config_line_at_debug_only():
+    assert {"tune", "tune-summary"} <= cli.AGGREGATE_ONLY
+
+
+def test_landrelease_tune_runs_a_set_with_the_studies_of_the_runner(pilot, capsys):
+    path, cfg, set_dir = pilot
+    argv = ["tune", "--config", str(path), "--seeds", "42", "--outer-folds", "0", "--models", "random_forest"]
+    argv += ["--trials", "2", "--set-name", "via_cli", "--km", str(KM), "--n-outer", str(N_OUTER), "--background", "30"]
+    assert cli.main(argv) == 0
+    assert "tuning set via_cli: complete yes; failed tasks none" in capsys.readouterr().out
+    study = _results(TR.tuning_dir(cfg) / "via_cli")[TR.study_name(42, 0, "random_forest")]
+    pilot_study = _results(set_dir)[TR.study_name(42, 0, "random_forest")]
+    assert _untimed(study["trials"]) == _untimed(pilot_study["trials"][:2])
+
+
+def test_landrelease_tune_prints_the_cap_failures_and_exits_1(pilot, monkeypatch, capsys):
+    path, cfg, _ = pilot
+    monkeypatch.setattr(records, "MAX_GROUP_SHARE", 0.01)
+    argv = ["tune", "--config", str(path), "--seeds", "42", "--outer-folds", "0", "--models", "random_forest"]
+    argv += ["--trials", "2", "--set-name", "capped_tune", "--km", str(KM), "--n-outer", str(N_OUTER)]
+    assert cli.main(argv) == 1
+    out = capsys.readouterr().out
+    assert out.startswith("group cap: nothing was trained") and "outer fold 0:" in out
+    assert not (TR.tuning_dir(cfg) / "capped_tune").exists()
+
+
+def test_landrelease_tune_refuses_an_unusable_request_and_exits_1(pilot, caplog):
+    path, cfg, _ = pilot
+    argv = ["tune", "--config", str(path), "--seeds", "42", "--outer-folds", str(N_OUTER), "--set-name", "refused_cli"]
+    with caplog.at_level("ERROR", logger="landrelease"):
+        assert cli.main(argv + ["--km", str(KM), "--n-outer", str(N_OUTER)]) == 1
+    assert "tune refused" in caplog.text and "outer fold" in caplog.text
+    assert not (TR.tuning_dir(cfg) / "refused_cli").exists()
+
+
+def test_landrelease_tune_names_the_extra_when_optuna_is_missing(pilot, monkeypatch, caplog):
+    path, _, _ = pilot
+    monkeypatch.setitem(sys.modules, "optuna", None)
+    for name in [m for m in sys.modules if m.startswith("landrelease.tuning")]:
+        monkeypatch.delitem(sys.modules, name)
+        monkeypatch.delattr(landrelease, name.split(".")[1], raising=False)
+    with caplog.at_level("ERROR", logger="landrelease"):
+        assert cli.main(["tune", "--config", str(path), "--seeds", "42", "--outer-folds", "0", "--set-name", "x"]) == 1
+    assert "'tuning' extra" in caplog.text
+
+
+def test_landrelease_tune_summary_prints_the_pilot_summary(pilot, capsys):
+    path, _, set_dir = pilot
+    assert cli.main(["tune-summary", "--config", str(path), "--set", str(set_dir)]) == 0
+    assert capsys.readouterr().out.splitlines() == TSUM.pilot_lines(set_dir)
+
+
+def test_landrelease_tune_summary_refuses_a_folder_without_a_set(pilot, tmp_path, caplog):
+    path, _, _ = pilot
+    with caplog.at_level("ERROR", logger="landrelease"):
+        assert cli.main(["tune-summary", "--config", str(path), "--set", str(tmp_path)]) == 1
+    assert "tune summary refused" in caplog.text
+
+
+def _subparser(name):
+    return cli.build_parser()._subparsers._group_actions[0].choices[name]

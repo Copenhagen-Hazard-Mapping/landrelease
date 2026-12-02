@@ -16,9 +16,11 @@ Region units, each read on its own:
 - **units**: the polygons of ``--units``, a file the owner supplies; a sample outside every polygon goes to the
   nearest one.
 
-Each cross-validation group goes whole to the region holding most of its rows (a tie: the lower region), so no
-region cuts a group; the groups whose rows lay in more than one region are counted. The outer folds are the regions
-in a seeded order, each to the fold with the fewest rows so far (``folds.seeded_group_folds``). With ``--set``, a
+The grid squares and the group-to-region rule are those of the nested search's outer split
+(``landrelease.outer_regions``). Each cross-validation group goes whole to the region holding most of its rows (a tie:
+the lower region), so no region cuts a group; the groups whose rows lay in more than one region are counted. The
+outer folds are the regions in a seeded order, each to the fold with the fewest rows so far
+(``folds.seeded_group_folds``). With ``--set``, a
 group's positive hazard ground is read from the set's ``shared/ground_by_group.parquet``; the ground no sampled
 record covers belongs to no group and is left out of the shares.
 
@@ -41,12 +43,10 @@ import pandas as pd
 
 from landrelease import folds, oof_metrics, repeats
 from landrelease.config import load_config
+from landrelease.outer_regions import grid_regions, group_regions
 from landrelease.pipeline import Pipeline
 from landrelease.safe_text import configure_logging
 from landrelease.sampling import LABEL_COL
-
-#: One region id per (column, row) of grid squares.
-GRID_STRIDE = 1_000_000
 
 
 @dataclasses.dataclass(frozen=True)
@@ -74,23 +74,6 @@ def group_ground(set_dir: Path) -> pd.Series:
     table = pd.read_parquet(set_dir / repeats.SHARED / repeats.GROUND)
     table = table[table["group"] != oof_metrics.UNSAMPLED_GROUP]
     return table.set_index("group")["area_m2"].astype("float64")
-
-
-def group_regions(groups: np.ndarray, region: np.ndarray) -> tuple[pd.Series, int]:
-    """Each group's region (most rows; a tie: the lower region) and the number of groups split across regions."""
-    pairs = pd.DataFrame({"group": np.asarray(groups), "region": np.asarray(region)})
-    split = int((pairs.groupby("group")["region"].nunique() > 1).sum())
-    counts = pairs.groupby(["group", "region"]).size().reset_index(name="n")
-    counts = counts.sort_values(["group", "n", "region"], ascending=[True, False, True])
-    return counts.drop_duplicates("group").set_index("group")["region"], split
-
-
-def grid_regions(x: np.ndarray, y: np.ndarray, km: float) -> np.ndarray:
-    """The grid square of each row, squares of ``km`` kilometres from the lower-left corner."""
-    step = float(km) * 1000.0
-    column = np.floor((x - np.min(x)) / step).astype(np.int64)
-    row = np.floor((y - np.min(y)) / step).astype(np.int64)
-    return column * GRID_STRIDE + row
 
 
 def cluster_regions(frame: pd.DataFrame, n: int, seed: int) -> np.ndarray:

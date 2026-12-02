@@ -3,12 +3,16 @@
 
 """A tuning set: the nested search's studies, each in its own process, and the pilot's summary.
 
-    python -m landrelease.tuning_runner run --config RUN.yaml --seeds 42 --outer-folds 0 \\
-        --models random_forest,lightgbm --trials 20 --pilot --workers 10 --set-name pilot
-    python -m landrelease.tuning_runner summary --set <tuning set folder>
+    landrelease tune --config RUN.yaml --seeds 42 --outer-folds 0 \\
+        --models random_forest,lightgbm --trials 20 --pilot --workers 2 --set-name pilot
+    landrelease tune-summary --config RUN.yaml --set <tuning set folder>
+
+``python -m landrelease.tuning_runner run`` and ``summary`` are the same two commands (the options are
+``cli.add_tune_arguments``); ``task`` is the runner's own, one per subprocess.
 
 A set lives in ``tuning/<name>/`` beside ``paths.repeats``. Before anything is written the request is checked: every
-model has a search space and its current defaults lie inside it, the outer folds exist, and **the group cap holds on
+model has a search space and its current defaults lie inside it, the outer folds exist, the config declares no study
+area (the search reads every training row, so a reserved region would be tuned on), and **the group cap holds on
 every outer training set** (plan 6.11b): a failure prints each failing fold with its counts and exits 1 with nothing
 written. Then the tasks, at most ``--workers`` at once (``repeat_runner.run_tasks``, which records each process's wall
 time and peak memory): one ``prepare`` (:mod:`landrelease.tuning_prepare`), one ``study`` per (seed, outer fold,
@@ -92,6 +96,11 @@ def _check(request: Request, cfg: Config) -> None:
         raise ValueError("give at least one seed")
     if request.trials < 1 or request.workers < 1:
         raise ValueError("trials and workers must each be at least 1")
+    if cfg.evaluation.study_areas:
+        raise ValueError(
+            "the config declares study areas; the search reads every training row, so it refuses rather than tune "
+            "on reserved ground"
+        )
     unknown = [m for m in request.models if m not in TS.SPACES]
     if unknown or not request.models:
         raise ValueError(f"no search space for {unknown or 'an empty model list'}; one of {sorted(TS.SPACES)}")
@@ -233,26 +242,14 @@ def _task(argv: Sequence[str]) -> int:
 # --------------------------------------------------------------------------- the command
 
 
-def _ints(text: str) -> tuple[int, ...]:
-    return tuple(int(part) for part in text.split(",") if part.strip())
-
-
 def _parser() -> argparse.ArgumentParser:
+    from landrelease.cli import add_tune_arguments
+
     p = argparse.ArgumentParser(prog="python -m landrelease.tuning_runner")
     sub = p.add_subparsers(dest="command", required=True)
     run = sub.add_parser("run", help="run a tuning set (a pilot with --pilot)")
     run.add_argument("--config", type=Path, required=True)
-    run.add_argument("--seeds", type=_ints, required=True, help="comma-separated search seeds")
-    run.add_argument("--outer-folds", type=_ints, required=True, help="comma-separated outer folds")
-    run.add_argument("--models", default="random_forest,lightgbm")
-    run.add_argument("--trials", type=int, default=40)
-    run.add_argument("--workers", type=int, default=1)
-    run.add_argument("--set-name", required=True)
-    run.add_argument("--pilot", action="store_true")
-    run.add_argument("--km", type=float, default=100.0, help="region size, km (owner, 2026-12-01: 100)")
-    run.add_argument("--n-outer", type=int, default=5)
-    run.add_argument("--outer-seed", type=int, default=42)
-    run.add_argument("--background", type=int, default=225_000, help="background cells per sample")
+    add_tune_arguments(run)
     summary = sub.add_parser("summary", help="print a tuning set's summary")
     summary.add_argument("--set", type=Path, required=True)
     return p
@@ -262,7 +259,7 @@ def _request(args: argparse.Namespace) -> Request:
     settings = TP.Settings(km=args.km, n_folds=args.n_outer, outer_seed=args.outer_seed, background=args.background)
     models = tuple(m.strip() for m in args.models.split(",") if m.strip())
     return Request(
-        args.config,
+        Path(args.config),
         args.seeds,
         args.outer_folds,
         models,
@@ -274,22 +271,31 @@ def _request(args: argparse.Namespace) -> Request:
     )
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    argv = list(sys.argv[1:] if argv is None else argv)
-    if argv[:1] == ["task"]:
-        configure_logging(logging.WARNING, "%(levelname)s %(name)s: %(message)s")
-        return _task(argv[1:])
-    args = _parser().parse_args(argv)
-    configure_logging(logging.WARNING, "%(levelname)s %(message)s")
-    if args.command == "summary":
-        from landrelease import tuning_summary
+def summary_command(set_dir: Path) -> int:
+    """Print a tuning set's summary; exit 1, naming no path, when the folder holds no readable set."""
+    from landrelease import tuning_summary
 
-        print("\n".join(tuning_summary.pilot_lines(args.set)))
-        return 0
+    try:
+        lines = tuning_summary.pilot_lines(Path(set_dir))
+    except FileNotFoundError:
+        log.error("tune summary refused: the folder holds no %s", SET_NAME)
+        return 1
+    except (KeyError, ValueError) as exc:
+        log.error("tune summary refused: the set record is unreadable (%s)", type(exc).__name__)
+        return 1
+    print("\n".join(lines))
+    return 0
+
+
+def command(args: argparse.Namespace) -> int:
+    """Run a tuning set from parsed options; exit 1 on a refusal, a cap failure or an incomplete set."""
     try:
         set_dir = run_set(_request(args))
     except CapError as refused:
         print("\n".join(["group cap: nothing was trained", *refused.lines]))
+        return 1
+    except (FileExistsError, FileNotFoundError, ValueError) as exc:
+        log.error("tune refused: %s", exc)
         return 1
     record = json.loads((set_dir / SET_NAME).read_text())
     failed = [t["label"] for t in record["tasks"] if t["exit"] != 0]
@@ -297,6 +303,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"tuning set {args.set_name}: complete {'yes' if record['complete'] else 'no'}; failed tasks {failed or 'none'}"
     )
     return 0 if record["complete"] else 1
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["task"]:
+        configure_logging(logging.WARNING, "%(levelname)s %(name)s: %(message)s")
+        return _task(argv[1:])
+    args = _parser().parse_args(argv)
+    configure_logging(logging.WARNING, "%(levelname)s %(message)s")
+    return summary_command(args.set) if args.command == "summary" else command(args)
 
 
 if __name__ == "__main__":

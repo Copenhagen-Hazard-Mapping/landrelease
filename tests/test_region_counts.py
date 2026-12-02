@@ -24,7 +24,7 @@ import yaml
 from conftest import _small_config_dict
 from shapely.geometry import box
 
-from landrelease import cell_features, folds, oof_metrics, repeat_runner, repeats
+from landrelease import cell_features, folds, oof_metrics, outer_regions, repeat_runner, repeats
 from landrelease.config import load_config
 from landrelease.pipeline import Pipeline
 from landrelease.sampling import LABEL_COL
@@ -173,3 +173,9 @@ def test_the_command_refuses_a_bad_size(rc, run):
     with pytest.raises(SystemExit) as stopped:
         rc.main(["--config", str(path), "--grid-km", "0"])
     assert stopped.value.code == 2
+
+
+def test_the_regions_are_those_of_the_outer_split(rc):
+    """The script counts the regions the nested search holds out: one implementation (owner, 2026-12-02)."""
+    assert rc.grid_regions is outer_regions.grid_regions
+    assert rc.group_regions is outer_regions.group_regions

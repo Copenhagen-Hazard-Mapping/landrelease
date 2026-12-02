@@ -309,3 +309,27 @@ References: Cirillo et al. 2024 (arXiv:2405.09444); CWA 14747:2003 §8.5, adopte
 Protocol 07.05; Gaal, Mueller, Ewert, Wilrich, Spyra 2006, ECNDT (PoD/FAR formulas and their
 confidence assumptions); Jebens, Sawada, Shen, Tollefsen 2020, *JCWD* 24.1; IMAS 07.11 *Land
 Release*.
+
+### Hyperparameter search
+The reference paper reports its models at fixed settings. This implementation keeps fixed settings as the defaults
+and adds an opt-in **nested search** (`landrelease tune`, optional `tuning` extra) over a few parameters of the random
+forest and LightGBM. It asks whether other settings carry over to ground the models never saw, so the search is
+built not to flatter itself:
+
+* **Whole regions are held out.** The outer folds are grid squares of 100 km, in a seeded balanced order. Each
+  cross-validation group goes whole to one region, so no hazard record sits on both sides. Ordinary blocked folds
+  would measure how parameters fill gaps inside a known area, which is a weaker question.
+* **Nothing of the held-out fold enters the inner loop.** That covers its rows, its cells and the hazard ground of
+  its groups. A test poisons all of them and finds every inner value unchanged.
+* **The objective is capture, on a cell sample.** It is the mean share of positive hazard ground under the flagged
+  cells at the four budgets. The sample is every cell with hazard ground plus a seeded, weighted background draw;
+  kept whole it gives the report's value. The pilot compares it with the whole inner area before it is relied on.
+* **Trial 0 is the current defaults.** The search is compared with the model in use, never with a weaker one.
+* **Outer folds count equally.** The figure read is the worst fold, beside the mean without the fold that holds the
+  largest group. A per-fold cap on hazard ground was dropped: when one group holds a large share of all the ground,
+  the cap cannot be met.
+* **Declared study areas are refused.** The search reads every training row, which still includes any reserved
+  region.
+
+**No default changes in the phase that built the search.** A changed default is decided on the spread over the
+region folds, recorded here, and is a further departure from the paper's fixed settings.

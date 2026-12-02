@@ -3,20 +3,27 @@
 
 """The search spaces of the nested search, one per model, small and around the current defaults (plan section 6.3).
 
-**Random forest**: ``min_samples_leaf`` 1-20 (log), ``max_features`` {sqrt, 0.2, 0.33, 0.5}, ``max_depth`` {None, 8,
-12, 16}, ``max_samples`` {None, 0.5, 0.7}; 500 trees and ``class_weight`` stay as configured. **LightGBM**:
+**Random forest**: ``min_samples_leaf`` 1-50 (log; up to 50 because smoother forests may carry over better to new
+regions, a prior, not a finding), ``max_features`` {sqrt, 0.2, 0.33, 0.5}, ``max_depth`` {None, 8, 12, 16},
+``max_samples`` {None, 0.5, 0.7}; the number of trees and ``class_weight`` stay as configured. **LightGBM**:
 ``num_leaves`` 4-31 (log), ``min_child_samples`` 10-80 (log), ``n_estimators`` 100-1,000 (log; the learning rate stays
 as configured), ``reg_lambda`` 1e-8-10 (log; :data:`LGBM_ZERO` stands for the library's 0), ``colsample_bytree`` and
 ``subsample`` 0.5-1 (``subsample_freq`` 1 only when ``subsample`` < 1, so that 1 is the library's default exactly).
+The bounds as of 2026-12-02 (owner).
 
 **Trial 0 is the config's current defaults** (:func:`trial_zero`): each searched parameter as the configured model
 resolves it (``models.build_model``, library defaults included). A default outside its space is refused rather than
 clipped, because trial 0 must be the model the search is compared with. Adding a model means adding its space here.
+
+:func:`on_bound` names the values that sit on a bound of their space, for deciding whether a range needs widening: an
+integer exactly on it, a float within :data:`FLOAT_BOUND_SHARE` of its range (log range when log-scaled), since a
+sampled float almost never equals a bound; a categorical never.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import math
 from collections.abc import Callable
 from typing import Any
 
@@ -32,10 +39,12 @@ from landrelease.models import Model, build_model
 
 #: LightGBM's ``reg_lambda`` of 0 inside a log-scaled space.
 LGBM_ZERO = 1e-8
+#: A float this share of its range from a bound counts as on it (:func:`on_bound`).
+FLOAT_BOUND_SHARE = 0.01
 
 DISTRIBUTIONS: dict[str, dict[str, BaseDistribution]] = {
     "random_forest": {
-        "min_samples_leaf": IntDistribution(1, 20, log=True),
+        "min_samples_leaf": IntDistribution(1, 50, log=True),
         "max_features": CategoricalDistribution(["sqrt", 0.2, 0.33, 0.5]),
         "max_depth": CategoricalDistribution([None, 8, 12, 16]),
         "max_samples": CategoricalDistribution([None, 0.5, 0.7]),
@@ -111,3 +120,25 @@ def trial_zero(cfg: Config, model: str) -> dict[str, Any]:
             f"{model}: the current {', '.join(outside)} lie outside the search space; trial 0 would not be the defaults"
         )
     return zero
+
+
+def _side(distribution: IntDistribution | FloatDistribution, value: float) -> str | None:
+    low, high, v = float(distribution.low), float(distribution.high), float(value)
+    if distribution.log:
+        low, high, v = math.log(low), math.log(high), math.log(v)
+    margin = 0.0 if isinstance(distribution, IntDistribution) else FLOAT_BOUND_SHARE * (high - low)
+    if v <= low + margin:
+        return "lower"
+    return "upper" if v >= high - margin else None
+
+
+def on_bound(model: str, values: dict[str, Any]) -> list[tuple[str, str, Any]]:
+    """The searched parameters of ``values`` on a bound of their space: (name, "lower" or "upper", the bound)."""
+    found = []
+    for name, distribution in DISTRIBUTIONS[model].items():
+        if isinstance(distribution, CategoricalDistribution) or values.get(name) is None:
+            continue
+        side = _side(distribution, values[name])
+        if side is not None:
+            found.append((name, side, distribution.low if side == "lower" else distribution.high))
+    return found
