@@ -345,7 +345,8 @@ the repeat sets. The command refuses, before anything is written:
 - a model without a search space, or one whose current default lies outside it;
 - an outer fold that does not exist;
 - a config that declares study areas;
-- any outer training set on which the group cap fails. It prints each failing fold with its counts and exits 1.
+- any outer training set on which the group cap fails: its largest group above `--max-group-share` of its rows
+  (default 0.1, the pipeline's). It prints each failing fold with its counts and exits 1.
 
 - **The outer split** holds out whole regions:
   - squares of `--km` kilometres (default 100), anchored at the training rows' lower-left corner;
@@ -366,6 +367,8 @@ the repeat sets. The command refuses, before anything is written:
     - `regions`: by whole regions of the outer split, so the inner test asks the outer one's question, a new region.
       The capture is taken per inner fold over its own cells and averaged over the folds, as the outer score is.
     - An inner fold whose cells hold no hazard ground has no capture. It is left out of the mean and counted.
+  - **Inner repeats** (`--inner-repeats N`, default 1): the objective is the mean over N seeded inner assignments,
+    the same N for every trial of a study, so the trials stay paired. With 1 it is the single assignment.
 - **The ground** is that of the `positive` records when the hazard layer declares label states. Otherwise it is every
   target record's ground (`prepared.json`, `ground_union`).
 - **Trial 0** is the current defaults. TPE is seeded per (seed, outer fold, model), the trials run in sequence, and
@@ -378,7 +381,8 @@ the repeat sets. The command refuses, before anything is written:
   - PoD and the false-alarm rate at the threshold. These two are over its sample points, not polygons or area. Both
     false-alarm figures are upper bounds, as everywhere.
 - **Pilot** (`--pilot`), with the first (seed, outer fold) only:
-  - the defaults are also scored under 10 other inner assignments (`pilot_spread`);
+  - the defaults are also scored under 10 other sets of N inner assignments (`pilot_spread`), disjoint from the
+    objective's and from each other, so each value is one more draw of the objective itself;
   - the sample is compared once per model with the whole inner area (`full_*.json`).
 
 Files:
@@ -386,7 +390,10 @@ Files:
 - **`tuning_set.json`:**
   - the request: seeds, outer folds, models, trials and trials per model, the inner design, the pilot settings and
     the split settings. A rerun with other settings is refused, and a rerun with the same settings keeps finished
-    studies. A record without the inner design or the trials per model reads as `blocks` with one count;
+    studies. A record without the inner design or the trials per model reads as `blocks` with one count, and one
+    without the inner repeats or the group share as 1 and 0.1;
+  - `group_cap`: per outer fold its training rows, largest group and share, and the outer fold holding the largest
+    group by rows, written by the check before anything runs;
   - whether the set is complete;
   - per task, its exit, wall time and peak memory.
 - **`shared/`**, built once by the `prepare` task:
@@ -397,9 +404,9 @@ Files:
   - `prepared.json`: the samples' sha256 and the counts per fold. It also names the fold holding the largest group,
     by rows and by hazard ground, for the mean without that fold.
 - **`results/study_seed<s>_fold<o>_<model>.json`:**
-  - the inner design;
-  - every trial's parameters, inner objective, captures, PR AUC, inner folds, inner folds without hazard ground and
-    seconds;
+  - the inner design and the inner repeats;
+  - every trial's parameters, inner objective, its value per inner assignment, captures, PR AUC, inner folds (the
+    fewest of its assignments), inner folds without hazard ground (the most) and seconds;
   - the best trial;
   - `outer`, with the defaults and the best.
 
@@ -407,13 +414,20 @@ Files:
   area's objective for the defaults.
 
 `landrelease tune-summary --set <set>` prints:
-- the inner design;
+- the inner design and the inner assignments per trial;
+- the group cap, each outer fold's training rows, largest group and share, and the fold holding the largest group;
 - per model, the sd of the inner objective across trials, best − trial 0, and seconds per trial;
 - per model, the inner folds scored per trial and how many were left out without hazard ground;
 - under the pilot, the defaults' spread over the other assignments, and the sample against the whole area;
 - the held-out fold, defaults against best;
 - per study, each searched parameter whose best value sits on a bound of its space: an integer on it, a float within 1 % of its range (log range when log-scaled). A categorical is never flagged. A flag suggests the range may need widening;
 - per study, each searched parameter's value in trial 0 and in the best trial;
+- per model, the decision figures: the paired difference tuned − defaults in held-out capture per outer fold, seeds
+  averaged first; its mean and sd across folds, the folds sharing its sign, and the rule (|mean| > 2 sd, at least
+  N − 1 of N folds sharing the sign, |mean| ≥ 0.01) with its direction; the worst fold; the mean without the fold
+  holding the largest group; the capture of defaults and tuned over folds; and the median of the best values (an
+  integer rounded, a categorical the most frequent). When the set holds (seed 42, outer fold 0), the figures again
+  without that pair;
 - the model the inner values choose;
 - each task's peak memory, and the `--workers` it allows. Memory is in GB of 10^9 bytes; the machine's is also given
   in GiB.

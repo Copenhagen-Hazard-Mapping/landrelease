@@ -16,6 +16,9 @@
   the folds, as the outer score is per region fold. A fold whose cells hold no hazard ground has no capture: it is
   left out of the mean and counted. Nothing of the held-out fold enters: no row, no cell, no ground, and every
   imputer, scaler or encoder is fitted inside the inner fold (``models.Model.fit``).
+- **Inner repeats** (owner, 2026-12-03): with ``inner_repeats`` N the objective is the mean over N seeded inner
+  assignments, k = 0 .. N-1 (:func:`assignment_seeds`; k = 0 is the single assignment's seed), the same N for every
+  trial of a study, so trials stay paired. N = 1 is the single assignment exactly.
 - **The study** is Optuna's TPE (seed ``SeedSequence([s, o, model index])``), sequential, the model on one core;
   **trial 0 is the current defaults** (:func:`landrelease.tuning_spaces.trial_zero`). The best trial is the highest
   inner objective, a tie going to the earlier trial.
@@ -76,6 +79,7 @@ class Inputs:
     outer_X: pd.DataFrame
     inner_design: str = "blocks"
     region: np.ndarray | None = None
+    inner_repeats: int = 1
 
 
 @dataclasses.dataclass(frozen=True)
@@ -93,6 +97,7 @@ class Evaluation:
     n_folds: int
     seconds: float
     n_without_ground: int = 0
+    values: list[float] = dataclasses.field(default_factory=list)
 
 
 def quiet_optuna() -> None:
@@ -111,11 +116,21 @@ def sampler_seed(seed: int, fold: int, model_index: int) -> int:
 
 
 def load_inputs(
-    config: Path, set_dir: Path, seed: int, fold: int, model: str, full: bool = False, inner: str = "blocks"
+    config: Path,
+    set_dir: Path,
+    seed: int,
+    fold: int,
+    model: str,
+    full: bool = False,
+    inner: str = "blocks",
+    inner_repeats: int = 1,
 ) -> Inputs:
-    """A study's inputs under the ``inner`` fold design; ``full`` takes the whole inner area at weight 1."""
+    """A study's inputs under the ``inner`` fold design and ``inner_repeats`` assignments; ``full`` takes the whole
+    inner area at weight 1."""
     if inner not in INNER_DESIGNS:
         raise ValueError(f"inner fold design {inner!r}; one of {', '.join(INNER_DESIGNS)}")
+    if int(inner_repeats) < 1:
+        raise ValueError(f"inner repeats {inner_repeats}: at least 1")
     cfg = repeats.repeat_config(load_config(config), repeats.SEEDED, seed, [model])
     repeats.require_samples(cfg, set_dir)
     rows = repeats.training_rows(Pipeline(cfg))
@@ -125,7 +140,8 @@ def load_inputs(
     outer, outer_X = TP.read_sample(set_dir, TP.OUTER, seed, fold)
     train, test = np.flatnonzero((row_fold != fold) & (row_fold != OR.NO_FOLD)), np.flatnonzero(row_fold == fold)
     region = split.region_of_group.reindex(rows.groups).to_numpy(dtype=np.int64)
-    return Inputs(cfg, model, int(seed), int(fold), rows, train, test, sample, inner_X, outer, outer_X, inner, region)
+    parts = (cfg, model, int(seed), int(fold), rows, train, test, sample, inner_X, outer, outer_X)
+    return Inputs(*parts, inner_design=inner, region=region, inner_repeats=int(inner_repeats))
 
 
 def _two_classes(y: np.ndarray, *parts: np.ndarray) -> bool:
@@ -206,7 +222,32 @@ def evaluate(inputs: Inputs, params: dict[str, Any], seed: int) -> Evaluation:
         raise ValueError(f"seed {inputs.seed}, outer fold {inputs.fold}: the inner area holds no scored hazard ground")
     label, probability = np.concatenate(labels), np.concatenate(probabilities)
     pr_auc = float(average_precision_score(label, probability)) if len(np.unique(label)) == 2 else None
-    return Evaluation(value, captures, pr_auc, len(folds), time.monotonic() - started, empty)
+    return Evaluation(value, captures, pr_auc, len(folds), time.monotonic() - started, empty, [value])
+
+
+def assignment_seeds(inputs: Inputs, first: int = 0) -> list[int]:
+    """The seeds of the ``inputs.inner_repeats`` assignments from k = ``first``; k = 0 is ``SeedSequence([s, o])``."""
+    ks = range(first, first + inputs.inner_repeats)
+    return [inner_seed(inputs.seed, inputs.fold, k if k else None) for k in ks]
+
+
+def score(inputs: Inputs, params: dict[str, Any], first: int = 0) -> Evaluation:
+    """The inner objective of ``params``: the mean over the assignments from k = ``first`` (one: that assignment's).
+
+    Captures and PR AUC are means too; the inner folds scored are the fewest and those without ground the most of
+    any assignment; seconds are the sum.
+    """
+    runs = [evaluate(inputs, params, s) for s in assignment_seeds(inputs, first)]
+    aucs = [r.pr_auc for r in runs if r.pr_auc is not None]
+    return Evaluation(
+        float(np.mean([r.value for r in runs])),
+        [float(np.mean(c)) for c in zip(*(r.captures for r in runs), strict=True)],
+        float(np.mean(aucs)) if aucs else None,
+        min(r.n_folds for r in runs),
+        sum(r.seconds for r in runs),
+        max(r.n_without_ground for r in runs),
+        [r.value for r in runs],
+    )
 
 
 def outer_scores(inputs: Inputs, params: dict[str, Any]) -> dict[str, Any]:
@@ -239,6 +280,7 @@ def _trial_record(trial: optuna.Trial, values: dict[str, Any], evaluation: Evalu
         "pr_auc": evaluation.pr_auc,
         "n_inner_folds": evaluation.n_folds,
         "n_inner_folds_without_ground": evaluation.n_without_ground,
+        "inner_values": evaluation.values,
         "seconds": evaluation.seconds,
     }
 
@@ -252,12 +294,11 @@ def run_study(inputs: Inputs, trials: int, journal: Path, model_index: int) -> d
     study = optuna.create_study(storage=storage, sampler=sampler, direction="maximize")
     zero = TS.trial_zero(inputs.cfg, inputs.model)
     study.enqueue_trial(zero)
-    seed = inner_seed(inputs.seed, inputs.fold)
     done: list[dict[str, Any]] = []
 
     def objective(trial: optuna.Trial) -> float:
         values = TS.SPACES[inputs.model](trial)
-        evaluation = evaluate(inputs, TS.to_params(inputs.model, values), seed)
+        evaluation = score(inputs, TS.to_params(inputs.model, values))
         done.append(_trial_record(trial, values, evaluation))
         return evaluation.value
 
@@ -272,6 +313,7 @@ def run_study(inputs: Inputs, trials: int, journal: Path, model_index: int) -> d
         "fold": inputs.fold,
         "model": inputs.model,
         "inner_design": inputs.inner_design,
+        "inner_repeats": inputs.inner_repeats,
         "trials": done,
         "best": best,
         "outer": outer,
@@ -282,9 +324,13 @@ def run_study(inputs: Inputs, trials: int, journal: Path, model_index: int) -> d
 
 
 def pilot_spread(inputs: Inputs, n: int) -> list[float]:
-    """The defaults' inner objective under ``n`` other inner fold assignments, ``SeedSequence([s, o, k])``."""
+    """The defaults' inner objective under ``n`` other sets of ``inner_repeats`` assignments each.
+
+    Set j (1 .. n) is k = j N .. j N + N - 1, ``SeedSequence([s, o, k])``: disjoint from the objective's k = 0 .. N-1
+    and from each other, so each value is one more draw of the objective itself; for N = 1 they are k = 1 .. n.
+    """
     params = TS.to_params(inputs.model, TS.trial_zero(inputs.cfg, inputs.model))
-    return [evaluate(inputs, params, inner_seed(inputs.seed, inputs.fold, k)).value for k in range(1, n + 1)]
+    return [score(inputs, params, first=j * inputs.inner_repeats).value for j in range(1, n + 1)]
 
 
 def cap_failures(
@@ -304,6 +350,20 @@ def cap_failures(
                 f"({counts.max() / len(training):.1%}), above {share:.0%}"
             )
     return failures
+
+
+def group_shares(groups: np.ndarray, fold: np.ndarray, folds: Iterable[int]) -> dict[str, Any]:
+    """Each outer fold's training rows, largest group and its share; and the outer fold holding the largest group."""
+    groups, fold = np.asarray(groups), np.asarray(fold)
+    rows = []
+    for o in folds:
+        counts = pd.Series(groups[fold != o]).value_counts()
+        largest, n = int(counts.max()) if len(counts) else 0, int(counts.sum())
+        share = largest / n if n else 0.0
+        rows.append({"fold": int(o), "training_rows": n, "largest_group_rows": largest, "share": share})
+    values, counts = np.unique(groups, return_counts=True)
+    largest_fold = int(fold[groups == values[int(np.argmax(counts))]][0]) if len(values) else None
+    return {"folds": rows, "largest_group_fold": largest_fold}
 
 
 def choose(studies: Sequence[dict[str, Any]]) -> str:

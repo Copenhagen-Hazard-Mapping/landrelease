@@ -327,6 +327,8 @@ built not to flatter itself:
 * **The inner folds can hold out regions too** (`--inner regions`). Then the inner test asks the outer one's
   question, and each inner fold's capture counts equally. Blocked inner folds (the default) reward filling gaps
   inside known regions; tuning with the assessment's own spatial partitioning follows Schratz et al. (2019).
+  With few regions one inner assignment is noisy, so the objective can average several (`--inner-repeats`), the
+  same for every trial: repeated cross-validation, which lowers the assignment noise and keeps trials paired.
 * **Trial 0 is the current defaults.** The search is compared with the model in use, never with a weaker one.
 * **Outer folds count equally.** The figure read is the worst fold, beside the mean without the fold that holds the
   largest group. A per-fold cap on hazard ground was dropped: when one group holds a large share of all the ground,

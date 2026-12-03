@@ -17,6 +17,12 @@ Added 2026-12-02 after the pilot (owner): ``inner="regions"`` makes the inner fo
 training rows, in the outer split's seeded balanced assignment, and the inner objective the mean over inner folds of
 each fold's capture; ``"blocks"`` (the default) keeps the first pilot's folds and its pooled objective. A fold whose
 cells hold no hazard ground is left out of the mean and counted; the poisoning test holds for both designs.
+
+Added 2026-12-03 after the second pilots (owner): ``inner_repeats`` N makes the inner objective the mean over N
+seeded inner assignments, k = 0 .. N-1, k = 0 the single assignment's ``SeedSequence([s, o])``; every trial of a
+study uses the same N, so trials stay paired, and N = 1 is the single assignment exactly. The pilot's other
+assignments are N each, disjoint from the objective's and from each other, so for N = 1 they are k = 1 .. n as
+before. ``group_shares`` gives each outer fold's training rows, largest group and share.
 """
 
 from __future__ import annotations
@@ -54,11 +60,11 @@ def prepared(tmp_path_factory):
     return path, cfg, set_dir
 
 
-def _inputs(prepared, model="random_forest", fold=0, inner=None):
+def _inputs(prepared, model="random_forest", fold=0, inner=None, inner_repeats=None):
     path, _, set_dir = prepared
-    if inner is None:
-        return T.load_inputs(path, set_dir, SEED, fold, model)
-    return T.load_inputs(path, set_dir, SEED, fold, model, inner=inner)
+    options = {} if inner is None else {"inner": inner}
+    options |= {} if inner_repeats is None else {"inner_repeats": inner_repeats}
+    return T.load_inputs(path, set_dir, SEED, fold, model, **options)
 
 
 # --------------------------------------------------------------------------- the prepared samples
@@ -214,6 +220,67 @@ def test_the_inner_objective_is_reproducible(prepared):
     assert 0.0 <= a.value <= 1.0
 
 
+# --------------------------------------------------------------------------- repeated inner assignments
+
+
+def _defaults(inputs):
+    return TS.to_params(inputs.model, TS.trial_zero(inputs.cfg, inputs.model))
+
+
+def test_one_inner_repeat_is_the_single_assignment(prepared):
+    inputs = _inputs(prepared, "lightgbm", inner="regions")
+    assert inputs.inner_repeats == 1
+    assert T.assignment_seeds(inputs) == [T.inner_seed(SEED, 0)]
+    single = T.evaluate(inputs, _defaults(inputs), T.inner_seed(SEED, 0))
+    scored = T.score(inputs, _defaults(inputs))
+    assert (scored.value, scored.captures, scored.pr_auc) == (single.value, single.captures, single.pr_auc)
+    assert scored.values == [single.value] and scored.n_folds == single.n_folds
+
+
+@pytest.mark.parametrize("inner", ["regions", "blocks"])
+def test_repeats_average_the_objective_over_their_seeded_assignments(prepared, inner):
+    inputs = _inputs(prepared, "lightgbm", inner=inner, inner_repeats=3)
+    seeds = T.assignment_seeds(inputs)
+    assert seeds == [T.inner_seed(SEED, 0)] + [T.inner_seed(SEED, 0, k) for k in (1, 2)]
+    runs = [T.evaluate(inputs, _defaults(inputs), s) for s in seeds]
+    scored = T.score(inputs, _defaults(inputs))
+    assert scored.values == [r.value for r in runs]
+    assert scored.value == pytest.approx(np.mean([r.value for r in runs]), abs=1e-12)
+    for b, capture in enumerate(scored.captures):
+        assert capture == pytest.approx(np.mean([r.captures[b] for r in runs]), abs=1e-12)
+    assert scored.n_folds == min(r.n_folds for r in runs)
+    assert scored.n_without_ground == max(r.n_without_ground for r in runs)
+
+
+def test_the_pilot_spread_with_repeats_uses_disjoint_sets_of_assignments(prepared):
+    inputs = _inputs(prepared, "lightgbm", inner="regions", inner_repeats=2)
+    assert T.assignment_seeds(inputs, first=2) == [T.inner_seed(SEED, 0, k) for k in (2, 3)]
+    spread = T.pilot_spread(inputs, 2)
+    for value, ks in zip(spread, [(2, 3), (4, 5)], strict=True):
+        runs = [T.evaluate(inputs, _defaults(inputs), T.inner_seed(SEED, 0, k)).value for k in ks]
+        assert value == pytest.approx(np.mean(runs), abs=1e-12)
+    single = _inputs(prepared, "lightgbm", inner="regions")
+    expected = [T.evaluate(single, _defaults(single), T.inner_seed(SEED, 0, k)).value for k in (1, 2)]
+    assert T.pilot_spread(single, 2) == expected
+
+
+def test_a_study_with_repeats_pairs_every_trial_on_the_same_assignments(prepared, tmp_path):
+    inputs = _inputs(prepared, "lightgbm", inner="regions", inner_repeats=2)
+    result = T.run_study(inputs, 2, tmp_path / "r.log", model_index=1)
+    assert result["inner_repeats"] == 2
+    zero = T.score(inputs, _defaults(inputs))
+    assert result["trials"][0]["inner_values"] == zero.values and result["trials"][0]["value"] == zero.value
+    for trial in result["trials"]:
+        assert len(trial["inner_values"]) == 2
+        assert trial["value"] == pytest.approx(np.mean(trial["inner_values"]), abs=1e-12)
+
+
+@pytest.mark.parametrize("bad", [0, -1])
+def test_fewer_than_one_inner_repeat_is_refused(prepared, bad):
+    with pytest.raises(ValueError, match="inner repeats"):
+        _inputs(prepared, inner_repeats=bad)
+
+
 # --------------------------------------------------------------------------- the group cap
 
 
@@ -223,6 +290,17 @@ def test_the_cap_passes_the_synthetic_split_and_names_a_failing_pair():
     failures = T.cap_failures(groups, fold, [0, 1])
     assert len(failures) == 1
     assert "outer fold 1" in failures[0] and "30 of 50 rows" in failures[0]
+
+
+def test_the_group_shares_name_each_outer_folds_counts_and_the_largest_groups_fold():
+    groups = np.array([1] * 30 + list(range(2, 72)))
+    fold = np.array([0] * 50 + [1] * 50)
+    shares = T.group_shares(groups, fold, [0, 1])
+    assert shares["folds"] == [
+        {"fold": 0, "training_rows": 50, "largest_group_rows": 1, "share": 0.02},
+        {"fold": 1, "training_rows": 50, "largest_group_rows": 30, "share": 0.6},
+    ]
+    assert shares["largest_group_fold"] == 0
 
 
 def test_the_synthetic_split_passes_the_cap(prepared):

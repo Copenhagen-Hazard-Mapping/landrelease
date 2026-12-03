@@ -16,7 +16,7 @@ Exposes the pipeline stages as subcommands:
     landrelease repeat   --config configs/default.yaml --seeds 42,1,2 [--legacy | --model-seed-only] [--workers N]
     landrelease repeat-summary --config configs/default.yaml --set <set> [--legacy <set>] [--pair <set> ...]
     landrelease tune     --config configs/default.yaml --seeds 42 --outer-folds 0 --set-name <name> [--pilot]
-                         [--inner blocks|regions] [--model-trials lightgbm=80]
+                         [--inner blocks|regions] [--inner-repeats N] [--max-group-share S] [--model-trials lightgbm=80]
     landrelease tune-summary --config configs/default.yaml --set <tuning set>
 """
 
@@ -30,7 +30,7 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
-from landrelease import __version__
+from landrelease import __version__, records
 from landrelease import evaluation as E
 from landrelease.config import FEATURE_SETS, load_config
 from landrelease.pipeline import Pipeline
@@ -145,6 +145,15 @@ def add_tune_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument("--model-trials", type=_model_trials, default=(), help="a model's own trials, e.g. lightgbm=80")
     p.add_argument(
         "--inner", choices=("blocks", "regions"), default="blocks", help="inner folds by group blocks or by regions"
+    )
+    p.add_argument(
+        "--inner-repeats", type=int, default=1, help="inner assignments the objective averages (owner, 2026-12-03)"
+    )
+    p.add_argument(
+        "--max-group-share",
+        type=float,
+        default=records.MAX_GROUP_SHARE,
+        help="the group cap on each outer training set (default 0.1)",
     )
     p.add_argument("--workers", type=int, default=1)
     p.add_argument("--set-name", required=True)

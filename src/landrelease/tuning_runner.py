@@ -5,7 +5,8 @@
 
     landrelease tune --config RUN.yaml --seeds 42 --outer-folds 0 \\
         --models random_forest,lightgbm --trials 20 --pilot --workers 2 --set-name pilot
-    landrelease tune ... --inner regions --trials 40 --model-trials lightgbm=80 --set-name full_regions
+    landrelease tune ... --inner regions --inner-repeats 5 --max-group-share 0.11 --trials 40 \\
+        --model-trials lightgbm=80 --set-name full_regions
     landrelease tune-summary --config RUN.yaml --set <tuning set folder>
 
 ``python -m landrelease.tuning_runner run`` and ``summary`` are the same two commands (the options are
@@ -17,7 +18,11 @@ area (the search reads every training row, so a reserved region would be tuned o
 every outer training set** (plan 6.11b): a failure prints each failing fold with its counts and exits 1 with nothing
 written. ``--inner`` picks the inner fold design (:data:`landrelease.tuning.INNER_DESIGNS`, default ``blocks``)
 and ``--model-trials`` a model's own trial count over ``--trials``; both are part of the set record, and a record
-written before them reads as ``blocks`` with one count (:data:`RECORD_DEFAULTS`). Then the tasks, at most
+written before them reads as ``blocks`` with one count (:data:`RECORD_DEFAULTS`). Added 2026-12-03 (owner):
+``--inner-repeats`` N averages the inner objective over N assignments (:func:`landrelease.tuning.score`), and
+``--max-group-share`` sets the cap (default :data:`landrelease.records.MAX_GROUP_SHARE`); both are in the set record,
+an older record reads as 1 and 0.1, and the check writes each outer fold's share and the fold holding the largest
+group into the record (``group_cap``), which the summary prints. Then the tasks, at most
 ``--workers`` at once (``repeat_runner.run_tasks``, which records each process's wall time and peak memory): one
 ``prepare`` (:mod:`landrelease.tuning_prepare`), one ``study`` per (seed, outer fold, model) (:mod:`landrelease.tuning`)
 and, with ``--pilot``, one ``full`` per model, the inner objective of the defaults
@@ -39,6 +44,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from landrelease import records
 from landrelease import repeat_runner as RR
 from landrelease import tuning as T
 from landrelease import tuning_prepare as TP
@@ -52,7 +58,12 @@ SET_SCHEMA = "landrelease/tuning_set/1"
 SET_NAME, RESULTS, LOGS = "tuning_set.json", "results", "logs"
 PILOT_ASSIGNMENTS = 10
 #: The request fields a set record written before them lacks, at the values such a set ran with.
-RECORD_DEFAULTS: dict[str, Any] = {"inner": "blocks", "model_trials": {}}
+RECORD_DEFAULTS: dict[str, Any] = {
+    "inner": "blocks",
+    "model_trials": {},
+    "inner_repeats": 1,
+    "max_group_share": records.MAX_GROUP_SHARE,
+}
 
 
 class CapError(ValueError):
@@ -77,13 +88,24 @@ class Request:
     pilot_assignments: int = PILOT_ASSIGNMENTS
     inner: str = "blocks"
     model_trials: tuple[tuple[str, int], ...] = ()
+    inner_repeats: int = 1
+    max_group_share: float | None = None
+
+    @property
+    def group_share(self) -> float:
+        """The cap: ``max_group_share``, else :data:`landrelease.records.MAX_GROUP_SHARE` as it is when asked."""
+        return records.MAX_GROUP_SHARE if self.max_group_share is None else float(self.max_group_share)
 
     def settings_record(self) -> dict[str, Any]:
         """What a rerun must repeat to continue the same set."""
-        fields = ("seeds", "outer_folds", "models", "trials", "pilot", "pilot_assignments", "inner")
+        fields = ("seeds", "outer_folds", "models", "trials", "pilot", "pilot_assignments", "inner", "inner_repeats")
         return {
             k: list(v) if isinstance(v, tuple) else v for k, v in dataclasses.asdict(self).items() if k in fields
-        } | {"settings": dataclasses.asdict(self.settings), "model_trials": dict(self.model_trials)}
+        } | {
+            "settings": dataclasses.asdict(self.settings),
+            "model_trials": dict(self.model_trials),
+            "max_group_share": self.group_share,
+        }
 
 
 def trials_for(request: dict[str, Any], model: str) -> int:
@@ -104,16 +126,25 @@ def full_name(seed: int, fold: int, model: str) -> str:
     return f"full_seed{seed}_fold{fold}_{model}.json"
 
 
+def _check_design(request: Request) -> None:
+    """The inner design, its repeats, the per-model trials and the cap's share."""
+    if request.inner not in T.INNER_DESIGNS:
+        raise ValueError(f"inner fold design {request.inner!r}; one of {', '.join(T.INNER_DESIGNS)}")
+    if request.inner_repeats < 1:
+        raise ValueError(f"inner repeats {request.inner_repeats}: at least 1")
+    if not 0.0 < request.group_share <= 1.0:
+        raise ValueError(f"max group share {request.group_share}: above 0 and at most 1")
+    odd = [f"{m}={n}" for m, n in request.model_trials if m not in request.models or n < 1]
+    if odd:
+        raise ValueError(f"model trials {', '.join(odd)}: each must name a requested model and at least 1 trial")
+
+
 def _check(request: Request, cfg: Config) -> None:
     if not request.seeds:
         raise ValueError("give at least one seed")
     if request.trials < 1 or request.workers < 1:
         raise ValueError("trials and workers must each be at least 1")
-    if request.inner not in T.INNER_DESIGNS:
-        raise ValueError(f"inner fold design {request.inner!r}; one of {', '.join(T.INNER_DESIGNS)}")
-    odd = [f"{m}={n}" for m, n in request.model_trials if m not in request.models or n < 1]
-    if odd:
-        raise ValueError(f"model trials {', '.join(odd)}: each must name a requested model and at least 1 trial")
+    _check_design(request)
     if cfg.evaluation.study_areas:
         raise ValueError(
             "the config declares study areas; the search reads every training row, so it refuses rather than tune "
@@ -129,11 +160,14 @@ def _check(request: Request, cfg: Config) -> None:
         raise ValueError(f"outer fold(s) {outside} outside 0..{request.settings.n_folds - 1}")
 
 
-def _cap(cfg: Config, request: Request) -> None:
+def _cap(cfg: Config, request: Request) -> dict[str, Any]:
+    """Raise :class:`CapError` when an outer training set breaks the cap; else each fold's share, for the record."""
     rows, split = TP.outer_split(cfg, request.settings)
-    failures = T.cap_failures(rows.groups, split.fold_of(rows.groups), request.outer_folds)
+    fold = split.fold_of(rows.groups)
+    failures = T.cap_failures(rows.groups, fold, request.outer_folds, request.group_share)
     if failures:
         raise CapError(failures)
+    return T.group_shares(rows.groups, fold, request.outer_folds)
 
 
 def _open_set(cfg: Config, request: Request) -> Path:
@@ -189,10 +223,10 @@ def run_set(request: Request) -> Path:
     """Check the request, then run the set's missing tasks; returns the set's folder."""
     cfg = load_config(request.config)
     _check(request, cfg)
-    _cap(cfg, request)
+    shares = _cap(cfg, request)
     set_dir = _open_set(cfg, request)
     started = time.monotonic()
-    record = {"schema": SET_SCHEMA, "request": request.settings_record(), "complete": False}
+    record = {"schema": SET_SCHEMA, "request": request.settings_record(), "complete": False, "group_cap": shares}
     if not (set_dir / SET_NAME).exists():
         T.write_json(record | {"tasks": []}, set_dir / SET_NAME)
     finished = RR.run_tasks(_tasks(request, set_dir), request.workers, set_dir / LOGS)
@@ -212,9 +246,15 @@ def _task_request(set_dir: Path) -> dict[str, Any]:
     return json.loads((set_dir / SET_NAME).read_text())["request"]
 
 
+def _inputs(args: argparse.Namespace, request: dict[str, Any], full: bool = False) -> T.Inputs:
+    known = RECORD_DEFAULTS | request
+    return T.load_inputs(
+        args.config, args.set, args.seed, args.fold, args.model, full, known["inner"], known["inner_repeats"]
+    )
+
+
 def _study_task(args: argparse.Namespace, request: dict[str, Any]) -> None:
-    inner = (RECORD_DEFAULTS | request)["inner"]
-    inputs = T.load_inputs(args.config, args.set, args.seed, args.fold, args.model, inner=inner)
+    inputs = _inputs(args, request)
     index = request["models"].index(args.model)
     journal = args.set / RESULTS / f"journal_seed{args.seed}_fold{args.fold}_{args.model}.log"
     result = T.run_study(inputs, trials_for(request, args.model), journal, index)
@@ -224,12 +264,9 @@ def _study_task(args: argparse.Namespace, request: dict[str, Any]) -> None:
 
 
 def _full_task(args: argparse.Namespace, request: dict[str, Any]) -> None:
-    inner = (RECORD_DEFAULTS | request)["inner"]
-    sampled = T.load_inputs(args.config, args.set, args.seed, args.fold, args.model, inner=inner)
-    full = T.load_inputs(args.config, args.set, args.seed, args.fold, args.model, full=True, inner=inner)
+    sampled, full = _inputs(args, request), _inputs(args, request, full=True)
     params = TS.to_params(args.model, TS.trial_zero(sampled.cfg, args.model))
-    seed = T.inner_seed(args.seed, args.fold)
-    a, b = T.evaluate(sampled, params, seed), T.evaluate(full, params, seed)
+    a, b = T.score(sampled, params), T.score(full, params)
     document = {"subsample": a.value, "full": b.value, "subsample_captures": a.captures, "full_captures": b.captures}
     document |= {"n_subsample_cells": len(sampled.inner.cell), "n_full_cells": len(full.inner.cell)}
     T.write_json(
@@ -290,6 +327,8 @@ def _request(args: argparse.Namespace) -> Request:
         settings,
         inner=args.inner,
         model_trials=tuple(args.model_trials),
+        inner_repeats=args.inner_repeats,
+        max_group_share=args.max_group_share,
     )
 
 

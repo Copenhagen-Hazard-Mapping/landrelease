@@ -13,6 +13,12 @@ Added 2026-12-02 after the pilot (owner): ``--inner regions|blocks`` (default bl
 in the set record, and a record written before them reads as blocks with one trial count, so the first pilot set
 stays readable and resumable; the summary prints the inner design, each study's best values beside trial 0's, the
 inner folds left out without hazard ground, and the machine's memory in GB with GiB beside it.
+
+Added 2026-12-03 after the second pilots (owner): ``--inner-repeats`` (default 1) and ``--max-group-share`` (default
+0.1, :data:`landrelease.records.MAX_GROUP_SHARE`) travel in the set record, and a record written before them reads as
+1 and 0.1; the cap check writes each outer fold's training rows, largest group and share, and the fold holding the
+largest group, into the set record, and the summary prints them; the summary prints the decision figures
+(:mod:`landrelease.tuning_decision`).
 """
 
 from __future__ import annotations
@@ -147,6 +153,9 @@ def test_a_record_written_before_the_inner_design_reads_as_blocks(pilot):
         ({"inner": "cells"}, "inner"),
         ({"model_trials": (("catboost", 2),)}, "trials"),
         ({"model_trials": (("lightgbm", 0),)}, "trials"),
+        ({"inner_repeats": 0}, "inner repeats"),
+        ({"max_group_share": 0.0}, "group share"),
+        ({"max_group_share": 1.5}, "group share"),
     ],
 )
 def test_an_unusable_inner_design_or_trial_count_is_refused(pilot, changes, message):
@@ -170,6 +179,65 @@ def test_a_region_set_runs_each_model_with_its_own_trial_count(pilot):
     lines = TSUM.pilot_lines(set_dir)
     assert "inner folds: regions" in lines[0]
     assert any(line.startswith("  inner folds per trial: scored ") for line in lines)
+
+
+def test_the_set_record_holds_the_repeats_the_cap_and_each_folds_share(pilot):
+    _, _, set_dir = pilot
+    record = json.loads((set_dir / TR.SET_NAME).read_text())
+    assert record["request"]["inner_repeats"] == 1 and record["request"]["max_group_share"] == records.MAX_GROUP_SHARE
+    (fold,) = record["group_cap"]["folds"]
+    assert fold["fold"] == 0 and fold["share"] == fold["largest_group_rows"] / fold["training_rows"]
+    assert fold["share"] <= records.MAX_GROUP_SHARE and record["group_cap"]["largest_group_fold"] in range(N_OUTER)
+    lines = TSUM.pilot_lines(set_dir)
+    assert "inner folds: blocks, 1 inner assignment per trial" in lines[0]
+    cap = f"group cap {records.MAX_GROUP_SHARE:g} of the outer training rows: outer fold 0 "
+    assert f"{cap}{fold['largest_group_rows']} of {fold['training_rows']} rows ({fold['share']:.4f})" in lines
+    assert f"largest group (by rows) in outer fold {record['group_cap']['largest_group_fold']}" in lines
+    assert any(line.startswith("  decision, all pairs: ") and "needs at least 2 outer folds" in line for line in lines)
+
+
+def test_an_older_record_reads_as_one_repeat_and_the_cap_of_one_tenth(pilot):
+    path, _, set_dir = pilot
+    record = json.loads((set_dir / TR.SET_NAME).read_text())
+    for key in ("inner_repeats", "max_group_share"):
+        del record["request"][key]
+    del record["group_cap"]
+    (set_dir / TR.SET_NAME).write_text(json.dumps(record))
+    lines = TSUM.pilot_lines(set_dir)
+    assert "1 inner assignment per trial" in lines[0]
+    assert "group cap 0.1 of the outer training rows: shares not recorded" in lines
+    assert "largest group (by rows): not recorded" in lines
+    TR.run_set(_request(path, "pilot"))
+    assert json.loads((set_dir / TR.SET_NAME).read_text())["complete"]
+
+
+def test_the_max_group_share_is_the_cap(pilot):
+    path, cfg, set_dir = pilot
+    share = json.loads((set_dir / TR.SET_NAME).read_text())["group_cap"]["folds"][0]["share"]
+    with pytest.raises(TR.CapError) as refused:
+        TR.run_set(_request(path, "below_share", max_group_share=share - 1e-6))
+    assert any(line.startswith("outer fold 0:") for line in refused.value.lines)
+    assert not (TR.tuning_dir(cfg) / "below_share").exists()
+    at = TR.run_set(_request(path, "at_share", max_group_share=share, models=("lightgbm",), trials=1, pilot=False))
+    assert json.loads((at / TR.SET_NAME).read_text())["request"]["max_group_share"] == share
+
+
+def test_a_set_with_repeats_and_two_folds_prints_both_versions_of_the_decision(pilot):
+    path, _, _ = pilot
+    request = _request(
+        path, "repeats", inner="regions", inner_repeats=2, outer_folds=(0, 1), models=("lightgbm",), pilot=False
+    )
+    set_dir = TR.run_set(request)
+    record = json.loads((set_dir / TR.SET_NAME).read_text())
+    assert record["complete"] and record["request"]["inner_repeats"] == 2
+    for fold in (0, 1):
+        study = _results(set_dir)[TR.study_name(42, fold, "lightgbm")]
+        assert study["inner_repeats"] == 2 and all(len(t["inner_values"]) == 2 for t in study["trials"])
+    lines = TSUM.pilot_lines(set_dir)
+    assert "inner folds: regions, 2 inner assignments per trial" in lines[0]
+    assert any(line.startswith("  decision, all pairs: mean ") and "over 2 folds" in line for line in lines)
+    assert any(line.startswith("  decision, without seed 42, outer fold 0: ") for line in lines)
+    assert any(line.startswith("  decision, all pairs: median of the best values over 2 studies: ") for line in lines)
 
 
 def test_an_existing_set_with_other_settings_is_refused(pilot):
@@ -280,6 +348,17 @@ def test_landrelease_tune_parses_the_inner_design_and_the_trials_per_model():
     assert args.inner == "regions" and args.model_trials == (("lightgbm", 80),)
     assert TR._request(args).model_trials == (("lightgbm", 80),) and TR._request(args).inner == "regions"
     for bad in (["--inner", "cells"], ["--model-trials", "lightgbm"], ["--model-trials", "lightgbm=many"]):
+        with pytest.raises(SystemExit):
+            cli.build_parser().parse_args(base + bad)
+
+
+def test_landrelease_tune_parses_the_inner_repeats_and_the_max_group_share():
+    base = ["tune", "--config", "run.yaml", "--seeds", "42", "--outer-folds", "0", "--set-name", "x"]
+    args = cli.build_parser().parse_args(base)
+    assert args.inner_repeats == 1 and args.max_group_share == records.MAX_GROUP_SHARE
+    args = cli.build_parser().parse_args(base + ["--inner-repeats", "5", "--max-group-share", "0.11"])
+    assert (TR._request(args).inner_repeats, TR._request(args).max_group_share) == (5, 0.11)
+    for bad in (["--inner-repeats", "many"], ["--max-group-share", "a tenth"]):
         with pytest.raises(SystemExit):
             cli.build_parser().parse_args(base + bad)
 

@@ -700,6 +700,7 @@ landrelease/
 │   ├── tuning.py               # one study: inner folds, the capture objective, Optuna, the held-out fold's score
 │   ├── tuning_runner.py        # `landrelease tune`: one subprocess per study, the set record
 │   ├── tuning_summary.py       # the pilot's reading: spreads, best - trial 0, sample against full area, memory
+│   ├── tuning_decision.py      # a set's decision figures: paired difference per outer fold, the rule, the median
 │   ├── audit.py                # recomputes oof_metrics.json from the artefacts alone
 │   ├── score_check.py          # two runs' per-row scores compared, one model at a time, rows matched by key
 │   ├── input_paths.py          # two differing recorded input paths: another notation, or another directory

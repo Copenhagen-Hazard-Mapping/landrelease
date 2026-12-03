@@ -13,6 +13,10 @@ design in the head line; per model the inner folds scored per trial and those le
 from before the count print none); per study the best values beside trial 0's, hyperparameter values only. Then the
 model the inner values choose per (seed, outer fold), and the processes' peak memory with the ``--workers`` it allows.
 Memory is in GB of 10^9 bytes, as the peaks; the machine's is printed in GiB beside it, the unit its size is sold in.
+Added 2026-12-03 (owner): the inner assignments per trial in the head line; the group cap with each outer fold's
+training rows, largest group and share, and the fold holding the largest group (sets from before print "not
+recorded"); per model the decision figures (:mod:`landrelease.tuning_decision`), over all pairs and without the pair
+inspected in the pilots.
 """
 
 from __future__ import annotations
@@ -26,6 +30,7 @@ from typing import Any
 
 from landrelease import repeat_runner as RR
 from landrelease import tuning as T
+from landrelease import tuning_decision as TD
 from landrelease import tuning_runner as TR
 from landrelease import tuning_spaces as TS
 
@@ -41,9 +46,7 @@ def _f(value: float | None, sign: bool = False) -> str:
     return f"{value:+.4f}" if sign else f"{value:.4f}"
 
 
-def value_text(value: Any) -> str:
-    """A parameter value as the summary prints it: floats to 4 significant digits, everything else as it is."""
-    return f"{value:.4g}" if isinstance(value, float) else str(value)
+value_text = TD.value_text
 
 
 def _sd(values: list[float]) -> float:
@@ -132,6 +135,17 @@ def _parameter_lines(studies: list[dict[str, Any]]) -> list[str]:
     return lines
 
 
+def _cap_lines(share: float, cap: dict[str, Any] | None) -> list[str]:
+    head = f"group cap {share:g} of the outer training rows: "
+    if not cap:
+        return [f"{head}shares not recorded", "largest group (by rows): not recorded"]
+    lines = [
+        f"{head}outer fold {f['fold']} {f['largest_group_rows']} of {f['training_rows']} rows ({f['share']:.4f})"
+        for f in cap["folds"]
+    ]
+    return [*lines, f"largest group (by rows) in outer fold {cap['largest_group_fold']}"]
+
+
 def _choice_line(studies: list[dict[str, Any]]) -> str:
     by_pair: dict[tuple[int, int], list[dict[str, Any]]] = {}
     for s in studies:
@@ -164,13 +178,17 @@ def pilot_lines(set_dir: Path) -> list[str]:
     record, results = _load(set_dir)
     request = record["request"]
     studies = [r for name, r in results.items() if name.startswith("study_")]
-    inner = (TR.RECORD_DEFAULTS | request)["inner"]
+    known = TR.RECORD_DEFAULTS | request
+    repeats = int(known["inner_repeats"])
+    assignments = f"{repeats} inner assignment{'s' if repeats > 1 else ''} per trial"
     lines = [
         (
-            f"tuning set: {len(studies)} stud(ies) of {len(request['models'])} model(s); inner folds: {inner}; "
-            f"complete {'yes' if record['complete'] else 'no'}"
-        )
+            f"tuning set: {len(studies)} stud(ies) of {len(request['models'])} model(s); inner folds: "
+            f"{known['inner']}, {assignments}; complete {'yes' if record['complete'] else 'no'}"
+        ),
+        *_cap_lines(known["max_group_share"], record.get("group_cap")),
     ]
+    largest = (record.get("group_cap") or {}).get("largest_group_fold")
     for model in request["models"]:
         own = sorted((s for s in studies if s["model"] == model), key=lambda s: (s["seed"], s["fold"]))
         if not own:
@@ -182,4 +200,5 @@ def pilot_lines(set_dir: Path) -> list[str]:
         lines += _outer_lines(own)
         lines += _bound_lines(model, own)
         lines += _parameter_lines(own)
+        lines += TD.set_lines(model, own, largest)
     return [*lines, _choice_line(studies), *_memory_lines(record["tasks"])]
