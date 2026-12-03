@@ -4,12 +4,17 @@
 """One study of the nested search: a model, a search seed and an outer fold (plan sections 6.0 and 6.1).
 
 - **Outer training rows** are those whose group is not in the held-out fold (:mod:`landrelease.outer_regions`).
-- **Inner folds** are the seeded balanced assignment of their groups (seed ``SeedSequence([s, o])``,
-  ``evaluation.n_splits`` folds), with the block buffer around each inner test fold, as ``evaluation.fit_folds``
-  trains; a fold whose training or test half holds one class only is skipped, as there.
+- **Inner folds** (:data:`INNER_DESIGNS`), seed ``SeedSequence([s, o])``, ``evaluation.n_splits`` folds, with the
+  block buffer around each inner test fold, as ``evaluation.fit_folds`` trains; a fold whose training or test half
+  holds one class only is skipped, as there.
+  - ``blocks`` (the default; the first pilot): the seeded balanced assignment of the cross-validation groups.
+  - ``regions`` (owner, 2026-12-02): the same assignment of the outer split's grid regions, so every inner fold holds
+    whole regions, as the outer folds do, and the inner test asks the outer one's question: a new region.
 - **Inner objective:** each inner fold's model scores the cells of the inner sample whose group it held out
-  (:mod:`landrelease.tuning_prepare`); the objective is the mean capture at the four budgets over the scored cells
-  (:mod:`landrelease.cell_sample`). Nothing of the held-out fold enters: no row, no cell, no ground, and every
+  (:mod:`landrelease.tuning_prepare`); the capture at the four budgets (:mod:`landrelease.cell_sample`) is pooled over
+  all scored cells under ``blocks``, and under ``regions`` taken per inner fold over its own cells and averaged over
+  the folds, as the outer score is per region fold. A fold whose cells hold no hazard ground has no capture: it is
+  left out of the mean and counted. Nothing of the held-out fold enters: no row, no cell, no ground, and every
   imputer, scaler or encoder is fitted inside the inner fold (``models.Model.fit``).
 - **The study** is Optuna's TPE (seed ``SeedSequence([s, o, model index])``), sequential, the model on one core;
   **trial 0 is the current defaults** (:func:`landrelease.tuning_spaces.trial_zero`). The best trial is the highest
@@ -39,8 +44,8 @@ except ImportError as missing:  # pragma: no cover - the optional extra is insta
     raise ImportError("the nested search needs the optional 'tuning' extra (Optuna)") from missing
 
 from landrelease import cell_sample as CS
+from landrelease import oof_metrics, records, repeats
 from landrelease import outer_regions as OR
-from landrelease import records, repeats
 from landrelease import tuning_prepare as TP
 from landrelease import tuning_spaces as TS
 from landrelease.config import Config, load_config
@@ -49,6 +54,9 @@ from landrelease.pipeline import Pipeline
 from landrelease.sampling import LABEL_COL
 
 log = logging.getLogger(__name__)
+
+#: The inner fold designs: by cross-validation group (the default) or by the outer split's regions.
+INNER_DESIGNS = ("blocks", "regions")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -66,6 +74,8 @@ class Inputs:
     inner_X: pd.DataFrame
     outer: CS.CellSample
     outer_X: pd.DataFrame
+    inner_design: str = "blocks"
+    region: np.ndarray | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -82,6 +92,7 @@ class Evaluation:
     pr_auc: float | None
     n_folds: int
     seconds: float
+    n_without_ground: int = 0
 
 
 def quiet_optuna() -> None:
@@ -99,17 +110,22 @@ def sampler_seed(seed: int, fold: int, model_index: int) -> int:
     return int(np.random.SeedSequence([int(seed), int(fold), int(model_index)]).generate_state(1)[0])
 
 
-def load_inputs(config: Path, set_dir: Path, seed: int, fold: int, model: str, full: bool = False) -> Inputs:
-    """A study's inputs; ``full`` takes the whole inner area at weight 1 instead of the prepared sample."""
+def load_inputs(
+    config: Path, set_dir: Path, seed: int, fold: int, model: str, full: bool = False, inner: str = "blocks"
+) -> Inputs:
+    """A study's inputs under the ``inner`` fold design; ``full`` takes the whole inner area at weight 1."""
+    if inner not in INNER_DESIGNS:
+        raise ValueError(f"inner fold design {inner!r}; one of {', '.join(INNER_DESIGNS)}")
     cfg = repeats.repeat_config(load_config(config), repeats.SEEDED, seed, [model])
     repeats.require_samples(cfg, set_dir)
     rows = repeats.training_rows(Pipeline(cfg))
     split = OR.OuterSplit.read(set_dir / TP.SHARED / TP.SPLIT)
     row_fold = split.fold_of(rows.groups)
-    inner, inner_X = TP.full_inner(cfg, set_dir, fold) if full else TP.read_sample(set_dir, TP.INNER, seed, fold)
+    sample, inner_X = TP.full_inner(cfg, set_dir, fold) if full else TP.read_sample(set_dir, TP.INNER, seed, fold)
     outer, outer_X = TP.read_sample(set_dir, TP.OUTER, seed, fold)
     train, test = np.flatnonzero((row_fold != fold) & (row_fold != OR.NO_FOLD)), np.flatnonzero(row_fold == fold)
-    return Inputs(cfg, model, int(seed), int(fold), rows, train, test, inner, inner_X, outer, outer_X)
+    region = split.region_of_group.reindex(rows.groups).to_numpy(dtype=np.int64)
+    return Inputs(cfg, model, int(seed), int(fold), rows, train, test, sample, inner_X, outer, outer_X, inner, region)
 
 
 def _two_classes(y: np.ndarray, *parts: np.ndarray) -> bool:
@@ -124,12 +140,13 @@ def _buffered(inputs: Inputs, train: np.ndarray, test: np.ndarray) -> np.ndarray
 
 
 def inner_folds(inputs: Inputs, seed: int) -> list[InnerFold]:
-    """The scored inner folds of the outer training rows, buffered; ``seed`` orders the groups."""
-    groups, y = inputs.rows.groups, inputs.rows.clean[LABEL_COL].to_numpy()
+    """The scored inner folds of the outer training rows, buffered; ``seed`` orders the groups or the regions."""
+    units = inputs.region if inputs.inner_design == "regions" else inputs.rows.groups
+    y = inputs.rows.clean[LABEL_COL].to_numpy()
     sub = inputs.outer_train
-    n_splits = max(2, min(int(inputs.cfg.evaluation.n_splits), len(np.unique(groups[sub]))))
+    n_splits = max(2, min(int(inputs.cfg.evaluation.n_splits), len(np.unique(units[sub]))))
     out = []
-    for number, (tr, te) in enumerate(split_indices(groups[sub], y[sub], n_splits, seed)):
+    for number, (tr, te) in enumerate(split_indices(units[sub], y[sub], n_splits, seed)):
         train, test = sub[tr], sub[te]
         if not _two_classes(y, train, test):
             continue
@@ -146,6 +163,27 @@ def _fit(inputs: Inputs, params: dict[str, Any], train: np.ndarray):
     return model
 
 
+def inner_objective(
+    scores: np.ndarray, held: np.ndarray, sample: CS.CellSample, design: str
+) -> tuple[float | None, list, int]:
+    """The objective, its captures and the inner folds without hazard ground among their cells.
+
+    ``held`` is the number of the inner fold that scored each cell of ``sample`` (-1: none). ``blocks`` pools every
+    scored cell; ``regions`` averages the folds' own captures over the folds with ground.
+    """
+    per_fold = {f: CS.capture(scores[held == f], sample.subset(held == f)) for f in np.unique(held[held >= 0])}
+    with_ground = [c for c in per_fold.values() if CS.objective(c) is not None]
+    empty = len(per_fold) - len(with_ground)
+    if design == "regions":
+        if not with_ground:
+            return None, [None] * len(oof_metrics.BUDGETS), empty
+        captures = [float(np.mean(c)) for c in zip(*with_ground, strict=True)]
+        return CS.objective(captures), captures, empty
+    scored = held >= 0
+    captures = CS.capture(scores[scored], sample.subset(scored))
+    return CS.objective(captures), captures, empty
+
+
 def evaluate(inputs: Inputs, params: dict[str, Any], seed: int) -> Evaluation:
     """The inner objective of ``params`` under the inner folds of ``seed``."""
     started = time.monotonic()
@@ -153,6 +191,7 @@ def evaluate(inputs: Inputs, params: dict[str, Any], seed: int) -> Evaluation:
     X, y = inputs.rows.clean[columns], inputs.rows.clean[LABEL_COL].to_numpy()
     folds = inner_folds(inputs, seed)
     scores = np.full(len(inputs.inner.cell), np.nan)
+    held_by = np.full(len(inputs.inner.cell), -1, dtype=np.int64)
     labels, probabilities = [], []
     for fold in folds:
         model = _fit(inputs, params, fold.train)
@@ -161,14 +200,13 @@ def evaluate(inputs: Inputs, params: dict[str, Any], seed: int) -> Evaluation:
         held = np.isin(inputs.inner.group, np.unique(inputs.rows.groups[fold.test]))
         if held.any():
             scores[held] = model.positive_proba(inputs.inner_X.iloc[np.flatnonzero(held)][columns])
-    scored = np.isfinite(scores)
-    captures = CS.capture(scores[scored], inputs.inner.subset(scored))
-    value = CS.objective(captures)
+            held_by[held] = fold.number
+    value, captures, empty = inner_objective(scores, held_by, inputs.inner, inputs.inner_design)
     if value is None:
         raise ValueError(f"seed {inputs.seed}, outer fold {inputs.fold}: the inner area holds no scored hazard ground")
     label, probability = np.concatenate(labels), np.concatenate(probabilities)
     pr_auc = float(average_precision_score(label, probability)) if len(np.unique(label)) == 2 else None
-    return Evaluation(value, captures, pr_auc, len(folds), time.monotonic() - started)
+    return Evaluation(value, captures, pr_auc, len(folds), time.monotonic() - started, empty)
 
 
 def outer_scores(inputs: Inputs, params: dict[str, Any]) -> dict[str, Any]:
@@ -200,6 +238,7 @@ def _trial_record(trial: optuna.Trial, values: dict[str, Any], evaluation: Evalu
         "captures": evaluation.captures,
         "pr_auc": evaluation.pr_auc,
         "n_inner_folds": evaluation.n_folds,
+        "n_inner_folds_without_ground": evaluation.n_without_ground,
         "seconds": evaluation.seconds,
     }
 
@@ -232,6 +271,7 @@ def run_study(inputs: Inputs, trials: int, journal: Path, model_index: int) -> d
         "seed": inputs.seed,
         "fold": inputs.fold,
         "model": inputs.model,
+        "inner_design": inputs.inner_design,
         "trials": done,
         "best": best,
         "outer": outer,

@@ -8,8 +8,11 @@ several); the defaults' inner objective under the other inner fold assignments, 
 trial 0 is above twice that sd (if not, the tuning signal on that fold does not rise above the inner split's own
 noise); seconds per trial; the sample against the whole inner area (accepted when the difference is below a quarter
 of the assignments' sd); the held-out fold, defaults against best; and per study the best values on a bound of their
-space (``tuning_spaces.on_bound``), a hint that the range may need widening. Then the model the inner values choose
-per (seed, outer fold), and the processes' peak memory with the ``--workers`` it allows.
+space (``tuning_spaces.on_bound``), a hint that the range may need widening. Added 2026-12-02 (owner): the inner fold
+design in the head line; per model the inner folds scored per trial and those left out without hazard ground (sets
+from before the count print none); per study the best values beside trial 0's, hyperparameter values only. Then the
+model the inner values choose per (seed, outer fold), and the processes' peak memory with the ``--workers`` it allows.
+Memory is in GB of 10^9 bytes, as the peaks; the machine's is printed in GiB beside it, the unit its size is sold in.
 """
 
 from __future__ import annotations
@@ -27,6 +30,7 @@ from landrelease import tuning_runner as TR
 from landrelease import tuning_spaces as TS
 
 GB = 1e9
+GIB = 2**30
 #: Kept for the system and the parent process (owner, 2026-11-25).
 RESERVED_GB = 8.0
 
@@ -35,6 +39,11 @@ def _f(value: float | None, sign: bool = False) -> str:
     if value is None:
         return "none"
     return f"{value:+.4f}" if sign else f"{value:.4f}"
+
+
+def value_text(value: Any) -> str:
+    """A parameter value as the summary prints it: floats to 4 significant digits, everything else as it is."""
+    return f"{value:.4g}" if isinstance(value, float) else str(value)
 
 
 def _sd(values: list[float]) -> float:
@@ -67,7 +76,18 @@ def _study_lines(model: str, studies: list[dict[str, Any]]) -> list[str]:
             f"  defaults under {len(spreads[0])} other inner assignments: sd {sd:.4f}, range {width:.4f}; "
             f"best - trial 0 above twice that sd: {'yes' if gain > 2 * sd else 'no'}"
         )
-    return lines
+    return lines + _fold_lines(studies)
+
+
+def _fold_lines(studies: list[dict[str, Any]]) -> list[str]:
+    trials = [t for s in studies for t in s["trials"] if "n_inner_folds_without_ground" in t]
+    if not trials:
+        return []
+    scored = [t["n_inner_folds"] for t in trials]
+    empty = max(t["n_inner_folds_without_ground"] for t in trials)
+    return [
+        f"  inner folds per trial: scored {min(scored)}-{max(scored)}; left out without hazard ground: up to {empty}"
+    ]
 
 
 def _full_line(full: dict[str, Any], study: dict[str, Any]) -> str:
@@ -103,6 +123,15 @@ def _bound_lines(model: str, studies: list[dict[str, Any]]) -> list[str]:
     return lines
 
 
+def _parameter_lines(studies: list[dict[str, Any]]) -> list[str]:
+    lines = []
+    for s in studies:
+        zero, best = s["trials"][0]["values"], s["best"]["values"]
+        pairs = ", ".join(f"{k} {value_text(zero[k])} -> {value_text(best.get(k))}" for k in zero)
+        lines.append(f"  trial 0 -> best, held-out fold {s['fold']}, seed {s['seed']}: {pairs}")
+    return lines
+
+
 def _choice_line(studies: list[dict[str, Any]]) -> str:
     by_pair: dict[tuple[int, int], list[dict[str, Any]]] = {}
     for s in studies:
@@ -118,12 +147,15 @@ def _memory_lines(tasks: list[dict[str, Any]]) -> list[str]:
     lines = RR.peak_lines(tasks)
     largest = max((t["peak_bytes"] for t in tasks if t["task"] == "study"), default=0)
     try:
-        machine = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / GB
+        machine = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
     except (ValueError, OSError):  # pragma: no cover - a platform without these names
         return lines
     if largest:
-        workers = min(os.cpu_count() or 1, int((machine - RESERVED_GB) / (largest / GB)))
-        lines.append(f"--workers for studies at {machine:.0f} GB, {RESERVED_GB:.0f} GB kept: {max(workers, 1)}")
+        workers = min(os.cpu_count() or 1, int((machine / GB - RESERVED_GB) / (largest / GB)))
+        lines.append(
+            f"--workers for studies at {machine / GB:.1f} GB ({machine / GIB:.1f} GiB; GB = 10^9 bytes, as the peaks), "
+            f"{RESERVED_GB:.0f} GB kept: {max(workers, 1)}"
+        )
     return lines
 
 
@@ -132,10 +164,11 @@ def pilot_lines(set_dir: Path) -> list[str]:
     record, results = _load(set_dir)
     request = record["request"]
     studies = [r for name, r in results.items() if name.startswith("study_")]
+    inner = (TR.RECORD_DEFAULTS | request)["inner"]
     lines = [
         (
-            f"tuning set: {len(studies)} stud(ies) of {len(request['models'])} model(s); complete "
-            f"{'yes' if record['complete'] else 'no'}"
+            f"tuning set: {len(studies)} stud(ies) of {len(request['models'])} model(s); inner folds: {inner}; "
+            f"complete {'yes' if record['complete'] else 'no'}"
         )
     ]
     for model in request["models"]:
@@ -148,4 +181,5 @@ def pilot_lines(set_dir: Path) -> list[str]:
         lines += [_full_line(fulls[0], own[0])] if fulls else []
         lines += _outer_lines(own)
         lines += _bound_lines(model, own)
+        lines += _parameter_lines(own)
     return [*lines, _choice_line(studies), *_memory_lines(record["tasks"])]

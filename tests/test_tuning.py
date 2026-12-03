@@ -12,6 +12,11 @@ Written before :mod:`landrelease.tuning_prepare` and :mod:`landrelease.tuning`. 
 - the group cap is checked on every outer training set before anything is trained, and names the pair and counts;
 - a study is reproducible, its trial 0 is the current defaults, and its outer score is computed on the held-out fold;
 - the model choice uses inner values only; a third model with a toy space runs through the harness unchanged.
+
+Added 2026-12-02 after the pilot (owner): ``inner="regions"`` makes the inner folds whole grid regions of the outer
+training rows, in the outer split's seeded balanced assignment, and the inner objective the mean over inner folds of
+each fold's capture; ``"blocks"`` (the default) keeps the first pilot's folds and its pooled objective. A fold whose
+cells hold no hazard ground is left out of the mean and counted; the poisoning test holds for both designs.
 """
 
 from __future__ import annotations
@@ -27,6 +32,8 @@ from optuna.distributions import FloatDistribution
 from tuning_fixtures import KM, N_OUTER, OUTER_SEED, build_run
 
 from landrelease import cell_features as CF
+from landrelease import cell_sample as CS
+from landrelease import folds as F
 from landrelease import outer_regions as OR
 from landrelease import tuning as T
 from landrelease import tuning_prepare as TP
@@ -47,9 +54,11 @@ def prepared(tmp_path_factory):
     return path, cfg, set_dir
 
 
-def _inputs(prepared, model="random_forest", fold=0):
+def _inputs(prepared, model="random_forest", fold=0, inner=None):
     path, _, set_dir = prepared
-    return T.load_inputs(path, set_dir, SEED, fold, model)
+    if inner is None:
+        return T.load_inputs(path, set_dir, SEED, fold, model)
+    return T.load_inputs(path, set_dir, SEED, fold, model, inner=inner)
 
 
 # --------------------------------------------------------------------------- the prepared samples
@@ -112,9 +121,9 @@ def _poisoned(inputs: T.Inputs) -> T.Inputs:
     return dataclasses.replace(inputs, rows=rows, outer_X=outer_X)
 
 
-@pytest.mark.parametrize("model", ["random_forest", "lightgbm"])
-def test_no_outer_test_row_or_cell_reaches_the_inner_objective(prepared, model):
-    inputs = _inputs(prepared, model)
+@pytest.mark.parametrize("model, inner", [("random_forest", "blocks"), ("lightgbm", "blocks"), ("lightgbm", "regions")])
+def test_no_outer_test_row_or_cell_reaches_the_inner_objective(prepared, model, inner):
+    inputs = _inputs(prepared, model, inner=inner)
     params = TS.to_params(model, TS.trial_zero(inputs.cfg, model))
     clean = T.evaluate(inputs, params, T.inner_seed(SEED, 0))
     dirty = T.evaluate(_poisoned(inputs), params, T.inner_seed(SEED, 0))
@@ -131,6 +140,69 @@ def test_the_inner_folds_split_the_outer_training_rows_only(prepared):
         assert not (set(fold.train.tolist()) | set(fold.test.tolist())) & outer_test
     tested = np.concatenate([f.test for f in folds])
     assert len(np.unique(tested)) == len(tested)
+
+
+def test_the_inner_design_defaults_to_blocks_and_regions_are_the_outer_splits(prepared):
+    blocks, regions = _inputs(prepared), _inputs(prepared, inner="regions")
+    assert blocks.inner_design == "blocks" and regions.inner_design == "regions"
+    split = OR.OuterSplit.read(prepared[2] / TP.SHARED / TP.SPLIT)
+    expected = split.region_of_group.reindex(regions.rows.groups).to_numpy()
+    assert np.array_equal(regions.region, expected)
+    with pytest.raises(ValueError, match="inner"):
+        _inputs(prepared, inner="cells")
+
+
+def test_region_inner_folds_hold_whole_regions_in_the_seeded_balanced_assignment(prepared):
+    inputs = _inputs(prepared, inner="regions")
+    seed = T.inner_seed(SEED, 0)
+    folds = T.inner_folds(inputs, seed)
+    sub = inputs.outer_train
+    n_splits = max(2, min(int(inputs.cfg.evaluation.n_splits), len(np.unique(inputs.region[sub]))))
+    assignment = F.seeded_group_folds(inputs.region[sub], n_splits, seed)
+    assert len(folds) >= 2
+    outer_test = set(inputs.outer_test.tolist())
+    for fold in folds:
+        assert set(np.unique(inputs.region[fold.test])).isdisjoint(np.unique(inputs.region[fold.train]))
+        assert np.array_equal(np.sort(fold.test), np.sort(sub[assignment == fold.number]))
+        assert not (set(fold.train.tolist()) | set(fold.test.tolist())) & outer_test
+
+
+def _toy_sample():
+    ground = np.array([1.0, 0, 0, 0, 2.0, 0, 0, 0])
+    return CS.CellSample(np.arange(8), np.arange(8), np.ones(8), ground, 8.0)
+
+
+def test_blocks_pool_the_inner_cells_and_regions_average_the_folds():
+    sample = _toy_sample()
+    scores = np.array([0.9, 0.1, 0.2, 0.8, 0.3, np.nan, 0.5, 0.4])
+    held = np.array([0, 0, 0, 1, 1, -1, 2, 2])  # cell 5 unscored; fold 2 holds no ground
+    scored = held >= 0
+    pooled = CS.capture(scores[scored], sample.subset(scored))
+    assert T.inner_objective(scores, held, sample, "blocks") == (CS.objective(pooled), pooled, 1)
+    per_fold = [CS.capture(scores[held == f], sample.subset(held == f)) for f in (0, 1)]
+    captures = [float(np.mean(c)) for c in zip(*per_fold, strict=True)]
+    value, got, empty = T.inner_objective(scores, held, sample, "regions")
+    assert got == pytest.approx(captures) and empty == 1
+    assert value == pytest.approx(np.mean([CS.objective(c) for c in per_fold]))
+
+
+def test_an_inner_area_without_scored_ground_has_no_objective():
+    sample = _toy_sample()
+    held = np.array([-1, 0, 0, 0, -1, 0, 1, 1])
+    scores = np.where(held >= 0, 0.5, np.nan)
+    for design in ("blocks", "regions"):
+        value, _, empty = T.inner_objective(scores, held, sample, design)
+        assert value is None and empty == 2
+
+
+def test_the_region_objective_is_reproducible_and_counts_its_folds(prepared):
+    inputs = _inputs(prepared, "lightgbm", inner="regions")
+    params = TS.to_params("lightgbm", TS.trial_zero(inputs.cfg, "lightgbm"))
+    a = T.evaluate(inputs, params, T.inner_seed(SEED, 0))
+    b = T.evaluate(inputs, params, T.inner_seed(SEED, 0))
+    assert (a.value, a.captures, a.n_without_ground) == (b.value, b.captures, b.n_without_ground)
+    assert 0.0 <= a.value <= 1.0 and 0 <= a.n_without_ground < a.n_folds
+    assert len(T.pilot_spread(inputs, 2)) == 2
 
 
 def test_the_inner_objective_is_reproducible(prepared):
@@ -184,6 +256,8 @@ def test_a_study_scores_the_held_out_fold_for_the_defaults_and_the_best(prepared
         assert len(outer["captures"]) == 4
         assert {"pr_auc", "roc_auc", "pod", "far_rate", "n_test_rows"} <= set(outer)
         assert outer["n_test_rows"] == len(inputs.outer_test)
+    assert all(isinstance(t["n_inner_folds_without_ground"], int) for t in result["trials"])
+    assert result["inner_design"] == "blocks"
     assert result["seed"] == SEED and result["fold"] == 0 and result["model"] == "random_forest"
 
 

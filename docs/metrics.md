@@ -359,12 +359,18 @@ the repeat sets. The command refuses, before anything is written:
   - **What it equals:** kept whole, the sample gives `positive_area_covered_share` exactly.
   - **What the inner area holds:** the other outer folds' scored cells and their ground, without the ground of the
     held-out fold's groups.
-  - **The inner folds** are seeded group folds of the outer training rows, with the block buffer, as in
-    cross-validation.
+  - **The inner folds** (`--inner`) split the outer training rows, with the block buffer, in a seeded balanced
+    order:
+    - `blocks` (the default): by cross-validation group, as in cross-validation. The capture is pooled over every
+      scored cell.
+    - `regions`: by whole regions of the outer split, so the inner test asks the outer one's question, a new region.
+      The capture is taken per inner fold over its own cells and averaged over the folds, as the outer score is.
+    - An inner fold whose cells hold no hazard ground has no capture. It is left out of the mean and counted.
 - **The ground** is that of the `positive` records when the hazard layer declares label states. Otherwise it is every
   target record's ground (`prepared.json`, `ground_union`).
 - **Trial 0** is the current defaults. TPE is seeded per (seed, outer fold, model), the trials run in sequence, and
-  the model runs on one thread.
+  the model runs on one thread. `--trials` is the count per study, and `--model-trials lightgbm=80` gives a model
+  its own.
 - **The outer score:** the defaults and the best trial are each fitted on every outer training row and scored on the
   held-out fold:
   - capture over its own cell sample;
@@ -378,8 +384,9 @@ the repeat sets. The command refuses, before anything is written:
 Files:
 
 - **`tuning_set.json`:**
-  - the request: seeds, outer folds, models, trials, the pilot settings and the split settings. A rerun with other
-    settings is refused, and a rerun with the same settings keeps finished studies;
+  - the request: seeds, outer folds, models, trials and trials per model, the inner design, the pilot settings and
+    the split settings. A rerun with other settings is refused, and a rerun with the same settings keeps finished
+    studies. A record without the inner design or the trials per model reads as `blocks` with one count;
   - whether the set is complete;
   - per task, its exit, wall time and peak memory.
 - **`shared/`**, built once by the `prepare` task:
@@ -390,7 +397,9 @@ Files:
   - `prepared.json`: the samples' sha256 and the counts per fold. It also names the fold holding the largest group,
     by rows and by hazard ground, for the mean without that fold.
 - **`results/study_seed<s>_fold<o>_<model>.json`:**
-  - every trial's parameters, inner objective, captures, PR AUC and seconds;
+  - the inner design;
+  - every trial's parameters, inner objective, captures, PR AUC, inner folds, inner folds without hazard ground and
+    seconds;
   - the best trial;
   - `outer`, with the defaults and the best.
 
@@ -398,12 +407,16 @@ Files:
   area's objective for the defaults.
 
 `landrelease tune-summary --set <set>` prints:
+- the inner design;
 - per model, the sd of the inner objective across trials, best − trial 0, and seconds per trial;
+- per model, the inner folds scored per trial and how many were left out without hazard ground;
 - under the pilot, the defaults' spread over the other assignments, and the sample against the whole area;
 - the held-out fold, defaults against best;
 - per study, each searched parameter whose best value sits on a bound of its space: an integer on it, a float within 1 % of its range (log range when log-scaled). A categorical is never flagged. A flag suggests the range may need widening;
+- per study, each searched parameter's value in trial 0 and in the best trial;
 - the model the inner values choose;
-- each task's peak memory.
+- each task's peak memory, and the `--workers` it allows. Memory is in GB of 10^9 bytes; the machine's is also given
+  in GiB.
 
 It prints no path.
 

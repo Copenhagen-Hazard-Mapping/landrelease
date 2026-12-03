@@ -16,6 +16,7 @@ Exposes the pipeline stages as subcommands:
     landrelease repeat   --config configs/default.yaml --seeds 42,1,2 [--legacy | --model-seed-only] [--workers N]
     landrelease repeat-summary --config configs/default.yaml --set <set> [--legacy <set>] [--pair <set> ...]
     landrelease tune     --config configs/default.yaml --seeds 42 --outer-folds 0 --set-name <name> [--pilot]
+                         [--inner blocks|regions] [--model-trials lightgbm=80]
     landrelease tune-summary --config configs/default.yaml --set <tuning set>
 """
 
@@ -141,6 +142,10 @@ def add_tune_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument("--outer-folds", type=_ints, required=True, help="comma-separated outer folds")
     p.add_argument("--models", default="random_forest,lightgbm")
     p.add_argument("--trials", type=int, default=40)
+    p.add_argument("--model-trials", type=_model_trials, default=(), help="a model's own trials, e.g. lightgbm=80")
+    p.add_argument(
+        "--inner", choices=("blocks", "regions"), default="blocks", help="inner folds by group blocks or by regions"
+    )
     p.add_argument("--workers", type=int, default=1)
     p.add_argument("--set-name", required=True)
     p.add_argument("--pilot", action="store_true")
@@ -158,6 +163,14 @@ def _add_tune_parsers(sub: argparse._SubParsersAction, add_common: Callable[[arg
     p_sum = sub.add_parser("tune-summary", help="item 3: a tuning set's summary, counts and spreads only")
     add_common(p_sum)
     p_sum.add_argument("--set", required=True, type=Path, help="a tuning set's folder")
+
+
+def _model_trials(text: str) -> tuple[tuple[str, int], ...]:
+    pairs = [part.split("=") for part in text.split(",") if part.strip()]
+    try:
+        return tuple((name.strip(), int(count)) for name, count in pairs)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected model=trials separated by commas, got {text!r}") from None
 
 
 def _ints(text: str) -> tuple[int, ...]:

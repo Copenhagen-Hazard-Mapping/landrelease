@@ -6,10 +6,20 @@
 **Random forest**: ``min_samples_leaf`` 1-50 (log; up to 50 because smoother forests may carry over better to new
 regions, a prior, not a finding), ``max_features`` {sqrt, 0.2, 0.33, 0.5}, ``max_depth`` {None, 8, 12, 16},
 ``max_samples`` {None, 0.5, 0.7}; the number of trees and ``class_weight`` stay as configured. **LightGBM**:
-``num_leaves`` 4-31 (log), ``min_child_samples`` 10-80 (log), ``n_estimators`` 100-1,000 (log; the learning rate stays
-as configured), ``reg_lambda`` 1e-8-10 (log; :data:`LGBM_ZERO` stands for the library's 0), ``colsample_bytree`` and
-``subsample`` 0.5-1 (``subsample_freq`` 1 only when ``subsample`` < 1, so that 1 is the library's default exactly).
-The bounds as of 2026-12-02 (owner).
+``num_leaves`` 4-31 (log), ``min_child_samples`` 10-300 (log), ``n_estimators`` 100-1,000 (log; the learning rate
+stays as configured), ``reg_lambda`` 1e-8-10 (log; :data:`LGBM_ZERO` stands for the library's 0), ``colsample_bytree``
+and ``subsample`` 0.5-1 (``subsample_freq`` 1 only when ``subsample`` < 1, so that 1 is the library's default
+exactly), ``extra_trees`` {False, True} and ``path_smooth`` 0.1-1,000 (log; :data:`PATH_SMOOTH_ZERO` stands for the
+library's 0). The bounds as of 2026-12-02 (owner); after the first pilot ``min_child_samples`` went from 10-80 to
+10-300 and the last two were added, from the over-fitting list of LightGBM's tuning guide, a hypothesis for transfer.
+
+``path_smooth`` pulls a node's output toward its parent's, ``(n w + s w_parent) / (n + s)`` for a node of ``n`` rows,
+so it acts as ``s`` pseudo-rows. At 0.1 a leaf of the smallest allowed 10 rows keeps 99 % of its own output (in effect
+off, hence the stand-in for 0); at 1,000 even a leaf of the largest allowed minimum, 300 rows, keeps less than a
+quarter. LightGBM requires ``min_data_in_leaf`` (``min_child_samples``) of at least 2 when it is above 0, which the
+space's lower bound of 10 guarantees. ``extra_trees`` and ``path_smooth`` are not in the sklearn wrapper's signature
+(:data:`LIBRARY_DEFAULTS`); a trial passes them only when they differ from the library's value or the config names
+them, so that trial 0 builds the very estimator the config builds.
 
 **Trial 0 is the config's current defaults** (:func:`trial_zero`): each searched parameter as the configured model
 resolves it (``models.build_model``, library defaults included). A default outside its space is refused rather than
@@ -39,6 +49,12 @@ from landrelease.models import Model, build_model
 
 #: LightGBM's ``reg_lambda`` of 0 inside a log-scaled space.
 LGBM_ZERO = 1e-8
+#: LightGBM's ``path_smooth`` of 0 inside a log-scaled space.
+PATH_SMOOTH_ZERO = 0.1
+#: Per model, the parameter that a stand-in at the lower bound of its log space means 0 for.
+ZERO_STAND_INS: dict[str, dict[str, float]] = {"lightgbm": {"reg_lambda": LGBM_ZERO, "path_smooth": PATH_SMOOTH_ZERO}}
+#: Searched parameters outside the sklearn wrapper's signature, with the library's value (LightGBM 4 docs).
+LIBRARY_DEFAULTS: dict[str, dict[str, Any]] = {"lightgbm": {"extra_trees": False, "path_smooth": 0.0}}
 #: A float this share of its range from a bound counts as on it (:func:`on_bound`).
 FLOAT_BOUND_SHARE = 0.01
 
@@ -51,11 +67,13 @@ DISTRIBUTIONS: dict[str, dict[str, BaseDistribution]] = {
     },
     "lightgbm": {
         "num_leaves": IntDistribution(4, 31, log=True),
-        "min_child_samples": IntDistribution(10, 80, log=True),
+        "min_child_samples": IntDistribution(10, 300, log=True),
         "n_estimators": IntDistribution(100, 1000, log=True),
         "reg_lambda": FloatDistribution(LGBM_ZERO, 10.0, log=True),
         "colsample_bytree": FloatDistribution(0.5, 1.0),
         "subsample": FloatDistribution(0.5, 1.0),
+        "extra_trees": CategoricalDistribution([False, True]),
+        "path_smooth": FloatDistribution(PATH_SMOOTH_ZERO, 1000.0, log=True),
     },
 }
 
@@ -80,13 +98,13 @@ SPACES: dict[str, Callable[[optuna.Trial], dict[str, Any]]] = {model: _space(mod
 
 
 def to_params(model: str, values: dict[str, Any]) -> dict[str, Any]:
-    """A trial's values as estimator parameters: LightGBM's :data:`LGBM_ZERO` is 0, and bagging needs a frequency."""
+    """A trial's values as estimator parameters: a stand-in (:data:`ZERO_STAND_INS`) is 0; bagging needs a frequency."""
     params = dict(values)
-    if model == "lightgbm":
-        if "reg_lambda" in params and params["reg_lambda"] <= LGBM_ZERO:
-            params["reg_lambda"] = 0.0
-        if params.get("subsample", 1.0) < 1.0:
-            params["subsample_freq"] = 1
+    for name, zero in ZERO_STAND_INS.get(model, {}).items():
+        if name in params and params[name] <= zero:
+            params[name] = 0.0
+    if model == "lightgbm" and params.get("subsample", 1.0) < 1.0:
+        params["subsample_freq"] = 1
     return params
 
 
@@ -98,7 +116,13 @@ def with_params(cfg: Config, model: str, params: dict[str, Any]) -> Config:
 
 
 def build(cfg: Config, model: str, params: dict[str, Any]) -> Model:
-    """The configured model with ``params`` over its parameters, on one thread (plan section 6.12)."""
+    """The configured model with ``params`` over its parameters, on one thread (plan section 6.12).
+
+    A parameter of :data:`LIBRARY_DEFAULTS` at the library's value is left out unless the config names it: the same
+    model, and the same ``get_params``, as the config's own.
+    """
+    named, library = cfg.models.get_params(model), LIBRARY_DEFAULTS.get(model, {})
+    params = {k: v for k, v in params.items() if k in named or k not in library or v != library[k]}
     return repeats._one_thread(build_model(with_params(cfg, model, params), model, cfg.features.feature_set))
 
 
@@ -110,10 +134,13 @@ def _inside(distribution: BaseDistribution, value: Any) -> bool:
 
 def trial_zero(cfg: Config, model: str) -> dict[str, Any]:
     """The searched parameters as the configured model has them now; refused when one lies outside its space."""
-    resolved = build_model(cfg, model, cfg.features.feature_set).estimator.get_params()
+    resolved = (
+        LIBRARY_DEFAULTS.get(model, {}) | build_model(cfg, model, cfg.features.feature_set).estimator.get_params()
+    )
     zero = {name: resolved[name] for name in DISTRIBUTIONS[model]}
-    if model == "lightgbm" and zero["reg_lambda"] == 0:
-        zero["reg_lambda"] = LGBM_ZERO
+    for name, stand_in in ZERO_STAND_INS.get(model, {}).items():
+        if name in zero and zero[name] == 0:
+            zero[name] = stand_in
     outside = sorted(name for name, dist in DISTRIBUTIONS[model].items() if not _inside(dist, zero[name]))
     if outside:
         raise ValueError(

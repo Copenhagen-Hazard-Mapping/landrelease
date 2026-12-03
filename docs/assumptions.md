@@ -324,6 +324,9 @@ built not to flatter itself:
 * **The objective is capture, on a cell sample.** It is the mean share of positive hazard ground under the flagged
   cells at the four budgets. The sample is every cell with hazard ground plus a seeded, weighted background draw;
   kept whole it gives the report's value. The pilot compares it with the whole inner area before it is relied on.
+* **The inner folds can hold out regions too** (`--inner regions`). Then the inner test asks the outer one's
+  question, and each inner fold's capture counts equally. Blocked inner folds (the default) reward filling gaps
+  inside known regions; tuning with the assessment's own spatial partitioning follows Schratz et al. (2019).
 * **Trial 0 is the current defaults.** The search is compared with the model in use, never with a weaker one.
 * **Outer folds count equally.** The figure read is the worst fold, beside the mean without the fold that holds the
   largest group. A per-fold cap on hazard ground was dropped: when one group holds a large share of all the ground,

@@ -5,6 +5,7 @@
 
     landrelease tune --config RUN.yaml --seeds 42 --outer-folds 0 \\
         --models random_forest,lightgbm --trials 20 --pilot --workers 2 --set-name pilot
+    landrelease tune ... --inner regions --trials 40 --model-trials lightgbm=80 --set-name full_regions
     landrelease tune-summary --config RUN.yaml --set <tuning set folder>
 
 ``python -m landrelease.tuning_runner run`` and ``summary`` are the same two commands (the options are
@@ -14,9 +15,12 @@ A set lives in ``tuning/<name>/`` beside ``paths.repeats``. Before anything is w
 model has a search space and its current defaults lie inside it, the outer folds exist, the config declares no study
 area (the search reads every training row, so a reserved region would be tuned on), and **the group cap holds on
 every outer training set** (plan 6.11b): a failure prints each failing fold with its counts and exits 1 with nothing
-written. Then the tasks, at most ``--workers`` at once (``repeat_runner.run_tasks``, which records each process's wall
-time and peak memory): one ``prepare`` (:mod:`landrelease.tuning_prepare`), one ``study`` per (seed, outer fold,
-model) (:mod:`landrelease.tuning`) and, with ``--pilot``, one ``full`` per model, the inner objective of the defaults
+written. ``--inner`` picks the inner fold design (:data:`landrelease.tuning.INNER_DESIGNS`, default ``blocks``)
+and ``--model-trials`` a model's own trial count over ``--trials``; both are part of the set record, and a record
+written before them reads as ``blocks`` with one count (:data:`RECORD_DEFAULTS`). Then the tasks, at most
+``--workers`` at once (``repeat_runner.run_tasks``, which records each process's wall time and peak memory): one
+``prepare`` (:mod:`landrelease.tuning_prepare`), one ``study`` per (seed, outer fold, model) (:mod:`landrelease.tuning`)
+and, with ``--pilot``, one ``full`` per model, the inner objective of the defaults
 on the whole inner area against the sample (owner, 2026-12-01). A study's result file is written whole when it
 finishes; a rerun of the same request keeps finished studies and restarts an unfinished one from its first trial
 (plan 6.11). Results do not depend on ``--workers``: each study's sequence is fixed by its own seeds and runs on one
@@ -47,6 +51,8 @@ log = logging.getLogger(__name__)
 SET_SCHEMA = "landrelease/tuning_set/1"
 SET_NAME, RESULTS, LOGS = "tuning_set.json", "results", "logs"
 PILOT_ASSIGNMENTS = 10
+#: The request fields a set record written before them lacks, at the values such a set ran with.
+RECORD_DEFAULTS: dict[str, Any] = {"inner": "blocks", "model_trials": {}}
 
 
 class CapError(ValueError):
@@ -69,13 +75,20 @@ class Request:
     pilot: bool
     settings: TP.Settings
     pilot_assignments: int = PILOT_ASSIGNMENTS
+    inner: str = "blocks"
+    model_trials: tuple[tuple[str, int], ...] = ()
 
     def settings_record(self) -> dict[str, Any]:
         """What a rerun must repeat to continue the same set."""
-        fields = ("seeds", "outer_folds", "models", "trials", "pilot", "pilot_assignments")
+        fields = ("seeds", "outer_folds", "models", "trials", "pilot", "pilot_assignments", "inner")
         return {
             k: list(v) if isinstance(v, tuple) else v for k, v in dataclasses.asdict(self).items() if k in fields
-        } | {"settings": dataclasses.asdict(self.settings)}
+        } | {"settings": dataclasses.asdict(self.settings), "model_trials": dict(self.model_trials)}
+
+
+def trials_for(request: dict[str, Any], model: str) -> int:
+    """A model's trial count in a set record: its own, else the set's."""
+    return int((RECORD_DEFAULTS | request)["model_trials"].get(model, request["trials"]))
 
 
 def tuning_dir(cfg: Config) -> Path:
@@ -96,6 +109,11 @@ def _check(request: Request, cfg: Config) -> None:
         raise ValueError("give at least one seed")
     if request.trials < 1 or request.workers < 1:
         raise ValueError("trials and workers must each be at least 1")
+    if request.inner not in T.INNER_DESIGNS:
+        raise ValueError(f"inner fold design {request.inner!r}; one of {', '.join(T.INNER_DESIGNS)}")
+    odd = [f"{m}={n}" for m, n in request.model_trials if m not in request.models or n < 1]
+    if odd:
+        raise ValueError(f"model trials {', '.join(odd)}: each must name a requested model and at least 1 trial")
     if cfg.evaluation.study_areas:
         raise ValueError(
             "the config declares study areas; the search reads every training row, so it refuses rather than tune "
@@ -121,7 +139,7 @@ def _cap(cfg: Config, request: Request) -> None:
 def _open_set(cfg: Config, request: Request) -> Path:
     set_dir = tuning_dir(cfg) / request.name
     path = set_dir / SET_NAME
-    if path.is_file() and json.loads(path.read_text())["request"] != request.settings_record():
+    if path.is_file() and RECORD_DEFAULTS | json.loads(path.read_text())["request"] != request.settings_record():
         raise ValueError(f"tuning set {request.name} exists with other settings; give another --set-name")
     (set_dir / RESULTS).mkdir(parents=True, exist_ok=True)
     return set_dir
@@ -195,18 +213,20 @@ def _task_request(set_dir: Path) -> dict[str, Any]:
 
 
 def _study_task(args: argparse.Namespace, request: dict[str, Any]) -> None:
-    inputs = T.load_inputs(args.config, args.set, args.seed, args.fold, args.model)
+    inner = (RECORD_DEFAULTS | request)["inner"]
+    inputs = T.load_inputs(args.config, args.set, args.seed, args.fold, args.model, inner=inner)
     index = request["models"].index(args.model)
     journal = args.set / RESULTS / f"journal_seed{args.seed}_fold{args.fold}_{args.model}.log"
-    result = T.run_study(inputs, int(request["trials"]), journal, index)
+    result = T.run_study(inputs, trials_for(request, args.model), journal, index)
     if request["pilot"]:
         result["pilot_spread"] = T.pilot_spread(inputs, int(request["pilot_assignments"]))
     T.write_json(result, args.set / RESULTS / study_name(args.seed, args.fold, args.model))
 
 
-def _full_task(args: argparse.Namespace) -> None:
-    sampled = T.load_inputs(args.config, args.set, args.seed, args.fold, args.model)
-    full = T.load_inputs(args.config, args.set, args.seed, args.fold, args.model, full=True)
+def _full_task(args: argparse.Namespace, request: dict[str, Any]) -> None:
+    inner = (RECORD_DEFAULTS | request)["inner"]
+    sampled = T.load_inputs(args.config, args.set, args.seed, args.fold, args.model, inner=inner)
+    full = T.load_inputs(args.config, args.set, args.seed, args.fold, args.model, full=True, inner=inner)
     params = TS.to_params(args.model, TS.trial_zero(sampled.cfg, args.model))
     seed = T.inner_seed(args.seed, args.fold)
     a, b = T.evaluate(sampled, params, seed), T.evaluate(full, params, seed)
@@ -235,7 +255,7 @@ def _task(argv: Sequence[str]) -> int:
     elif args.kind == "study":
         _study_task(args, request)
     else:
-        _full_task(args)
+        _full_task(args, request)
     return 0
 
 
@@ -268,6 +288,8 @@ def _request(args: argparse.Namespace) -> Request:
         args.set_name,
         args.pilot,
         settings,
+        inner=args.inner,
+        model_trials=tuple(args.model_trials),
     )
 
 

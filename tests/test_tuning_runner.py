@@ -8,6 +8,11 @@ Written before :mod:`landrelease.tuning_runner` and :mod:`landrelease.tuning_sum
 pilot's full-area comparison; the results do not depend on ``--workers``; a rerun keeps finished studies; the group
 cap is checked before anything is written; unusable requests are refused; the summary's figures are the result
 files' and it prints no path. ``landrelease tune`` and ``tune-summary`` are the same commands (owner, 2026-12-02).
+
+Added 2026-12-02 after the pilot (owner): ``--inner regions|blocks`` (default blocks) and ``--model-trials`` travel
+in the set record, and a record written before them reads as blocks with one trial count, so the first pilot set
+stays readable and resumable; the summary prints the inner design, each study's best values beside trial 0's, the
+inner folds left out without hazard ground, and the machine's memory in GB with GiB beside it.
 """
 
 from __future__ import annotations
@@ -124,6 +129,49 @@ def test_a_config_with_study_areas_is_refused_before_anything_is_written(pilot):
     assert not (TR.tuning_dir(cfg) / "with_area").exists()
 
 
+def test_a_record_written_before_the_inner_design_reads_as_blocks(pilot):
+    path, _, set_dir = pilot
+    record = json.loads((set_dir / TR.SET_NAME).read_text())
+    assert record["request"]["inner"] == "blocks" and record["request"]["model_trials"] == {}
+    for key in ("inner", "model_trials"):
+        del record["request"][key]
+    (set_dir / TR.SET_NAME).write_text(json.dumps(record))
+    assert "inner folds: blocks" in TSUM.pilot_lines(set_dir)[0]
+    TR.run_set(_request(path, "pilot"))
+    assert json.loads((set_dir / TR.SET_NAME).read_text())["complete"]
+
+
+@pytest.mark.parametrize(
+    "changes, message",
+    [
+        ({"inner": "cells"}, "inner"),
+        ({"model_trials": (("catboost", 2),)}, "trials"),
+        ({"model_trials": (("lightgbm", 0),)}, "trials"),
+    ],
+)
+def test_an_unusable_inner_design_or_trial_count_is_refused(pilot, changes, message):
+    path, cfg, _ = pilot
+    with pytest.raises(ValueError, match=message):
+        TR.run_set(_request(path, "refused_inner", **changes))
+    assert not (TR.tuning_dir(cfg) / "refused_inner").exists()
+
+
+def test_a_region_set_runs_each_model_with_its_own_trial_count(pilot):
+    path, _, _ = pilot
+    request = _request(path, "regions", inner="regions", model_trials=(("lightgbm", TRIALS + 1),), pilot=False)
+    set_dir = TR.run_set(request)
+    record = json.loads((set_dir / TR.SET_NAME).read_text())
+    assert record["complete"] and record["request"]["inner"] == "regions"
+    assert record["request"]["model_trials"] == {"lightgbm": TRIALS + 1}
+    results = _results(set_dir)
+    assert len(results[TR.study_name(42, 0, "random_forest")]["trials"]) == TRIALS
+    lightgbm = results[TR.study_name(42, 0, "lightgbm")]
+    assert len(lightgbm["trials"]) == TRIALS + 1 and lightgbm["inner_design"] == "regions"
+    lines = TSUM.pilot_lines(set_dir)
+    assert "inner folds: regions" in lines[0]
+    assert any(line.startswith("  inner folds per trial: scored ") for line in lines)
+
+
 def test_an_existing_set_with_other_settings_is_refused(pilot):
     path, _, _ = pilot
     with pytest.raises(ValueError, match="other settings"):
@@ -184,6 +232,26 @@ def test_the_summary_flags_each_studys_best_values_on_a_bound(pilot):
         assert f"  best on a bound of its space, held-out fold 0, seed 42: {expected}" in lines
 
 
+def test_the_summary_prints_each_studys_best_values_beside_trial_zeros(pilot):
+    _, _, set_dir = pilot
+    lines = TSUM.pilot_lines(set_dir)
+    for model in MODELS:
+        study = _results(set_dir)[TR.study_name(42, 0, model)]
+        zero, best = study["trials"][0]["values"], study["best"]["values"]
+        pairs = ", ".join(f"{k} {TSUM.value_text(zero[k])} -> {TSUM.value_text(best[k])}" for k in zero)
+        assert f"  trial 0 -> best, held-out fold 0, seed 42: {pairs}" in lines
+    assert TSUM.value_text(None) == "None" and TSUM.value_text(0.123456) == "0.1235" and TSUM.value_text(7) == "7"
+    assert TSUM.value_text(True) == "True" and TSUM.value_text("sqrt") == "sqrt"
+
+
+def test_the_summary_names_the_memory_units():
+    """A machine of 64 GiB is 68.7 GB; the line names both, so neither reads as the other (owner, 2026-12-02)."""
+    task = {"task": "study", "model": "lightgbm", "peak_bytes": 1.58e9, "started": 0.0, "ended": 1.0}
+    line = TSUM._memory_lines([task])[-1]
+    assert line.startswith("--workers for studies at ") and "GB = 10^9 bytes, as the peaks" in line
+    assert " GiB; " in line and "8 GB kept" in line
+
+
 def test_the_summary_command_prints_and_exits_0(pilot, capsys):
     _, _, set_dir = pilot
     assert TR.main(["summary", "--set", str(set_dir)]) == 0
@@ -202,6 +270,18 @@ def _options(parser):
 def test_landrelease_tune_takes_the_options_of_the_runner():
     tune = _subparser("tune")
     assert _options(tune) == _options(TR._parser()._subparsers._group_actions[0].choices["run"]) | {"verbose": False}
+
+
+def test_landrelease_tune_parses_the_inner_design_and_the_trials_per_model():
+    base = ["tune", "--config", "run.yaml", "--seeds", "42", "--outer-folds", "0", "--set-name", "x"]
+    args = cli.build_parser().parse_args(base)
+    assert args.inner == "blocks" and args.model_trials == ()
+    args = cli.build_parser().parse_args(base + ["--inner", "regions", "--model-trials", "lightgbm=80"])
+    assert args.inner == "regions" and args.model_trials == (("lightgbm", 80),)
+    assert TR._request(args).model_trials == (("lightgbm", 80),) and TR._request(args).inner == "regions"
+    for bad in (["--inner", "cells"], ["--model-trials", "lightgbm"], ["--model-trials", "lightgbm=many"]):
+        with pytest.raises(SystemExit):
+            cli.build_parser().parse_args(base + bad)
 
 
 def test_the_tune_commands_log_the_config_line_at_debug_only():
