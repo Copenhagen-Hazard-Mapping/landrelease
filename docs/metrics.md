@@ -434,6 +434,26 @@ Files:
 
 It prints no path.
 
+### Diagnostics after the search — read-only scripts
+
+Three scripts read a run and a tuning set and print counts, shares and figures only; they write nothing.
+
+- **`scripts/protocols.py`**: the sample rows only, at the current defaults. ROC and PR AUC, accuracy and macro-F1
+  at 0.5 and 0.4, and the ROC AUC of all positives against each kind of negative, under three protocols: a random
+  75/25 split of the rows (groups ignored), the block cross-validation (a seeded repeat set's
+  `oof_predictions.parquet` when its columns fit, else refitted as the repeat fits), and the tuning set's held-out
+  region folds. The counts of each negative kind come first.
+- **`scripts/transfer_gap.py`**: each stored outer cell sample scored twice (`heldout_refit.py`), by the seed's
+  block-CV fold models and by the defaults fitted on the other outer folds. The two scores rank the same cells with
+  the same weights, ground and budgets. Per fold: the capture of both, their per-site view (the share of sites with a
+  flagged cell), the cells left unscored, the fold's share of the hazard ground and its ground per area, its groups
+  and sites, the random expectation and the highest capture attainable. The held-out score is checked against the
+  study record.
+- **`scripts/fold_errors.py`**: one outer fold and the group with the most hazard ground. Where the group's ground
+  and the fold's other ground fall in the tenths of the held-out ranking, the capture without the group, per feature
+  the group's median as a percentile of the other hazard cells and the missing shares, and the shares of the records'
+  categorical attributes as category indices (labels and attribute names only with `--show-labels`).
+
 ## Heat maps — `heatmap/`, beside `predictions.gpkg`
 
 For each surface — `final`, the models fitted on all samples (`final_surface.parquet`, every enabled
@@ -480,9 +500,17 @@ language, and a legend that says what each class held in testing. Every word com
   measured. Below `field.min_sites` the sentences
   carrying a number of testing are left out and the legend says too few hazards are known.
 - **What travels with it.** `run_id`, the model, the rule, the label policy (`positive_label_states`) and the
-  `hazard_filter` are in the lookup table, the GeoPackage metadata and the legend's small print, read from the
-  evaluation artefact; the final surface's caveat is in the lookup. The classes rank ground for non-technical
-  survey: no class cancels or releases land.
+  `hazard_filter` are in the lookup table, the GeoPackage metadata, each PDF's metadata and the sidecar
+  `priority_<model>_notes.txt`, read from the evaluation artefact; the final surface's caveat is in the lookup. The
+  face's small print keeps only the run, the date, the model and the rule line. The classes rank ground for
+  non-technical survey: no class cancels or releases land.
+- **The page.** `map_<model>.pdf` shows the whole area on one A3 page in the run's projected CRS: the classes, the
+  hatch, the boundary, the base layers of `field.base_layers` (roads and rivers by default) with a legend naming
+  them, the largest named features of each `field.place_labels` layer (names read from its `name_field` at run
+  time, ranked by `size_field` or by area or length, `count` per layer), a scale bar and a north arrow to grid
+  north. Under the title it says "Hazard records up to {date}" and the area's name: no run records the cut-off of
+  the hazard records (the hazard layer carries a date per record, not the date of the export), so `field-map`
+  requires `--records-up-to YYYY-MM-DD` and takes `--area-name`; without a name the face leaves a blank.
 
 ## The upper bound
 

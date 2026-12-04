@@ -1,0 +1,232 @@
+# Copyright 2026 Copenhagen Hazard Mapping and GeoLambda GmbH
+# SPDX-License-Identifier: Apache-2.0
+
+"""The shared refit of the diagnostics after the nested search (owner, 2026-12-04): one outer cell sample, two scores.
+
+Neither score is stored: a seeded repeat keeps no cell scores (``oof_surface.parquet`` is written in legacy mode
+only) and a study record keeps only the aggregates. So each stored outer cell sample of a tuning set (``(seed, outer
+fold)``, :mod:`landrelease.tuning_prepare`) is scored twice per model, both with the current defaults:
+
+- **(a) block CV:** the seed's block cross-validation (``repeats._fit_folds``, as a seeded repeat fits) on all rows;
+  each cell is scored by the model of its group's fold, exactly as the repeat scores it (``repeats._cell_folds`` and
+  ``_cell_scores``). A cell whose group's fold was skipped stays unscored (NaN): it is counted, and left out of the
+  ranking but not out of the area, as in the report.
+- **(b) held-out region:** the defaults fitted on the outer training rows with the block buffer around the held-out
+  fold, exactly the nested search's outer score of the defaults (``tuning.outer_scores``).
+
+Both scores rank the same cells with the same weights, ground and budgets (:mod:`landrelease.cell_sample`): they
+differ only in the model. Also here: which stored files exist, the highest capture attainable at each budget, the
+per-site view (a site counts as found when at least one of its cells with hazard ground is flagged), a sample
+without one group, and the sites' cells, read from the hazard layer over the grid (about the prepare's memory).
+
+It writes nothing and prints nothing: the scripts ``transfer_gap.py`` and ``fold_errors.py`` report.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import time
+from collections.abc import Sequence
+from pathlib import Path
+
+import geopandas as gpd
+import numpy as np
+import pandas as pd
+
+from landrelease import areal, oof_io, oof_metrics, repeats
+from landrelease import cell_sample as CS
+from landrelease import evaluation as E
+from landrelease import tuning as T
+from landrelease import tuning_prepare as TP
+from landrelease import tuning_runner as TR
+from landrelease import tuning_spaces as TS
+from landrelease.config import Config
+
+#: A cell no block-CV fold model scored.
+UNSCORED = -1
+
+
+@dataclasses.dataclass(frozen=True)
+class Scored:
+    """One (seed, outer fold, model): its outer cell sample, score (a) and (b), and the stored score of (b)."""
+
+    seed: int
+    fold: int
+    model: str
+    sample: CS.CellSample
+    block: np.ndarray | None
+    outer: np.ndarray
+    stored: float | None
+    seconds: float
+
+
+@dataclasses.dataclass(frozen=True)
+class Sites:
+    """Per (site, cell) with the site's hazard ground: the cell (grid position) and the site's index; the sites'
+    record ids (never printed) and records."""
+
+    cell: np.ndarray
+    site: np.ndarray
+    record_ids: np.ndarray
+    records: gpd.GeoDataFrame
+
+
+# --------------------------------------------------------------------------- what is stored
+
+
+def _yes(path: Path) -> str:
+    return "yes" if path.is_file() else "no"
+
+
+def available(set_dir: Path, pairs: Sequence[tuple[int, int]], models: Sequence[str]) -> list[str]:
+    """Which of the set's shared files, outer cell samples and study records exist; names, no path."""
+    shared = set_dir / TP.SHARED
+    names = (TP.PREPARED, TP.SPLIT, TP.CELLS, TP.GROUND)
+    lines = ["shared files: " + ", ".join(f"{n} {_yes(shared / n)}" for n in names)]
+    missing = [(s, o) for s, o in pairs if not TP.sample_path(set_dir, TP.OUTER, s, o).is_file()]
+    text = ", ".join(f"seed {s} fold {o}" for s, o in missing) or "none"
+    lines.append(f"outer cell samples: {len(pairs) - len(missing)} of {len(pairs)} pairs stored; missing: {text}")
+    wanted = [(s, o, m) for s, o in pairs for m in models]
+    absent = [(s, o, m) for s, o, m in wanted if not (set_dir / TR.RESULTS / TR.study_name(s, o, m)).is_file()]
+    text = ", ".join(f"seed {s} fold {o} {m}" for s, o, m in absent) or "none"
+    lines.append(f"study records: {len(wanted) - len(absent)} of {len(wanted)} stored; missing: {text}")
+    return lines
+
+
+def stored_defaults(set_dir: Path, seed: int, fold: int, model: str) -> float | None:
+    """The held-out capture of the defaults in the study record; ``None`` without the record."""
+    path = set_dir / TR.RESULTS / TR.study_name(seed, fold, model)
+    if not path.is_file():
+        return None
+    return json.loads(path.read_text())["outer"]["defaults"]["objective"]
+
+
+# --------------------------------------------------------------------------- the two scores
+
+
+def cell_block_folds(sample: CS.CellSample, fold_of_group: pd.Series, scored: Sequence[int]) -> np.ndarray:
+    """Each cell's block-CV fold by its group; :data:`UNSCORED` where the group has no fold or the fold was skipped."""
+    folds = fold_of_group[fold_of_group.isin(list(scored))]
+    return pd.Series(sample.group).map(folds).fillna(UNSCORED).to_numpy(dtype=np.int64)
+
+
+def n_unscored(scores: np.ndarray) -> int:
+    return int((~np.isfinite(np.asarray(scores, dtype="float64"))).sum())
+
+
+@dataclasses.dataclass(frozen=True)
+class BlockFit:
+    """One seed's block cross-validation of one model: its fold models and each group's fold. It does not depend on
+    the outer fold, so one fit serves the seed's five outer samples."""
+
+    run: E.CrossValidation
+    fold_of_group: pd.Series
+
+
+def fit_block(inputs: T.Inputs) -> BlockFit:
+    """The seed's block cross-validation, as a seeded repeat fits it (``repeats._fit_folds``)."""
+    run = repeats._fit_folds(inputs.cfg, inputs.rows, inputs.model)
+    row_folds = repeats._row_folds(run, len(inputs.rows.clean))
+    return BlockFit(run, pd.Series(row_folds, index=inputs.rows.groups).groupby(level=0).first())
+
+
+def block_scores(inputs: T.Inputs, fitted: BlockFit | None = None) -> np.ndarray:
+    """Score (a): the seed's block-CV fold models on the outer sample, each cell by its group's fold; NaN unscored.
+    ``fitted``: the seed's :func:`fit_block`, fitted here when not given."""
+    fitted = fitted if fitted is not None else fit_block(inputs)
+    run = fitted.run
+    cell_fold = cell_block_folds(inputs.outer, fitted.fold_of_group, [fit.fold for fit in run.fits])
+    scores = np.full(len(cell_fold), np.nan)
+    columns = inputs.rows.spec.columns
+    for fit in run.fits:
+        idx = np.flatnonzero(cell_fold == fit.fold)
+        if len(idx):
+            scores[idx] = fit.model.positive_proba(inputs.outer_X.iloc[idx][columns])
+    return scores
+
+
+def outer_defaults_scores(inputs: T.Inputs) -> np.ndarray:
+    """Score (b): the defaults fitted on the outer training rows, buffered, as ``tuning.outer_scores`` fits them."""
+    params = TS.to_params(inputs.model, TS.trial_zero(inputs.cfg, inputs.model))
+    model = T._fit(inputs, params, T._buffered(inputs, inputs.outer_train, inputs.outer_test))
+    return np.asarray(model.positive_proba(inputs.outer_X[inputs.rows.spec.columns]), dtype="float64")
+
+
+def score_pair(
+    config: Path, set_dir: Path, seed: int, fold: int, model: str, fits: dict[tuple[int, str], BlockFit]
+) -> Scored:
+    """Both scores of one stored outer cell sample; ``fits`` caches the block CV per (seed, model) across folds."""
+    start = time.perf_counter()
+    inputs = T.load_inputs(config, set_dir, seed, fold, model)
+    if (seed, model) not in fits:
+        fits[(seed, model)] = fit_block(inputs)
+    block, outer = block_scores(inputs, fits[(seed, model)]), outer_defaults_scores(inputs)
+    stored = stored_defaults(set_dir, seed, fold, model)
+    return Scored(seed, fold, model, inputs.outer, block, outer, stored, time.perf_counter() - start)
+
+
+def score_held_out(config: Path, set_dir: Path, seed: int, fold: int, model: str) -> Scored:
+    """Score (b) alone of one stored outer cell sample; no block CV is fitted (``block`` is ``None``)."""
+    start = time.perf_counter()
+    inputs = T.load_inputs(config, set_dir, seed, fold, model)
+    outer = outer_defaults_scores(inputs)
+    stored = stored_defaults(set_dir, seed, fold, model)
+    return Scored(seed, fold, model, inputs.outer, None, outer, stored, time.perf_counter() - start)
+
+
+# --------------------------------------------------------------------------- views of a sample
+
+
+def highest_capture(sample: CS.CellSample) -> list[float | None]:
+    """Per budget, the capture of a ranking by the cells' own hazard ground: the most any score can reach."""
+    return CS.capture(sample.ground, sample)
+
+
+def site_hits(
+    sample: CS.CellSample, flagged: np.ndarray, touch_cell: np.ndarray, touch_site: np.ndarray
+) -> tuple[int, int]:
+    """The sites with a cell in ``sample``, and those of them with at least one flagged cell."""
+    touch_cell = np.asarray(touch_cell, dtype=np.int64)
+    pos = np.searchsorted(sample.cell, touch_cell)
+    inside = pos < len(sample.cell)
+    inside[inside] = sample.cell[pos[inside]] == touch_cell[inside]
+    sites = np.asarray(touch_site)[inside]
+    hit = sites[np.asarray(flagged)[pos[inside]]]
+    return len(np.unique(sites)), len(np.unique(hit))
+
+
+def largest_group(set_dir: Path) -> int:
+    """The cross-validation group with the most hazard ground (the ground of no sampled record left out)."""
+    ground = pd.read_parquet(set_dir / TP.SHARED / TP.GROUND)
+    sampled = ground[ground["group"] != oof_metrics.UNSAMPLED_GROUP].groupby("group")["area_m2"].sum()
+    return int(sampled.idxmax())
+
+
+def group_ground(set_dir: Path, sample: CS.CellSample, group: int) -> np.ndarray:
+    """Per cell of ``sample``, the hazard ground (m²) of ``group``."""
+    ground = pd.read_parquet(set_dir / TP.SHARED / TP.GROUND)
+    on = ground[ground["group"] == group].groupby("cell")["area_m2"].sum()
+    return on.reindex(sample.cell).fillna(0.0).to_numpy(dtype="float64")
+
+
+def without_group(sample: CS.CellSample, group: int, ground_of_group: np.ndarray) -> CS.CellSample:
+    """``sample`` without ``group``'s cells, and without its ground in the other cells; the area shrinks to match."""
+    keep = sample.group != group
+    rest = np.clip(sample.ground - np.asarray(ground_of_group, dtype="float64"), 0.0, None)
+    weight = sample.weight[keep]
+    return CS.CellSample(sample.cell[keep], sample.group[keep], weight, rest[keep], float(weight.sum()))
+
+
+def load_sites(cfg: Config) -> Sites:
+    """The scored hazard records (the ground's records, ``tuning_prepare._scored_union``) and their cells with
+    ground, over the cached grid: about the prepare's memory."""
+    grid = repeats._cached_grid(cfg)
+    squares = areal.cell_squares(grid, cfg.predict.grid_resolution_m)
+    hazards, incidence = oof_io._hazard_cells(cfg, grid, squares)
+    scored, _ = TP._scored_union(hazards)
+    ids = np.array(sorted({str(r) for r in scored["_record_id"]}), dtype=object)
+    touches = incidence.touches
+    touches = touches[touches["record_id"].astype(str).isin(set(ids.tolist())) & (touches["area_m2"] > 0)]
+    site = np.searchsorted(ids, touches["record_id"].astype(str).to_numpy(dtype=object))
+    return Sites(touches["cell"].to_numpy(dtype=np.int64), site.astype(np.int64), ids, scored)

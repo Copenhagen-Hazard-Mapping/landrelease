@@ -701,6 +701,7 @@ landrelease/
 │   ├── tuning_runner.py        # `landrelease tune`: one subprocess per study, the set record
 │   ├── tuning_summary.py       # the pilot's reading: spreads, best - trial 0, sample against full area, memory
 │   ├── tuning_decision.py      # a set's decision figures: paired difference per outer fold, the rule, the median
+│   ├── heldout_refit.py        # diagnostics: an outer cell sample scored by block CV and by the held-out defaults
 │   ├── audit.py                # recomputes oof_metrics.json from the artefacts alone
 │   ├── score_check.py          # two runs' per-row scores compared, one model at a time, rows matched by key
 │   ├── input_paths.py          # two differing recorded input paths: another notation, or another directory
@@ -710,7 +711,8 @@ landrelease/
 │   ├── field_text.py           # the field map's label table and its plain-language check
 │   ├── field_config.py         # the `field:` config block: the class rule and its limits
 │   ├── field_map.py            # the field map's classes and numbers, read from oof_metrics.json, in words
-│   ├── field_render.py         # the field map's QGIS styles, legend page and mock-up map
+│   ├── field_render.py         # the field map's QGIS styles, legend page and sidecar small print
+│   ├── field_face.py           # the field map's page: scale bar, north arrow, base layers, place names
 │   ├── field_output.py         # `landrelease field-map`: reads a finished run, writes the field map
 │   ├── field/                  # labels.csv (the field map's words and colours) and banned_terms.csv
 │   ├── artefacts.py            # the header every metrics artefact carries, and the strict JSON writer

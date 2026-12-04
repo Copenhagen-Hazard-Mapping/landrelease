@@ -4,14 +4,16 @@
 """The field map's drawn outputs: the QGIS styles, the legend page, the mock-up map, and the command around them.
 
 No word is typed into a style or the legend: each is generated from ``field/labels.csv``. The legend may show
-nothing besides the table's texts (filled), the run_id, the date, the model, the rule, and the label policy and
-hazard filter that travel with every artefact. The QGIS check itself is the owner's (field plan, 3.11).
+nothing besides the table's texts (filled), the run_id, the date, the model and the rule; since 2026-12-04 the label
+policy and hazard filter travel in the sidecar and the PDF metadata instead (``test_field_face.py``). The QGIS check
+itself is the owner's (field plan, 3.11).
 """
 
 from __future__ import annotations
 
 import json
 import xml.etree.ElementTree as ET
+from datetime import date
 
 import geopandas as gpd
 import numpy as np
@@ -139,13 +141,15 @@ FOOTER = FR.Footer(
     model="random_forest",
     label_policy="suspected, confirmed",
     hazard_filter="targets",
+    place=FR.Place(date(2026, 6, 30), "Area A"),
 )
+PLACE = FOOTER.place
 
 
 def _allowed(table, texts: FM.FieldTexts) -> set[str]:
     allowed = {row.text for row in table if row.kind in ("title", "class_label", "mockup_mark")}
     allowed |= {c.text for c in texts.classes} | {text for _, text in texts.lines} | set(texts.no_map_data)
-    allowed |= set(FR.footer_lines(FOOTER, texts.rule_line)) | set(texts.notes)
+    allowed |= set(FR.footer_lines(FOOTER, texts.rule_line)) | set(texts.notes) | set(FR.face_lines(FOOTER, table))
     return allowed
 
 
@@ -198,7 +202,7 @@ def finished_run(tmp_path_factory):
 
 def test_the_command_writes_every_output_and_the_classes_partition_the_scored_cells(finished_run):
     cfg, band = finished_run
-    written = FO.run_field_map(cfg, "random_forest", band)
+    written = FO.run_field_map(cfg, "random_forest", band, PLACE)
     out = cfg.path("field_map")
     names = {p.name for p in written}
     assert {
@@ -233,12 +237,12 @@ def test_the_command_writes_every_output_and_the_classes_partition_the_scored_ce
 def test_the_command_refuses_without_a_band_file(finished_run, tmp_path):
     cfg, _ = finished_run
     with pytest.raises(FileNotFoundError, match="noise band"):
-        FO.run_field_map(cfg, "random_forest", tmp_path / "absent.json")
+        FO.run_field_map(cfg, "random_forest", tmp_path / "absent.json", PLACE)
 
 
 def test_the_summary_holds_numbers_and_words_only(finished_run):
     cfg, band = finished_run
-    lines = FO.summary_lines(cfg, "random_forest", band)
+    lines = FO.summary_lines(cfg, "random_forest", band, PLACE)
     text = "\n".join(lines)
     assert "class 1:" in text and "km²" in text and "ladder" in text and "rule" in text
     assert str(cfg.root) not in text and ".gpkg" not in text and ".parquet" not in text
@@ -246,7 +250,7 @@ def test_the_summary_holds_numbers_and_words_only(finished_run):
 
 def test_the_mock_up_map_carries_the_synthetic_mark_on_its_face(finished_run, table):
     cfg, band = finished_run
-    figure = FO.mockup_figure(cfg, "random_forest", band)
+    figure = FO.mockup_figure(cfg, "random_forest", band, PLACE)
     mark = _rows(table)["synthetic.mark"].text
     assert FR.drawn_texts(figure).count(mark) >= 2  # across the face and in the footer
 
@@ -256,7 +260,7 @@ def test_the_cli_writes_the_field_map_prints_the_summary_and_refuses_without_a_b
 
     cfg, band = finished_run
     config = str(cfg.root / "configs" / "run.yaml")
-    common = ["field-map", "--config", config, "--model", "random_forest"]
+    common = ["field-map", "--config", config, "--model", "random_forest", "--records-up-to", "2026-06-30"]
     assert cli.main([*common, "--noise", str(band)]) == 0
     assert (cfg.path("field_map") / "legend_random_forest.pdf").exists()
     capsys.readouterr()
@@ -271,18 +275,18 @@ def test_the_cli_writes_the_field_map_prints_the_summary_and_refuses_without_a_b
 
 def test_without_a_band_the_command_writes_the_map_on_the_coarsest_ladder_with_the_note(finished_run, table):
     cfg, _ = finished_run
-    FO.run_field_map(cfg, "random_forest", None)
+    FO.run_field_map(cfg, "random_forest", None, PLACE)
     lookup = pd.read_csv(cfg.path("field_map") / "priority_random_forest_lookup.csv")
     scored = lookup[lookup["class"] > 0]
     assert set(scored["ladder"]) == {FM.NO_BAND_LADDER} and scored["band"].isna().all()
-    reading = FO.read_run(cfg, "random_forest", None)
+    reading = FO.read_run(cfg, "random_forest", None, PLACE)
     drawn = FR.drawn_texts(FR.legend_figure(reading.texts, table, reading.footer, synthetic=False))
     assert _rows(table)["legend.no_band"].text in drawn
 
 
 def test_without_a_band_the_summary_says_band_none(finished_run):
     cfg, _ = finished_run
-    lines = FO.summary_lines(cfg, "random_forest", None)
+    lines = FO.summary_lines(cfg, "random_forest", None, PLACE)
     assert all("band none" in line for line in lines if line.startswith("class "))
 
 
@@ -291,6 +295,7 @@ def test_the_cli_takes_exactly_one_of_a_band_file_and_no_noise_band(finished_run
 
     cfg, band = finished_run
     common = ["field-map", "--config", str(cfg.root / "configs" / "run.yaml"), "--model", "random_forest"]
+    common += ["--records-up-to", "2026-06-30"]
     assert cli.main([*common, "--no-noise-band"]) == 0
     for wrong in ([], ["--noise", str(band), "--no-noise-band"]):
         with pytest.raises(SystemExit) as stop:

@@ -90,6 +90,28 @@ def capture(score: np.ndarray, sample: CellSample, budgets: Sequence[float] = oo
     return out
 
 
+def flagged(score: np.ndarray, sample: CellSample, budget: float) -> np.ndarray:
+    """Per cell of ``sample``, whether ``budget`` flags it, as :func:`capture` counts: in rank order, the weights up to
+    and including the cell's fit inside the budget's count; an unscored cell is never flagged."""
+    order = oof_metrics.rank_order(np.asarray(score, dtype="float64"))
+    k = oof_metrics.budget_count(budget, round(sample.n_area))
+    out = np.zeros(len(sample.cell), dtype=bool)
+    out[order[np.cumsum(sample.weight[order]) <= k + EPSILON]] = True
+    return out
+
+
+def tenths(score: np.ndarray, sample: CellSample) -> np.ndarray:
+    """Per cell, the tenth (0 = the highest scores) of the area's ranking its cumulative weight ends in; -1 unscored.
+
+    A cell's weight counts whole in the tenth where it ends: a background cell stands for about ``n_area / n`` cells.
+    """
+    order = oof_metrics.rank_order(np.asarray(score, dtype="float64"))
+    end = np.cumsum(sample.weight[order]) / float(sample.n_area)
+    out = np.full(len(sample.cell), -1, dtype=np.int64)
+    out[order] = np.clip(np.ceil(end * 10 - EPSILON).astype(np.int64) - 1, 0, 9)
+    return out
+
+
 def objective(captures: Sequence[float | None]) -> float | None:
     """The mean capture over the budgets: the search's objective; ``None`` when there is no ground."""
     if any(c is None for c in captures):

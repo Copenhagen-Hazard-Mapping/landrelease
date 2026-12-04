@@ -1,5 +1,12 @@
 key,kind,colour,opacity,pattern,en
 title,title,,,,Where to survey first
+face.area,face_line,,,,Area: {area_name}
+face.records,face_line,,,,Hazard records up to {records_date}
+face.north,face_line,,,,N
+face.scale,face_line,,,,{scale_km} km
+base.roads,base_label,#969696,1.0,line,Roads
+base.waterways,base_label,#9ecae1,1.0,line,Rivers
+base.buildings,base_label,#525252,1.0,point,Buildings
 class.1.label,class_label,#99000d,1.0,solid,Highest priority
 class.1.text,class_text,,,,"Plan survey here first. It is {area_share} of the area, about {area_km2} km². In testing, {held} of the known hazard ground fell here."
 class.2.label,class_label,#e6550d,1.0,solid,High priority
@@ -10,12 +17,12 @@ class.4.label,class_label,#fee6ce,0.6,solid,Lower priority
 class.4.text,class_text,,,,"The rest of the area, about {area_km2} km². In testing, {held} of the known hazard ground fell here."
 no_map_data.label,class_label,#636363,1.0,hatch,No map data
 no_map_data.text,class_text,,,,The map has no data for this ground. Use other information here.
+legend.few_hazards,fixed_line,,,,Too few hazards are known here to say how much each class holds.
 legend.not_safe,fixed_line,,,,"Lower priority does not mean safe. In testing, {held_lowest} of the known hazard ground fell in the lower-priority class."
 legend.not_safe_none,fixed_line,,,,"{lowest_label} does not mean safe. The test used known hazards only. Hazards that nobody has recorded can lie anywhere on this map."
 legend.recorded_only,fixed_line,,,,The map shows where hazards have been recorded so far. Ground that nobody has surveyed can rank low for that reason alone.
 legend.nts_only,fixed_line,,,,Use this map to decide where non-technical survey goes first. The map never cancels or releases land.
-legend.optimistic,fixed_line,,,,The numbers come from testing on places where hazards were already known. In new places the map will probably do less well.
-legend.few_hazards,fixed_line,,,,Too few hazards are known here to say how much each class holds.
+legend.optimistic,fixed_line,,,,"The numbers come from testing on places where hazards were already known. In regions with no recorded hazards nearby, the map can miss hazard ground."
 legend.no_band,fixed_line,,,,"These numbers are rounded coarsely, because their spread between runs was not measured."
 legend.band_sites,fixed_line,,,,The shares are rounded. They would change if other hazards were on record.
 legend.band_seeds,fixed_line,,,,The shares are rounded. They change a little each time the model is rebuilt.

@@ -28,6 +28,7 @@ import logging
 import os
 import sys
 from collections.abc import Callable
+from datetime import date
 from pathlib import Path
 
 from landrelease import __version__, records
@@ -106,6 +107,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="no noise band: every class on the coarsest ladder, and the legend says the spread was not measured",
     )
     p_field.add_argument("--summary-only", action="store_true", help="print the class numbers, write nothing")
+    p_field.add_argument(
+        "--records-up-to",
+        required=True,
+        type=_iso_date,
+        help="YYYY-MM-DD: the last date the hazard records cover (no run records it); the face says so in words",
+    )
+    p_field.add_argument("--area-name", help="the area's name on the face (one line); without it a blank is left")
 
     return parser
 
@@ -342,17 +350,31 @@ def _run_repeat(args: argparse.Namespace) -> int:
     return 0 if json.loads((set_dir / repeat_runner.SET_NAME).read_text())["complete"] else 1
 
 
-def _run_field_map(cfg, model: str, noise: str | None, summary_only: bool) -> int:
-    """Write the field map, or print its summary; exit 1 when the run or the band cannot be read for ``model``."""
-    from landrelease import field_output
-
-    band = None if noise is None else Path(noise)  # None: --no-noise-band, which argparse made the only other way
+def _iso_date(text: str) -> date:
+    """A date written exactly YYYY-MM-DD (``date.fromisoformat`` alone would also take 20260630)."""
     try:
-        if summary_only:
-            for line in field_output.summary_lines(cfg, model, band):
+        day = date.fromisoformat(text)
+    except ValueError:
+        day = None
+    if day is None or day.isoformat() != text:
+        raise argparse.ArgumentTypeError(f"a date must be written YYYY-MM-DD, got {text!r}")
+    return day
+
+
+def _run_field_map(cfg, args: argparse.Namespace) -> int:
+    """Write the field map, or print its summary; exit 1 when the run, the band or the place cannot be read."""
+    from landrelease import field_output
+    from landrelease.field_render import Place
+
+    model = args.model
+    band = None if args.noise is None else Path(args.noise)  # None: --no-noise-band, the only other way argparse allows
+    try:
+        place = Place(args.records_up_to, args.area_name)
+        if args.summary_only:
+            for line in field_output.summary_lines(cfg, model, band, place):
                 print(line)
             return 0
-        written = field_output.run_field_map(cfg, model, band)
+        written = field_output.run_field_map(cfg, model, band, place)
     except (FileNotFoundError, KeyError, ValueError) as exc:
         log.error("field map refused: %s", exc)
         return 1
@@ -377,7 +399,7 @@ def main(argv: list[str] | None = None) -> int:
         "check": lambda: _run_check(cfg, getattr(args, "json_out", None)),
         "audit": lambda: _run_audit(cfg),
         "cell-features": lambda: _run_cell_features(cfg),
-        "field-map": lambda: _run_field_map(cfg, args.model, args.noise, args.summary_only),
+        "field-map": lambda: _run_field_map(cfg, args),
         "repeat": lambda: _run_repeat(args),
         "repeat-summary": lambda: _run_repeat_summary(cfg, args),
         "tune": lambda: _run_tune(args, summary=False),

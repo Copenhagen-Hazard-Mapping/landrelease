@@ -10,10 +10,11 @@ The ``.qml`` styles and the legend are generated from it; no word is typed into 
 :func:`check` is the plain-language check (owner, 2026-11-23). It returns one line per problem, empty when there is
 none:
 
-* **class labels, class sentences, the title and the mock-up mark** use no term of ``field/banned_terms.csv``
-  (whole words, any case) - words that read as "safe", promise what a desk assessment cannot, or are jargon;
-* **length**: a class label at most :data:`MAX_LABEL_WORDS` words; every sentence of every text at most
-  :data:`MAX_SENTENCE_WORDS`, counted with each placeholder filled with its longest value (:data:`LONGEST`);
+* **class labels, class sentences, the title, the face's lines (area, records cut-off, north, scale), the base-layer
+  names and the mock-up mark** use no term of ``field/banned_terms.csv`` (whole words, any case) - words that read
+  as "safe", promise what a desk assessment cannot, or are jargon;
+* **length**: a class label or base-layer name at most :data:`MAX_LABEL_WORDS` words; every sentence of every text
+  at most :data:`MAX_SENTENCE_WORDS`, counted with each placeholder filled with its longest value (:data:`LONGEST`);
 * **fixed legend lines** are exempt from the banned list - ``legend.not_safe`` must say "does not mean safe" - and
   are checked for presence instead: each of :data:`REQUIRED_LINES` present and non-empty, and saying what it is for
   (:data:`LINE_MUST_HOLD`);
@@ -31,6 +32,8 @@ from importlib import resources
 
 MAX_LABEL_WORDS = 3
 MAX_SENTENCE_WORDS = 20
+#: The longest area name ``field-map --area-name`` takes: the face's area line is held to the check with it.
+MAX_AREA_WORDS = 6
 
 #: Every placeholder the field code fills, with its longest value - the worst case the length rule is held to.
 LONGEST = {
@@ -40,12 +43,18 @@ LONGEST = {
     "held_lowest": "less than a tenth",
     # The lowest class's label, filled from the table; a label holds at most three words.
     "lowest_label": "three word label",
+    # Given to field-map (owner, 2026-12-04): the area's name, at most MAX_AREA_WORDS words, and the cut-off date.
+    "area_name": " ".join(["word"] * MAX_AREA_WORDS),
+    "records_date": "30 September 2026",
+    "scale_km": "1,000",
 }
 #: The placeholders that carry a number of testing.
 NUMBERS = ("area_share", "area_km2", "held", "held_lowest")
-KINDS = ("title", "class_label", "class_text", "fixed_line", "mockup_mark")
+KINDS = ("title", "face_line", "base_label", "class_label", "class_text", "fixed_line", "mockup_mark")
 #: Kinds held to the banned list; fixed lines are not (see the module docstring).
-SCREENED = ("title", "class_label", "class_text", "mockup_mark")
+SCREENED = ("title", "face_line", "base_label", "class_label", "class_text", "mockup_mark")
+#: Kinds held to the label length.
+LABELS = ("class_label", "base_label")
 REQUIRED_LINES = (
     "legend.not_safe",
     "legend.not_safe_none",
@@ -162,7 +171,7 @@ def _placeholder_problems(row: Label) -> list[str]:
 
 def _length_problems(row: Label) -> list[str]:
     filled = fill_longest(row.text).strip()
-    if row.kind == "class_label" and len(filled.split()) > MAX_LABEL_WORDS:
+    if row.kind in LABELS and len(filled.split()) > MAX_LABEL_WORDS:
         return [f"{row.key}: {len(filled.split())} words, a label holds at most {MAX_LABEL_WORDS}"]
     long_ones = [s for s in _SENTENCE_END.split(filled) if len(s.split()) > MAX_SENTENCE_WORDS]
     return [f"{row.key}: a sentence of {len(s.split())} words, at most {MAX_SENTENCE_WORDS}" for s in long_ones]

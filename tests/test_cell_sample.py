@@ -103,3 +103,42 @@ def test_a_sample_without_ground_has_no_capture():
     sample = CS.CellSample(np.arange(3), np.zeros(3, dtype=np.int64), np.ones(3), np.zeros(3), 3)
     assert CS.capture(np.array([0.1, 0.2, 0.3]), sample) == [None] * len(oof_metrics.BUDGETS)
     assert CS.objective([None] * 4) is None
+
+
+def _by_hand():
+    sample = CS.CellSample(
+        cell=np.arange(6),
+        group=np.zeros(6, dtype=np.int64),
+        weight=np.array([1, 1, 1, 1, 48, 48], dtype=float),
+        ground=np.array([10.0, 20.0, 30.0, 40.0, 0.0, 0.0]),
+        n_area=100,
+    )
+    return sample, np.array([0.9, 0.1, 0.8, 0.2, 0.0, 0.05])
+
+
+def test_the_flagged_cells_of_a_budget_by_hand():
+    sample, score = _by_hand()
+    # order: c0, c2, c3, c1, bg 0.05, bg 0.0; cumulative 1, 2, 3, 4, 52, 100; 2 % -> 2 cells: c0 and c2
+    assert CS.flagged(score, sample, 0.02).tolist() == [True, False, True, False, False, False]
+    assert CS.flagged(score, sample, 0.10).tolist() == [True, True, True, True, False, False]
+
+
+@pytest.mark.parametrize("budget", oof_metrics.BUDGETS)
+def test_the_flagged_cells_hold_the_captured_ground(budget):
+    cells, ground, groups = _cells(n=400)
+    sample = CS.draw(cells, ground, groups, background=60, seed=[5])
+    score = np.random.default_rng(1).random(len(sample.cell))
+    score[::7] = np.nan  # unscored cells are never flagged
+    flagged = CS.flagged(score, sample, budget)
+    assert not flagged[::7].any()
+    capture = CS.capture(score, sample, [budget])[0]
+    assert sample.ground[flagged].sum() / sample.ground.sum() == pytest.approx(capture, abs=1e-12)
+
+
+def test_the_tenths_of_the_ranking_by_area():
+    sample, score = _by_hand()
+    # cumulative weights in rank order 1, 2, 3, 4, 52, 100 of an area of 100: tenths by the cell's cumulative weight
+    tenth = CS.tenths(score, sample)
+    assert tenth.tolist() == [0, 0, 0, 0, 9, 5]  # cell 4 (score 0.0) ranks last
+    score[1] = np.nan
+    assert CS.tenths(score, sample)[1] == -1

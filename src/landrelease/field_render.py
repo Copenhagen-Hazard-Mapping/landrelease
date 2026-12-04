@@ -9,11 +9,15 @@
   fill on ``class``, and a grey 45° hatch (0.3 mm lines, 2.5 mm apart) with a dashed outline, because a paletted
   raster cannot hatch;
 * :func:`boundary_qml` - the map area's boundary as a dashed dark grey outline;
-* :func:`legend_figure` / :func:`draw_legend` - one A4 page: title, the four classes and no map data with swatch,
-  label and sentence, the fixed lines, then the small print (run_id, date, model, rule, label policy, hazard
-  filter). With ``synthetic`` the mock-up mark is drawn too;
-* :func:`map_figure` - the mock-up: classes and hatch over a base map of roads, rivers and buildings, the boundary
-  dashed, the legend beside it, and the mock-up mark across the face and in the footer, always.
+* :func:`legend_figure` / :func:`draw_legend` - one A4 page: title, the area's name and the hazard records' cut-off
+  (:func:`face_lines`), the four classes and no map data with swatch, label and sentence, the fixed lines (the
+  "does not mean safe" line in bold), then the small print (run_id, date, model, rule). With ``synthetic`` the
+  mock-up mark is drawn too;
+* :func:`sidecar_lines` - the technical small print kept off the face (owner, 2026-12-04): label policy, hazard
+  filter, the cut-off as given, the area; ``field-map`` writes it beside the pages, and :func:`pdf_metadata` puts
+  label policy and hazard filter into each PDF's metadata, so they still travel with every artefact.
+
+The map page itself is :mod:`landrelease.field_face`.
 
 matplotlib is the ``analysis`` extra and imported only when a figure is drawn.
 """
@@ -23,11 +27,12 @@ from __future__ import annotations
 import textwrap
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from landrelease.field_map import FieldTexts
-from landrelease.field_text import Label
+from landrelease.field_text import MAX_AREA_WORDS, Label
 from landrelease.heatmap import style_template
 
 if TYPE_CHECKING:
@@ -40,17 +45,49 @@ HATCH = {"angle": "45", "distance": "2.5", "width": "0.3"}
 BOUNDARY_GREY = "#4d4d4d"
 A4 = (8.27, 11.69)
 WRAP = 78
+#: The face's area line without a name: a blank to write it in by hand.
+BLANK = "_" * 24
+MONTHS = (
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+)  # fmt: skip
+#: The fixed lines drawn in bold (owner, 2026-12-04): whichever "does not mean safe" line is shown.
+BOLD_LINES = ("legend.not_safe", "legend.not_safe_none")
+
+
+@dataclass(frozen=True)
+class Place:
+    """What the face says about the ground: the hazard records' cut-off and, optionally, the area's name.
+
+    No run records the cut-off (the hazard layer carries a date per record, not the date of the export), so
+    ``field-map`` takes it as ``--records-up-to``; a date after today is refused. ``area_name`` is
+    ``--area-name``: one line of at most :data:`MAX_AREA_WORDS` words; ``None`` leaves a blank on the face.
+    """
+
+    records_up_to: date
+    area_name: str | None = None
+
+    def __post_init__(self) -> None:
+        today = datetime.now(UTC).date()
+        if self.records_up_to > today:
+            raise ValueError(f"--records-up-to {self.records_up_to.isoformat()} lies after today ({today.isoformat()})")
+        if self.area_name is None:
+            return
+        words = self.area_name.split()
+        if not words or "\n" in self.area_name or len(words) > MAX_AREA_WORDS:
+            raise ValueError(f"--area-name must be one line of 1-{MAX_AREA_WORDS} words, got {self.area_name!r}")
 
 
 @dataclass(frozen=True)
 class Footer:
-    """What the small print carries besides the rule: the run, the date, the model, and what travels with it."""
+    """What the small print carries besides the rule: the run, the date, the model, what travels with it, the place."""
 
     run_id: str
     date: str
     model: str
     label_policy: str
     hazard_filter: str
+    place: Place
 
 
 def _rows(table: list[Label]) -> dict[str, Label]:
@@ -180,12 +217,46 @@ def _pyplot() -> Any:
 
 
 def footer_lines(footer: Footer, rule: str) -> list[str]:
-    """The small print, in order."""
+    """The small print on the face, in order: run, date and model, then the rule."""
+    return [f"run {footer.run_id} · {footer.date} · model {footer.model}", rule]
+
+
+def records_text(day: date) -> str:
+    """A date in plain words: 2026-06-30 -> "30 June 2026", the same in any locale."""
+    return f"{day.day} {MONTHS[day.month - 1]} {day.year}"
+
+
+def face_lines(footer: Footer, table: list[Label]) -> list[str]:
+    """The area line and the cut-off line, filled from the table."""
+    rows = _rows(table)
+    name = footer.place.area_name or BLANK
     return [
-        f"run {footer.run_id} · {footer.date} · model {footer.model}",
-        rule,
-        f"Label policy: {footer.label_policy}. Hazard filter: {footer.hazard_filter}.",
+        rows["face.area"].text.replace("{area_name}", name),
+        rows["face.records"].text.replace("{records_date}", records_text(footer.place.records_up_to)),
     ]
+
+
+def _policy_line(footer: Footer) -> str:
+    return f"Label policy: {footer.label_policy}. Hazard filter: {footer.hazard_filter}."
+
+
+def sidecar_lines(footer: Footer, texts: FieldTexts) -> list[str]:
+    """The technical small print, off the face: the run, the rule, what travels with it, the place as given."""
+    return [
+        f"run_id: {footer.run_id}",
+        f"date: {footer.date}",
+        f"model: {footer.model}",
+        texts.rule_line,
+        _policy_line(footer),
+        f"Hazard records up to: {footer.place.records_up_to.isoformat()} (given to field-map with --records-up-to)",
+        f"Area: {footer.place.area_name or '(not given)'}",
+        *texts.notes,
+    ]
+
+
+def pdf_metadata(footer: Footer) -> dict[str, str]:
+    """The PDF's metadata: label policy and hazard filter travel with the page without being on its face."""
+    return {"Title": f"field map, run {footer.run_id}, model {footer.model}", "Keywords": _policy_line(footer)}
 
 
 def _wrap(text: str, width: int = WRAP) -> str:
@@ -208,7 +279,9 @@ def draw_legend(ax: Axes, texts: FieldTexts, table: list[Label], footer: Footer,
     rows = _rows(table)
     ax.set_axis_off()
     ax.text(0.0, 0.98, texts.title, fontsize=16, fontweight="bold", va="top")
-    y = 0.91
+    for i, line in enumerate(face_lines(footer, table)):
+        ax.text(0.0, 0.945 - 0.02 * i, line, fontsize=10, va="top")
+    y = 0.87
     entries = [(rows[f"class.{c.number}.label"], c.label, c.text) for c in texts.classes]
     entries.append((rows["no_map_data.label"], *texts.no_map_data))
     for row, label, sentence in entries:
@@ -216,8 +289,8 @@ def draw_legend(ax: Axes, texts: FieldTexts, table: list[Label], footer: Footer,
         ax.text(0.08, y, label, fontsize=11, fontweight="bold", va="center")
         ax.text(0.08, y - 0.022, _wrap(sentence, WRAP - 8), fontsize=8.5, va="top")
         y -= 0.022 + 0.016 * len(textwrap.wrap(sentence, WRAP - 8)) + 0.03
-    for _, line in texts.lines:
-        ax.text(0.0, y, _wrap(line), fontsize=9, va="top")
+    for key, line in texts.lines:
+        ax.text(0.0, y, _wrap(line), fontsize=9, va="top", fontweight="bold" if key in BOLD_LINES else "normal")
         y -= 0.017 * len(textwrap.wrap(line, WRAP)) + 0.012
     small = [*footer_lines(footer, texts.rule_line), *texts.notes]
     if synthetic:
@@ -236,48 +309,6 @@ def legend_figure(texts: FieldTexts, table: list[Label], footer: Footer, *, synt
     return figure
 
 
-def map_figure(layers: dict[str, Any], texts: FieldTexts, table: list[Label], footer: Footer) -> Figure:
-    """The mock-up: the map left, the legend right, the mock-up mark across the face and in the footer.
-
-    ``layers`` holds GeoDataFrames: ``classes`` (``class``, polygons), ``no_map_data``, ``boundary``, and the base
-    map's ``roads``, ``waterways`` and ``buildings``, any of which may be absent.
-    """
-    plt = _pyplot()
-    rows = _rows(table)
-    figure = plt.figure(figsize=(16.54, 11.69))
-    ax = figure.add_axes((0.02, 0.06, 0.58, 0.88))
-    ax.set_axis_off()
-    _draw_base(ax, layers)
-    for n in (1, 2, 3, 4):
-        part = layers["classes"][layers["classes"]["class"] == n]
-        row = rows[f"class.{n}.label"]
-        if len(part):
-            part.plot(ax=ax, color=row.colour, alpha=float(row.opacity), linewidth=0, zorder=2)
-    grey = rows["no_map_data.label"].colour
-    if layers.get("no_map_data") is not None and len(layers["no_map_data"]):
-        layers["no_map_data"].plot(ax=ax, facecolor="none", edgecolor=grey, hatch="//", linewidth=0.3, zorder=3)
-    if layers.get("boundary") is not None:
-        layers["boundary"].boundary.plot(ax=ax, color=BOUNDARY_GREY, linestyle="--", linewidth=1.0, zorder=4)
-    mark = rows["synthetic.mark"].text
-    face = {"fontsize": 22, "color": "#4d4d4d", "alpha": 0.35, "rotation": 30, "ha": "center", "va": "center"}
-    ax.text(0.5, 0.5, mark, transform=ax.transAxes, zorder=5, **face)
-    draw_legend(figure.add_axes((0.63, 0.06, 0.35, 0.88)), texts, table, footer, synthetic=True)
-    return figure
-
-
-def _draw_base(ax: Axes, layers: dict[str, Any]) -> None:
-    """Roads grey, rivers light blue, buildings small dark points: under the classes, never green."""
-    styles = {
-        "waterways": {"color": "#9ecae1", "linewidth": 1.2},
-        "roads": {"color": "#969696", "linewidth": 0.8},
-        "buildings": {"color": "#525252", "markersize": 2},
-    }
-    for name, style in styles.items():
-        layer = layers.get(name)
-        if layer is not None and len(layer):
-            layer.plot(ax=ax, zorder=1, **style)
-
-
 def drawn_texts(figure: Figure) -> list[str]:
     """Every text drawn on ``figure``, newlines of wrapping undone, empty ones left out."""
     from matplotlib.text import Text
@@ -286,11 +317,11 @@ def drawn_texts(figure: Figure) -> list[str]:
     return [" ".join(t.get_text().split("\n")) for t in figure.findobj(Text) if t.get_text().strip()]
 
 
-def save_pdf(figure: Figure, path: Path) -> Path:
-    """``figure`` as a one-page PDF; the figure is closed."""
+def save_pdf(figure: Figure, path: Path, metadata: dict[str, str] | None = None) -> Path:
+    """``figure`` as a one-page PDF, with ``metadata`` in its document information; the figure is closed."""
     plt = _pyplot()
     path.parent.mkdir(parents=True, exist_ok=True)
-    figure.savefig(path, format="pdf")
+    figure.savefig(path, format="pdf", metadata=metadata)
     plt.close(figure)
     return path
 
