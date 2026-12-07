@@ -203,3 +203,41 @@ def test_a_root_logger_that_has_a_handler_is_left_alone(monkeypatch):
     assert before[0], "pytest installs its own handlers on the root logger"
     configure_logging(logging.INFO, "%(message)s")
     assert (list(logging.root.handlers), sys.excepthook, warnings.showwarning) == before
+
+
+# --------------------------------------------------------------------------- a repeated warning, once per run
+
+#: A tool that fits many models: the same library warning at every fit, between filter changes that reset the
+#: registry Python's own "once" relies on. Owner, 2026-12-04: printed once per run.
+_REPEATED = """
+import logging, warnings
+from landrelease.safe_text import configure_logging, warnings_once
+
+configure_logging(logging.INFO, "%(levelname)s %(message)s")
+warnings_once()
+warnings_once()
+for _ in range(3):
+    with warnings.catch_warnings():
+        warnings.simplefilter("always")
+        warnings.warn("Skipping features without any observed values: ['dist_control_areas']")
+warnings.warn("another warning")
+"""
+
+
+def test_a_repeated_warning_is_printed_once_per_run():
+    err = _run(_REPEATED).stderr.decode("utf-8")
+    assert err.count("Skipping features without any observed values") == 1
+    assert err.count("another warning") == 1
+
+
+def test_without_warnings_once_the_repeated_warning_is_printed_every_time():
+    err = _run(_REPEATED.replace("warnings_once()\n", "")).stderr.decode("utf-8")
+    assert err.count("Skipping features without any observed values") == 3
+
+
+def test_every_diagnostics_tool_prints_a_repeated_warning_once():
+    from pathlib import Path
+
+    scripts = Path(__file__).resolve().parents[1] / "scripts"
+    for name in ("protocols.py", "transfer_gap.py", "fold_errors.py", "category_breakdown.py"):
+        assert "warnings_once()" in (scripts / name).read_text(encoding="utf-8"), name

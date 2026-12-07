@@ -10,7 +10,8 @@ outer folds, scored on the fold's stored cell sample), per model and seed, seeds
   area, 0 the highest scores; ``cell_sample.tenths``), and the same for the fold's other hazard ground;
 - the fold's capture without the largest group (its cells and its ground left out, the area shrunk to match), beside
   the capture with it;
-- the per-site view of ``transfer_gap.py`` for the fold: per budget, the share of its sites with a flagged cell;
+- the per-site view of ``transfer_gap.py`` for the fold: per budget, the share of its sites with a flagged cell, and
+  the share a random ranking is expected to find;
 
 and, once:
 
@@ -52,7 +53,7 @@ from landrelease import outer_regions as OR
 from landrelease import tuning_prepare as TP
 from landrelease.config import load_config
 from landrelease.pipeline import Pipeline
-from landrelease.safe_text import configure_logging
+from landrelease.safe_text import configure_logging, warnings_once
 
 SEEDS = (42, 1, 2)
 MODELS = ("random_forest", "lightgbm")
@@ -100,7 +101,7 @@ def tenth_shares(tenth: np.ndarray, ground: np.ndarray) -> list[float | None]:
 
 def ranking_lines(fold: int, model: str, runs: Sequence[HR.Scored], group: int, set_dir: Path, sites) -> list[str]:
     head = f"outer fold {fold} | {model}"
-    mine, rest, with_, without, found = [], [], [], [], []
+    mine, rest, with_, without, found, chance = [], [], [], [], [], []
     for r in runs:
         own = HR.group_ground(set_dir, r.sample, group)
         tenth = CS.tenths(r.outer, r.sample)
@@ -110,6 +111,7 @@ def ranking_lines(fold: int, model: str, runs: Sequence[HR.Scored], group: int, 
         with_.append(CS.capture(r.outer, r.sample))
         without.append(CS.capture(r.outer[keep], HR.without_group(r.sample, group, own)))
         found.append(_found(r, sites))
+        chance.append(HR.found_at_random(r.sample, sites.cell, sites.site))
     return [
         f"{head} | largest group's hazard ground by tenth of the ranking (0 = highest scores): "
         + _row(_mean_over(mine)),
@@ -119,6 +121,7 @@ def ranking_lines(fold: int, model: str, runs: Sequence[HR.Scored], group: int, 
             f"{_row(_mean_over(without))}"
         ),
         f"{head} | sites found (a site with a flagged cell), share per budget: {_row(_mean_over(found))}",
+        f"{head} | sites found at random (expected share per budget): {_row(_mean_over(chance))}",
         f"{head} | seeds {len(runs)}",
     ]
 
@@ -188,17 +191,7 @@ def feature_lines(group: pd.DataFrame, others: pd.DataFrame, top: int) -> list[s
 
 def categorical_attributes(records: gpd.GeoDataFrame) -> list[str]:
     """Text columns with 2 to :data:`MAX_CATEGORIES` values and fewer values than records; no ``_`` column."""
-    out = []
-    for name in records.columns:
-        if name == records.geometry.name or str(name).startswith("_"):
-            continue
-        column = records[name]
-        if pd.api.types.is_numeric_dtype(column) and not pd.api.types.is_bool_dtype(column):
-            continue
-        n = column.nunique(dropna=True)
-        if 1 < n <= MAX_CATEGORIES and n < len(records):
-            out.append(name)
-    return out
+    return HR.categorical_attributes(records, MAX_CATEGORIES)
 
 
 def category_text(values: pd.Series, in_group: np.ndarray, show_labels: bool) -> str:
@@ -275,6 +268,7 @@ def _group_line(set_dir: Path, group: int, split: OR.OuterSplit) -> str:
 def main(argv: list[str] | None = None) -> int:
     args = parse(argv)
     configure_logging(logging.WARNING, "%(levelname)s %(message)s")
+    warnings_once()
     cfg = load_config(args.config)
     split = OR.OuterSplit.read(args.tuning_set / TP.SHARED / TP.SPLIT)
     prepared = json.loads((args.tuning_set / TP.SHARED / TP.PREPARED).read_text())

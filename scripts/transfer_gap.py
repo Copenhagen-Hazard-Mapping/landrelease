@@ -13,7 +13,8 @@ For each stored outer cell sample of a tuning set (seed, outer fold) and each mo
 - **c.** per fold: its usable cells, its share of all hazard ground, its ground as a share of its area, its groups
   (and those with ground) and sites, the random expectation (the budget itself) and the highest capture attainable at
   each budget (the fold's own cells ranked by their ground, every cell at weight 1);
-- **d.** per budget, the share of the fold's sites with at least one flagged cell, for a and b.
+- **d.** per budget, the share of the fold's sites with at least one flagged cell, for a and b, and the share a random
+  ranking is expected to find (``heldout_refit.site_chance``).
 
 a and b score the same cells, with the same weights, ground and budgets, so they differ only in the model. Seeds are
 averaged per fold. The capture pooled over the folds' samples is printed too, the nearest figure to the report's
@@ -45,7 +46,7 @@ from landrelease import oof_metrics
 from landrelease import outer_regions as OR
 from landrelease import tuning_prepare as TP
 from landrelease.config import load_config
-from landrelease.safe_text import configure_logging
+from landrelease.safe_text import configure_logging, warnings_once
 
 SEEDS = (42, 1, 2)
 MODELS = ("random_forest", "lightgbm")
@@ -142,6 +143,7 @@ def model_lines(fold: int, model: str, runs: Sequence[HR.Scored], sites: HR.Site
     seconds = ", ".join(f"{r.seconds:.0f}" for r in runs)
     site_a = _mean_over([_site_shares(r, r.block, sites) for r in runs])
     site_b = _mean_over([_site_shares(r, r.outer, sites) for r in runs])
+    chance = _mean_over([HR.found_at_random(r.sample, sites.cell, sites.site) for r in runs])
     return [
         f"{head} | a block CV: capture {_row(a)}, mean {_f(CS.objective(a))}; unscored cells per seed {unscored}",
         (
@@ -149,6 +151,7 @@ def model_lines(fold: int, model: str, runs: Sequence[HR.Scored], sites: HR.Site
             f"{_check(runs)}"
         ),
         f"{head} | sites found (a site with a flagged cell), share per budget: a {_row(site_a)}; b {_row(site_b)}",
+        f"{head} | sites found at random (expected share per budget): {_row(chance)}",
         f"{head} | seeds {len(runs)}, seconds per seed {seconds}",
     ]
 
@@ -193,6 +196,7 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse(argv)
     configure_logging(logging.WARNING, "%(levelname)s %(message)s")
+    warnings_once()
     cfg = load_config(args.config)
     split = OR.OuterSplit.read(args.tuning_set / TP.SHARED / TP.SPLIT)
     folds = args.folds if args.folds is not None else tuple(range(split.n_folds))

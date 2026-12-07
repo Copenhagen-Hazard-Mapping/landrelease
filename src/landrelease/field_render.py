@@ -240,8 +240,16 @@ def _policy_line(footer: Footer) -> str:
     return f"Label policy: {footer.label_policy}. Hazard filter: {footer.hazard_filter}."
 
 
+#: The notes file's line on the north arrow (owner, 2026-12-04): it points to grid north, the top of the page.
+NORTH_LINE = (
+    "North arrow: grid north, the top of the page in the run's projected CRS; not true north "
+    "(in a UTM zone the two differ by a few degrees at most)"
+)
+
+
 def sidecar_lines(footer: Footer, texts: FieldTexts) -> list[str]:
-    """The technical small print, off the face: the run, the rule, what travels with it, the place as given."""
+    """The technical small print, off the face: the run, the rule, what travels with it, the place as given, the
+    north arrow's north."""
     return [
         f"run_id: {footer.run_id}",
         f"date: {footer.date}",
@@ -250,6 +258,7 @@ def sidecar_lines(footer: Footer, texts: FieldTexts) -> list[str]:
         _policy_line(footer),
         f"Hazard records up to: {footer.place.records_up_to.isoformat()} (given to field-map with --records-up-to)",
         f"Area: {footer.place.area_name or '(not given)'}",
+        NORTH_LINE,
         *texts.notes,
     ]
 

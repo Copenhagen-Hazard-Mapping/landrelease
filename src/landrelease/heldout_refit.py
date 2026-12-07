@@ -16,8 +16,10 @@ fold)``, :mod:`landrelease.tuning_prepare`) is scored twice per model, both with
 
 Both scores rank the same cells with the same weights, ground and budgets (:mod:`landrelease.cell_sample`): they
 differ only in the model. Also here: which stored files exist, the highest capture attainable at each budget, the
-per-site view (a site counts as found when at least one of its cells with hazard ground is flagged), a sample
-without one group, and the sites' cells, read from the hazard layer over the grid (about the prepare's memory).
+per-site view (a site counts as found when at least one of its cells with hazard ground is flagged) and what a random
+ranking is expected to find there, the samples of several folds pooled as one area, a sample without one group, the
+sites' cells, read from the hazard layer over the grid (about the prepare's memory), and the records' categories with
+the ground of each (owner, 2026-12-04).
 
 It writes nothing and prints nothing: the scripts ``transfer_gap.py`` and ``fold_errors.py`` report.
 """
@@ -33,6 +35,7 @@ from pathlib import Path
 import geopandas as gpd
 import numpy as np
 import pandas as pd
+import shapely
 
 from landrelease import areal, oof_io, oof_metrics, repeats
 from landrelease import cell_sample as CS
@@ -196,6 +199,45 @@ def site_hits(
     return len(np.unique(sites)), len(np.unique(hit))
 
 
+def site_chance(
+    sample: CS.CellSample, budget: float, touch_cell: np.ndarray, touch_site: np.ndarray
+) -> tuple[int, float]:
+    """The sites with a cell in ``sample``, and how many of them a random ranking is expected to find at ``budget``.
+
+    A random ranking flags each cell of the area with the budget's chance ``k / n`` (``k`` the budget's cells, as
+    :func:`landrelease.cell_sample.flagged` counts them), a cell of weight ``w`` standing for ``w`` cells; a site
+    whose cells in the sample weigh ``m`` in all is found with the chance ``1 - (1 - k / n) ** m``.
+    """
+    pairs = np.unique(np.column_stack([np.asarray(touch_cell, np.int64), np.asarray(touch_site, np.int64)]), axis=0)
+    pos = np.searchsorted(sample.cell, pairs[:, 0])
+    inside = pos < len(sample.cell)
+    inside[inside] = sample.cell[pos[inside]] == pairs[inside, 0]
+    if not inside.any():
+        return 0, 0.0
+    sites, weight = np.unique(pairs[inside, 1], return_inverse=True)
+    m = np.bincount(weight, weights=sample.weight[pos[inside]])
+    n = round(sample.n_area)
+    p = oof_metrics.budget_count(budget, n) / n if n else 0.0
+    return len(sites), float((1.0 - (1.0 - p) ** m).sum())
+
+
+def found_at_random(sample: CS.CellSample, touch_cell: np.ndarray, touch_site: np.ndarray) -> list[float | None]:
+    """Per budget, the share of the sample's sites a random ranking is expected to find (:func:`site_chance`)."""
+    out = []
+    for budget in oof_metrics.BUDGETS:
+        n, expected = site_chance(sample, budget, touch_cell, touch_site)
+        out.append(expected / n if n else None)
+    return out
+
+
+def pool(samples: Sequence[CS.CellSample]) -> tuple[CS.CellSample, np.ndarray]:
+    """Samples of disjoint cells as one area, sorted by cell; and the order that sorts their scores, concatenated."""
+    cell = np.concatenate([s.cell for s in samples])
+    order = np.argsort(cell, kind="stable")
+    parts = [np.concatenate([getattr(s, name) for s in samples])[order] for name in ("group", "weight", "ground")]
+    return CS.CellSample(cell[order], *parts, float(sum(s.n_area for s in samples))), order
+
+
 def largest_group(set_dir: Path) -> int:
     """The cross-validation group with the most hazard ground (the ground of no sampled record left out)."""
     ground = pd.read_parquet(set_dir / TP.SHARED / TP.GROUND)
@@ -218,9 +260,9 @@ def without_group(sample: CS.CellSample, group: int, ground_of_group: np.ndarray
     return CS.CellSample(sample.cell[keep], sample.group[keep], weight, rest[keep], float(weight.sum()))
 
 
-def load_sites(cfg: Config) -> Sites:
+def site_layers(cfg: Config) -> tuple[Sites, np.ndarray]:
     """The scored hazard records (the ground's records, ``tuning_prepare._scored_union``) and their cells with
-    ground, over the cached grid: about the prepare's memory."""
+    ground, over the cached grid: about the prepare's memory; and the grid's cell squares."""
     grid = repeats._cached_grid(cfg)
     squares = areal.cell_squares(grid, cfg.predict.grid_resolution_m)
     hazards, incidence = oof_io._hazard_cells(cfg, grid, squares)
@@ -229,4 +271,85 @@ def load_sites(cfg: Config) -> Sites:
     touches = incidence.touches
     touches = touches[touches["record_id"].astype(str).isin(set(ids.tolist())) & (touches["area_m2"] > 0)]
     site = np.searchsorted(ids, touches["record_id"].astype(str).to_numpy(dtype=object))
-    return Sites(touches["cell"].to_numpy(dtype=np.int64), site.astype(np.int64), ids, scored)
+    return Sites(touches["cell"].to_numpy(dtype=np.int64), site.astype(np.int64), ids, scored), squares
+
+
+def load_sites(cfg: Config) -> Sites:
+    """The sites of :func:`site_layers`, without the squares."""
+    return site_layers(cfg)[0]
+
+
+# --------------------------------------------------------------------------- record categories
+
+
+def categorical_attributes(records: gpd.GeoDataFrame, max_categories: int) -> list[str]:
+    """Text columns with 2 to ``max_categories`` values and fewer values than records; no ``_`` column."""
+    out = []
+    for name in records.columns:
+        if name == records.geometry.name or str(name).startswith("_"):
+            continue
+        column = records[name]
+        if pd.api.types.is_numeric_dtype(column) and not pd.api.types.is_bool_dtype(column):
+            continue
+        n = column.nunique(dropna=True)
+        if 1 < n <= max_categories and n < len(records):
+            out.append(name)
+    return out
+
+
+def category_codes(values: pd.Series) -> tuple[np.ndarray, list[str]]:
+    """Each value's category index: the sorted labels, then missing as the last index; and the labels."""
+    text = [None if pd.isna(v) else str(v) for v in values.astype("object")]
+    labels = sorted({v for v in text if v is not None})
+    index = {label: i for i, label in enumerate(labels)}
+    return np.array([len(labels) if v is None else index[v] for v in text], dtype=np.int64), labels
+
+
+@dataclasses.dataclass(frozen=True)
+class RecordCells:
+    """Every (cell, record row) pair with positive ground: the cell, the record's row, the area and the piece of the
+    record inside the cell."""
+
+    cell: np.ndarray
+    row: np.ndarray
+    area: np.ndarray
+    piece: np.ndarray
+
+
+def record_cells(squares: np.ndarray, records: gpd.GeoDataFrame) -> RecordCells:
+    """Each record's ground per cell, once (the incidence rule of ``areal.hazard_incidence``): an STRtree of the
+    records, so each square meets only the few records near it."""
+    squares = np.asarray(squares, dtype=object)
+    polygons = np.asarray(records.geometry.to_numpy())
+    if not len(squares) or not len(polygons):
+        empty = np.zeros(0, dtype=np.int64)
+        return RecordCells(empty, empty, np.zeros(0), np.zeros(0, dtype=object))
+    cell, row = shapely.STRtree(polygons).query(squares, predicate="intersects")
+    piece = shapely.intersection(squares[cell], polygons[row])
+    area = shapely.area(piece)
+    keep = areal.is_hit(area)
+    return RecordCells(cell[keep].astype(np.int64), row[keep].astype(np.int64), area[keep], piece[keep])
+
+
+def ground_by_category(cells: RecordCells, codes: np.ndarray) -> pd.DataFrame:
+    """Hazard ground per (cell, category): ``cell``, ``category``, ``area_m2``; per category the union of its
+    records, so ground under records of two categories counts in both. A cell one record of the category touches
+    takes that record's area; where several do, the union of their pieces inside the cell."""
+    if not len(cells.cell):
+        return pd.DataFrame({"cell": np.zeros(0, np.int64), "category": np.zeros(0, np.int64), "area_m2": np.zeros(0)})
+    category = np.asarray(codes, dtype=np.int64)[cells.row]
+    order = np.lexsort((cells.cell, category))
+    cat, cell = category[order], cells.cell[order]
+    starts = np.flatnonzero(np.r_[True, (cat[1:] != cat[:-1]) | (cell[1:] != cell[:-1])])
+    size = np.diff(np.r_[starts, len(order)])
+    area = cells.area[order[starts]].astype("float64")
+    for g in np.flatnonzero(size > 1):
+        pieces = cells.piece[order[starts[g] : starts[g] + size[g]]]
+        area[g] = float(shapely.area(shapely.union_all(pieces)))
+    rows = pd.DataFrame({"cell": cell[starts], "category": cat[starts], "area_m2": area})
+    return rows.sort_values(["cell", "category"], kind="stable").reset_index(drop=True)
+
+
+def category_ground(squares: np.ndarray, records: gpd.GeoDataFrame, codes: np.ndarray) -> pd.DataFrame:
+    """:func:`ground_by_category` of the records' cells; for several attributes, compute :func:`record_cells` once."""
+    return ground_by_category(record_cells(squares, records), codes)

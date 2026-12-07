@@ -108,6 +108,7 @@ def test_the_report_names_no_label_without_the_option(prepared, capsys):
     assert "other hazard ground of the fold by tenth" in out
     assert "capture without the largest group" in out
     assert "sites found" in out
+    assert "outer fold 1 | random_forest | sites found at random (expected share per budget)" in out
     assert "features differing most" in out and "missing share per feature" in out
     assert "records in the largest group" in out
     assert "attribute 1:" in out or "no categorical attribute" in out

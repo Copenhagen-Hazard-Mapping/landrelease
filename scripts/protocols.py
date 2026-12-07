@@ -46,7 +46,7 @@ from landrelease import tuning_prepare as TP
 from landrelease.config import Config, load_config
 from landrelease.models import build_model
 from landrelease.pipeline import Pipeline
-from landrelease.safe_text import configure_logging
+from landrelease.safe_text import configure_logging, warnings_once
 from landrelease.sampling import KIND_COL, LABEL_COL, RANDOM
 
 THRESHOLDS = (0.5, 0.4)
@@ -302,6 +302,7 @@ def _model_lines(args: argparse.Namespace, inputs: RowInputs, model: str, folds:
 def main(argv: list[str] | None = None) -> int:
     args = parse(argv)
     configure_logging(logging.WARNING, "%(levelname)s %(message)s")
+    warnings_once()
     inputs = read_rows(args.config)
     clean = inputs.rows.clean
     folds = region_folds(inputs, args.tuning_set)

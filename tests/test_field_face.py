@@ -379,3 +379,12 @@ def test_the_cli_requires_the_records_cut_off_and_checks_it(finished_run):
     assert cli.main([*common, "--records-up-to", future]) == 1
     assert cli.main([*common, "--records-up-to", "2026-06-30", "--area-name", "Area A"]) == 0
     assert "Area: Area A" in (cfg.path("field_map") / "priority_random_forest_notes.txt").read_text(encoding="utf-8")
+
+
+def test_the_sidecar_names_the_north_arrow_as_grid_north(table):
+    """Owner, 2026-12-04: the arrow points to grid north, and the notes file says so."""
+    lines = FR.sidecar_lines(_footer(), _texts(table))
+    assert (
+        "North arrow: grid north, the top of the page in the run's projected CRS; not true north "
+        "(in a UTM zone the two differ by a few degrees at most)"
+    ) in lines

@@ -446,13 +446,30 @@ Three scripts read a run and a tuning set and print counts, shares and figures o
 - **`scripts/transfer_gap.py`**: each stored outer cell sample scored twice (`heldout_refit.py`), by the seed's
   block-CV fold models and by the defaults fitted on the other outer folds. The two scores rank the same cells with
   the same weights, ground and budgets. Per fold: the capture of both, their per-site view (the share of sites with a
-  flagged cell), the cells left unscored, the fold's share of the hazard ground and its ground per area, its groups
+  flagged cell, and at random), the cells left unscored, the fold's share of the hazard ground and its ground per area, its groups
   and sites, the random expectation and the highest capture attainable. The held-out score is checked against the
   study record.
 - **`scripts/fold_errors.py`**: one outer fold and the group with the most hazard ground. Where the group's ground
   and the fold's other ground fall in the tenths of the held-out ranking, the capture without the group, per feature
   the group's median as a percentile of the other hazard cells and the missing shares, and the shares of the records'
   categorical attributes as category indices (labels and attribute names only with `--show-labels`).
+- **`scripts/category_breakdown.py`**: per categorical attribute of the records with at most `--max-categories`
+  categories (default 8), per category index: its sites and share of the hazard ground (the union of its records;
+  ground under records of two categories counts in both), and per model the block-CV and held-out capture of its
+  ground, the share of its sites found and the share found at random. Each seed's stored outer samples are pooled
+  as one area, seeds averaged; labels and attribute names only with `--show-labels`.
+- **Sites found at random** (all three cell scripts): a random ranking flags each cell with the budget's chance
+  `k / n`, a cell of weight `w` standing for `w` cells, so a site whose cells weigh `m` is found with the chance
+  `1 - (1 - k / n)^m`; the line gives the mean over the sites. A repeated library warning (the imputer's all-missing
+  column) is printed once per run (`safe_text.warnings_once`).
+- **Category ground** (`category_breakdown.py`): each record's ground per cell is computed once
+  (`heldout_refit.record_cells`) and gathered per category (`ground_by_category`): one record's area where it is the
+  category's only record in the cell, the union of the pieces where there are several. With `--family-map`, the
+  hazard family of each record's raw type value (`hazard_family.py`; a CSV the owner fills in, kept with the data)
+  is one more attribute, named by the family; an unmapped raw value stops the run (exit 1, its count only).
+- **`scripts/record_values.py`**: `states` prints, per raw status of the hazard layer (an index; the label only with
+  `--show-labels`), its records' `label_state` and `label_evidence`; `family-template` writes the family map's
+  template (every distinct raw type value with its records, a blank family) and prints counts only.
 
 ## Heat maps — `heatmap/`, beside `predictions.gpkg`
 

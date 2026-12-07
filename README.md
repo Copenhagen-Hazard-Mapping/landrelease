@@ -702,6 +702,7 @@ landrelease/
 │   ├── tuning_summary.py       # the pilot's reading: spreads, best - trial 0, sample against full area, memory
 │   ├── tuning_decision.py      # a set's decision figures: paired difference per outer fold, the rule, the median
 │   ├── heldout_refit.py        # diagnostics: an outer cell sample scored by block CV and by the held-out defaults
+│   ├── hazard_family.py        # diagnostics: a record's hazard family from its raw type and an owner's map
 │   ├── audit.py                # recomputes oof_metrics.json from the artefacts alone
 │   ├── score_check.py          # two runs' per-row scores compared, one model at a time, rows matched by key
 │   ├── input_paths.py          # two differing recorded input paths: another notation, or another directory

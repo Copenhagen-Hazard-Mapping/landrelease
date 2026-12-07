@@ -107,3 +107,30 @@ def configure_logging(level: int, fmt: str) -> None:
     logging.basicConfig(level=level, handlers=[handler])
     logging.captureWarnings(True)
     sys.excepthook = _excepthook
+
+
+class _OncePerRun(logging.Filter):
+    """Passes each distinct message once: a library warning repeated at every fit is printed the first time."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._seen: set[str] = set()
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        message = record.getMessage()
+        if message in self._seen:
+            return False
+        self._seen.add(message)
+        return True
+
+
+def warnings_once() -> None:
+    """Print each distinct Python warning once per run, for a tool that fits many models (owner, 2026-12-04).
+
+    After :func:`configure_logging`, warnings reach the ``py.warnings`` logger; a filter there drops a repeat of the
+    same text - scikit-learn's imputer warns about an all-missing column at every fit, and its filter changes reset
+    the registry Python's own ``"once"`` action relies on. Calling it again adds no second filter.
+    """
+    logger = logging.getLogger("py.warnings")
+    if not any(isinstance(f, _OncePerRun) for f in logger.filters):
+        logger.addFilter(_OncePerRun())

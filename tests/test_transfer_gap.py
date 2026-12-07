@@ -93,6 +93,7 @@ def test_the_report_prints_both_scores_the_facts_and_the_sites(prepared, capsys)
         assert f"fold {fold} | random_forest | a block CV: capture" in out
         assert f"fold {fold} | random_forest | b held-out region: capture" in out
         assert f"fold {fold} | random_forest | sites found" in out
+        assert f"fold {fold} | random_forest | sites found at random (expected share per budget)" in out
     assert "random expectation 0.0100, 0.0200, 0.0500, 0.1000" in out
     assert "equals the study record: no record" in out
     assert "pooled over 3 folds | random_forest | a" in out
