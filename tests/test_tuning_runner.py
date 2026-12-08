@@ -19,6 +19,9 @@ Added 2026-12-03 after the second pilots (owner): ``--inner-repeats`` (default 1
 1 and 0.1; the cap check writes each outer fold's training rows, largest group and share, and the fold holding the
 largest group, into the set record, and the summary prints them; the summary prints the decision figures
 (:mod:`landrelease.tuning_decision`).
+
+Added 2026-12-07 for run K's tuning check (step 21): a set prepared from other samples is refused before anything
+is written, because run K's sets share A7's tuning folder and the set record does not name the config.
 """
 
 from __future__ import annotations
@@ -244,6 +247,20 @@ def test_an_existing_set_with_other_settings_is_refused(pilot):
     path, _, _ = pilot
     with pytest.raises(ValueError, match="other settings"):
         TR.run_set(_request(path, "pilot", trials=TRIALS + 1))
+
+
+def test_an_existing_set_prepared_from_other_samples_is_refused_and_left_as_it_was(pilot, monkeypatch):
+    """Step 21 (2026-12-07): run K's sets share A7's tuning folder, and the set record does not name the config, so
+    a set name repeated with the same settings from another run must not resume into that run's set."""
+    from landrelease import repeats
+
+    path, _, set_dir = pilot
+    before = {p.name: p.read_bytes() for p in (set_dir, set_dir / TR.RESULTS) for p in sorted(p.glob("*.json"))}
+    monkeypatch.setattr(repeats, "sha256", lambda _: "0" * 64)  # another run's samples
+    with pytest.raises(ValueError, match="other samples"):
+        TR.run_set(_request(path, "pilot"))
+    after = {p.name: p.read_bytes() for p in (set_dir, set_dir / TR.RESULTS) for p in sorted(p.glob("*.json"))}
+    assert after == before
 
 
 def test_the_group_cap_is_checked_before_anything_is_written(pilot, monkeypatch):

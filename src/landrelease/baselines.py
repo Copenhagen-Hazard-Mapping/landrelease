@@ -18,6 +18,10 @@ the same samples, the same rows, the same split per seed, the same report.
   parameters on a subset of the set's columns (:func:`subset_spec`; ``features.feature_spec(columns=...)``), scored
   at the threshold like the models. The rows, and the cells a baseline assesses, stay those of the full set: a
   subset's model imputes what its columns lack, so its figures are measured on the forest's area.
+* **Named forms** (owner, 2026-12-07): ``rank:<feature>:<asc|desc>`` ranks the cells by one feature as the
+  population baseline ranks them by population (``asc``: the smallest value first, e.g. nearest the border for
+  ``dist_border``), filed as ``rank_<feature>_<asc|desc>``; ``population_rank`` is ``rank:population:desc`` under its
+  own name. ``rf_without:<column>[,<column>...]`` is the forest on every column but those named, filed as the forest.
 
 The plan is section 5 of the Gate 2 plan (owner, 2026-11-23); the build, owner 2026-11-30.
 """
@@ -26,6 +30,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -53,20 +58,55 @@ WITHOUT = (POPULATION, ROADS)
 NAMES = (POPULATION_RANK, *SUBSETS)
 #: The stream of the tie-break, beside the seed: ``SeedSequence([seed, TIE_STREAM])``.
 TIE_STREAM = 1
-#: The column the population baseline's stand-in model reads at the samples.
-RANK_COLUMN = "_population_rank"
+#: The column a rank baseline's stand-in model reads at the samples.
+RANK_COLUMN = "_rank"
 AT_FOREST_AREA = "the random forest's flagged area at the threshold, same seed"
+#: The named forms (owner, 2026-12-07): one feature's rank, and the forest without named columns.
+RANK_FORM = re.compile(r"^rank:(?P<feature>[A-Za-z0-9_]+):(?P<direction>asc|desc)$")
+WITHOUT_FORM = re.compile(r"^rf_without:(?P<columns>[A-Za-z0-9_]+(?:,[A-Za-z0-9_]+)*)$")
+FORMS = "rank:<feature>:<asc|desc>, rf_without:<column>[,<column>...]"
 
 
 def model_key(name: str) -> str:
     """The model name a baseline's figures are filed under in ``oof_metrics.json``."""
     _known(name)
-    return POPULATION_RANK if name == POPULATION_RANK else FOREST
+    rank = rank_of(name)
+    if rank is None:
+        return FOREST
+    if name == POPULATION_RANK:
+        return POPULATION_RANK
+    feature, ascending = rank
+    return f"rank_{feature}_{'asc' if ascending else 'desc'}"
+
+
+def is_rank_model(model: str) -> bool:
+    """Whether a model key is a rank baseline's (no model, no probability, a threshold row at the forest's area)."""
+    return model == POPULATION_RANK or model.startswith("rank_")
+
+
+def rank_of(name: str) -> tuple[str, bool] | None:
+    """A rank baseline's feature and whether it ranks ascending; ``None`` for a forest baseline."""
+    if name == POPULATION_RANK:
+        return POPULATION, False
+    match = RANK_FORM.match(name)
+    return None if match is None else (match["feature"], match["direction"] == "asc")
+
+
+def checked(name: str) -> str:
+    """``name`` when it is a baseline, one of :data:`NAMES` or a named form; refused otherwise."""
+    _known(name)
+    return name
 
 
 def _known(name: str) -> None:
-    if name not in NAMES:
-        raise ValueError(f"unknown baseline {name!r}; one of {', '.join(NAMES)}")
+    if name not in NAMES and RANK_FORM.match(name) is None and WITHOUT_FORM.match(name) is None:
+        raise ValueError(f"unknown baseline {name!r}; one of {', '.join(NAMES)}, or {FORMS}")
+
+
+def _dropped(name: str) -> tuple[str, ...] | None:
+    """The columns ``rf_without:...`` leaves out; ``None`` for any other name."""
+    match = WITHOUT_FORM.match(name)
+    return None if match is None else tuple(match["columns"].split(","))
 
 
 # --------------------------------------------------------------------------- the forest on a subset
@@ -75,14 +115,29 @@ def _known(name: str) -> None:
 def subset_columns(cfg: Config, name: str, feature_set: str | None = None) -> list[str]:
     """The columns a forest baseline keeps; refused when the set lacks one it names or leaves out."""
     _known(name)
+    full = feature_spec(cfg, feature_set).columns
+    dropped = _dropped(name)
+    if dropped is not None:
+        lacking = sorted(set(dropped) - set(full))
+        if lacking:
+            raise ValueError(f"the feature set has no column(s) {lacking}; baseline {name!r} cannot leave them out")
+        return [c for c in full if c not in dropped]
     if name not in SUBSETS:
         raise ValueError(f"baseline {name!r} fits no model and has no column subset")
-    full = feature_spec(cfg, feature_set).columns
     lacking = sorted(set(WITHOUT) - set(full))
     if lacking:
         raise ValueError(f"the feature set has no column(s) {lacking}; the baselines need both")
     kept = SUBSETS[name]
     return [c for c in full if (c not in WITHOUT if kept is None else c in kept)]  # the set's order
+
+
+def require_columns(cfg: Config, name: str) -> None:
+    """Refuse, before a set starts, a baseline whose feature or columns the run's feature set lacks."""
+    rank = rank_of(name)
+    if rank is None:
+        subset_columns(cfg, name, cfg.features.feature_set)
+    else:
+        feature_spec(cfg, cfg.features.feature_set, [rank[0]])
 
 
 def subset_spec(cfg: Config, name: str, feature_set: str | None = None) -> FeatureSpec:
@@ -91,6 +146,12 @@ def subset_spec(cfg: Config, name: str, feature_set: str | None = None) -> Featu
 
 
 # --------------------------------------------------------------------------- population alone
+
+
+def signed(values: np.ndarray, *, ascending: bool) -> np.ndarray:
+    """A feature turned so that the cells to rank first carry the largest values: negated when ascending."""
+    values = np.asarray(values, dtype="float64")
+    return -values if ascending else values
 
 
 def _ranked_value(population: np.ndarray) -> np.ndarray:
@@ -181,22 +242,33 @@ def _sample_rank(population: pd.Series) -> np.ndarray:
     return rankdata(filled, method="average") / len(filled)
 
 
-def fit_population(cfg: Config, set_dir: Path, repeat_dir: Path, run_id: str, seed: int) -> None:
-    """The population baseline's parts for one seed: the split, the samples' population and each cell's score."""
+def _rank_feature(name: str) -> tuple[str, bool]:
+    rank = rank_of(name)
+    if rank is None:
+        raise ValueError(f"baseline {name!r} is no rank baseline")
+    return rank
+
+
+def fit_population(
+    cfg: Config, set_dir: Path, repeat_dir: Path, run_id: str, seed: int, name: str = POPULATION_RANK
+) -> None:
+    """A rank baseline's parts for one seed: the split, the samples' feature rank and each cell's score."""
+    feature, ascending = _rank_feature(name)
     repeats.require_samples(cfg, set_dir)
-    feature_spec(cfg, cfg.features.feature_set, [POPULATION])  # refused when the set has no population
+    feature_spec(cfg, cfg.features.feature_set, [feature])  # refused when the set has no such column
     rows = repeats.training_rows(Pipeline(cfg))
-    rows = dataclasses.replace(rows, clean=rows.clean.assign(**{RANK_COLUMN: _sample_rank(rows.clean[POPULATION])}))
+    turned = pd.Series(signed(rows.clean[feature], ascending=ascending), index=rows.clean.index)
+    rows = dataclasses.replace(rows, clean=rows.clean.assign(**{RANK_COLUMN: _sample_rank(turned)}))
     run = repeats.fold_split(cfg, rows, _PopulationRank, [RANK_COLUMN])
     scored = [fit.fold for fit in run.fits]
     feats = CF.load(cfg)[1]
     usable = feats[rows.spec.columns].notna().any(axis=1).to_numpy()
-    population = feats[POPULATION].to_numpy(dtype="float64")
+    value = signed(feats[feature], ascending=ascending)
 
     def cell_scores(cell_fold: np.ndarray) -> np.ndarray:
-        return population_score(population, np.isin(cell_fold, scored) & usable, seed)
+        return population_score(value, np.isin(cell_fold, scored) & usable, seed)
 
-    fitted = repeats.Fitted(set_dir, repeat_dir, rows, run, POPULATION_RANK, run_id)
+    fitted = repeats.Fitted(set_dir, repeat_dir, rows, run, model_key(name), run_id)
     repeats.write_parts(cfg, fitted, cell_scores, {"params": {}})
 
 
@@ -232,22 +304,26 @@ def _forest_row(reference: Path, seed: int, folds: pd.DataFrame) -> dict[str, An
     return {row["row"] if row["row"] == "threshold" else row["area_budget"]: row for row in table}
 
 
-def assemble_population(cfg: Config, set_dir: Path, repeat_dir: Path, run_id: str, seed: int, reference: Path) -> None:
-    """The population baseline's ``oof_metrics.json`` for one seed, at the forest's flagged area of that seed."""
-    gathered = repeats.gather(cfg, set_dir, repeat_dir, [POPULATION_RANK])
+def assemble_population(
+    cfg: Config, set_dir: Path, repeat_dir: Path, run_id: str, seed: int, reference: Path, name: str = POPULATION_RANK
+) -> None:
+    """A rank baseline's ``oof_metrics.json`` for one seed, at the forest's flagged area of that seed."""
+    feature, ascending = _rank_feature(name)
+    key = model_key(name)
+    gathered = repeats.gather(cfg, set_dir, repeat_dir, [key])
     surface = gathered.surface
-    folds = pd.read_parquet(repeat_dir / repeats.PARTS / f"{POPULATION_RANK}.folds.parquet")
+    folds = pd.read_parquet(repeat_dir / repeats.PARTS / f"{key}.folds.parquet")
     forest = _forest_row(reference, seed, folds)
-    score = surface.scores[POPULATION_RANK]
+    score = surface.scores[key]
     cut = cut_for(score, int(forest["threshold"]["n_flagged"]))
     shown = dataclasses.replace(surface, samples=_samples_at_cells(surface, score, cfg.predict.grid_resolution_m))
     body = oof_metrics.report(shown, step_m=cfg.predict.grid_resolution_m, threshold=cut)
-    entry = body["models"][POPULATION_RANK]
+    entry = body["models"][key]
     _require_forest_area(entry["table"], forest, seed)
     entry["threshold_free"] = oof_metrics.threshold_free(surface.samples)
-    population = CF.load(cfg)[1][POPULATION].to_numpy(dtype="float64")
+    value = signed(CF.load(cfg)[1][feature], ascending=ascending)
     overlap = surface.hazard_cells.overlaps.get("positive")
-    entry["tie_expected_capture"] = tie_expected_capture(population, overlap, np.isfinite(score), oof_metrics.BUDGETS)
+    entry["tie_expected_capture"] = tie_expected_capture(value, overlap, np.isfinite(score), oof_metrics.BUDGETS)
     entry["threshold_row_at"] = {"area": AT_FOREST_AREA, "reference_set": Path(reference).name, "seed": seed}
     sites = site_bootstrap.site_table(shown, cut, cfg.field_map.limits)
     repeats.write_repeat(cfg, repeat_dir, run_id, gathered, body, sites)
@@ -276,25 +352,25 @@ def _require_forest_area(table: list[dict[str, Any]], forest: dict[str, Any], se
 
 def fit_task(cfg: Config, set_dir: Path, repeat_dir: Path, name: str, run_id: str, seed: int) -> None:
     """One baseline's ``fit`` task for one seed."""
-    if name == POPULATION_RANK:
-        fit_population(cfg, set_dir, repeat_dir, run_id, seed)
+    if rank_of(name) is not None:
+        fit_population(cfg, set_dir, repeat_dir, run_id, seed, name)
         return
     repeats.fit(cfg, set_dir, repeat_dir, FOREST, run_id, subset_columns(cfg, name, cfg.features.feature_set))
 
 
 def assemble_task(cfg: Config, set_dir: Path, repeat_dir: Path, run_id: str, seed: int, choice: Choice) -> None:
     """One baseline's ``assemble`` task for one seed."""
-    if choice.name != POPULATION_RANK:
+    if rank_of(choice.name) is None:
         repeats.assemble(cfg, set_dir, repeat_dir, run_id)
         return
     if choice.reference is None:
-        raise ValueError(f"{POPULATION_RANK} needs --reference")
-    assemble_population(cfg, set_dir, repeat_dir, run_id, seed, choice.reference)
+        raise ValueError(f"{choice.name} needs --reference")
+    assemble_population(cfg, set_dir, repeat_dir, run_id, seed, choice.reference, choice.name)
 
 
 @dataclasses.dataclass(frozen=True)
 class Choice:
-    """A baseline asked for: its name and, for :data:`POPULATION_RANK`, the seeded set of the models it matches."""
+    """A baseline asked for: its name and, for a rank baseline, the seeded set of the models it matches."""
 
     name: str
     reference: Path | None = None
@@ -302,8 +378,8 @@ class Choice:
     def check(self, seeds: Sequence[int], samples_sha256: str) -> str | None:
         """Refuse what cannot run; returns the reference set's name, if any."""
         _known(self.name)
-        if (self.name == POPULATION_RANK) != (self.reference is not None):
-            raise ValueError(f"--reference is needed by {POPULATION_RANK} and by no other baseline")
+        if (rank_of(self.name) is not None) != (self.reference is not None):
+            raise ValueError("--reference is needed by a rank baseline (population_rank, rank:...) and by no other")
         if self.reference is None:
             return None
         return check_reference(self.reference, seeds, samples_sha256)

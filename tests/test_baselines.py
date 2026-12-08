@@ -163,3 +163,54 @@ def test_an_unknown_baseline_is_refused(scene):
     with pytest.raises(ValueError, match="rf_everything"):
         B.subset_spec(scene, "rf_everything", "expanded")
     assert set(B.NAMES) == {"population_rank", "rf_population", "rf_population_roads", "rf_without_population_roads"}
+
+
+# --------------------------------------------------------------------------- named forms (owner, 2026-12-07, item 3)
+
+
+def test_a_rank_baseline_names_its_feature_and_direction():
+    assert B.rank_of("rank:dist_border:asc") == ("dist_border", True)
+    assert B.rank_of("rank:population:desc") == ("population", False)
+    assert B.rank_of(B.POPULATION_RANK) == ("population", False)  # population_rank is one case of it
+    assert B.rank_of("rf_without:dist_border") is None and B.rank_of("rf_population") is None
+    assert B.model_key("rank:dist_border:asc") == "rank_dist_border_asc"
+    assert B.model_key(B.POPULATION_RANK) == B.POPULATION_RANK
+    assert B.model_key("rf_without:dist_border,population") == B.FOREST
+    assert B.is_rank_model("rank_dist_border_asc") and B.is_rank_model(B.POPULATION_RANK)
+    assert not B.is_rank_model(B.FOREST)
+
+
+@pytest.mark.parametrize(
+    "name", ["rank:dist_border", "rank:dist_border:up", "rank::asc", "rf_without:", "rf_without:a,,b", "rank:a b:asc"]
+)
+def test_a_malformed_named_baseline_is_refused(name):
+    with pytest.raises(ValueError, match="baseline"):
+        B.checked(name)
+
+
+def test_ascending_ranks_the_smallest_value_first_and_no_value_last():
+    distance = np.array([900.0, 50.0, np.nan, 400.0, 10.0])
+    assessed = np.array([True, True, True, True, False])
+    score = B.population_score(B.signed(distance, ascending=True), assessed, seed=42)
+    assert np.isnan(score[4])
+    assert oof_metrics.rank_order(score).tolist() == [1, 3, 0, 2]  # nearest first, the cell without a value last
+    descending = B.population_score(B.signed(distance, ascending=False), assessed, seed=42)
+    assert oof_metrics.rank_order(descending).tolist() == [0, 3, 1, 2]
+
+
+def test_the_forest_without_named_columns_keeps_every_other_column(scene):
+    full = F.feature_spec(scene, "expanded").columns
+    kept = B.subset_spec(scene, "rf_without:dist_border", "expanded").columns
+    assert kept == [c for c in full if c != "dist_border"]
+    two = B.subset_spec(scene, "rf_without:dist_border,population", "expanded").columns
+    assert two == [c for c in full if c not in {"dist_border", "population"}]
+    with pytest.raises(ValueError, match="no column"):
+        B.subset_spec(scene, "rf_without:dist_nowhere", "expanded")
+
+
+def test_a_rank_baseline_needs_a_reference_and_a_forest_baseline_refuses_one(tmp_path):
+    with pytest.raises(ValueError, match="--reference"):
+        B.Choice("rank:dist_border:asc").check([3], "sha")
+    with pytest.raises(ValueError, match="--reference"):
+        B.Choice("rf_without:dist_border", tmp_path).check([3], "sha")
+    assert B.Choice("rf_without:dist_border").check([3], "sha") is None

@@ -210,7 +210,8 @@ def run_set(
 ) -> Path:
     """Run one repeat set and write its record; returns the set's directory. Raises before starting on bad input.
 
-    ``baseline`` runs one of :data:`landrelease.baselines.NAMES` instead of the models (Gate 2 item 2).
+    ``baseline`` runs one of :data:`landrelease.baselines.NAMES`, or a named form (:data:`landrelease.baselines.FORMS`),
+    instead of the models (Gate 2 item 2).
     """
     config = Path(config).resolve()
     cfg = load_config(config)
@@ -220,6 +221,8 @@ def run_set(
     cache = cell_features.require(cfg)
     samples_sha = sha256(cfg.path("samples"))
     reference = None if baseline is None else baseline.check([s for s in chosen_seeds if s is not None], samples_sha)
+    if baseline is not None:
+        baselines.require_columns(cfg, baseline.name)
     set_dir = cfg.path("repeats") / name
     if set_dir.exists():
         raise FileExistsError(f"repeat set {name!r} exists already")
@@ -313,7 +316,7 @@ def _task_main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--seed", default="none")
     parser.add_argument("--run-id")
     parser.add_argument("--model")
-    parser.add_argument("--baseline", choices=baselines.NAMES)
+    parser.add_argument("--baseline", type=baselines.checked)
     parser.add_argument("--reference", type=Path)
     args = parser.parse_args(argv)
     from landrelease.safe_text import configure_logging

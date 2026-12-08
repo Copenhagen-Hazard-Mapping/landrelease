@@ -17,6 +17,10 @@ map draws a finished run and cannot change what was trained or selected.
   the scale of a whole area they read as an unnamed grey scatter and the named places stand for settlements.
 * ``place_labels``: layers whose largest named features are labelled on the map page (:class:`PlaceLayer`), the
   names read at run time from the layer's ``name_field``; none by default.
+* ``base_filter``: per base layer, the classes of one column to keep (:class:`BaseFilter`), e.g. only rivers of a
+  waterways layer that also holds canals, streams and drains; off by default (owner, 2026-12-07).
+* ``sources``: the base data's sources (:class:`Sources`): one line at the foot of the face, a block in the notes
+  file; none by default. No line names who made the map (owner, 2026-12-07: not agreed).
 
 Limits and caps are ascending, above 0, below 1 and multiples of 0.005: the evaluation's coverage curve has a point
 every 0.5 % of the assessed area, so each limit's number is read from it, never interpolated.
@@ -30,6 +34,8 @@ from itertools import pairwise
 from typing import Any
 
 RULES = ("area_share", "hazard_share")
+#: How a place layer's ``size_field`` ranks: a population ranks largest first, a rank (1 the largest) smallest first.
+SIZE_ORDERS = ("largest_first", "smallest_first")
 #: The base layers the map page can draw, by path key; each has a ``base.<key>`` row in the label table.
 BASE_LAYERS = ("roads", "waterways", "buildings")
 #: The most labels one layer may ask for: more would cover the classes they are meant to locate.
@@ -43,14 +49,15 @@ class PlaceLayer:
     """A layer whose largest named features the map page labels.
 
     ``path`` is relative to the workspace root, an extension-less stem or a file. ``size_field`` ranks the features,
-    largest first; without it polygons rank by area and lines by length, and points are refused. ``count`` labels
-    at most this many.
+    largest first (``size_order: smallest_first`` for a rank where 1 is the largest place); without it polygons rank
+    by area and lines by length, and points are refused. ``count`` labels at most this many.
     """
 
     path: str
     name_field: str
     size_field: str | None = None
     count: int = 10
+    size_order: str = "largest_first"
 
     def __post_init__(self) -> None:
         for key in ("path", "name_field"):
@@ -61,6 +68,45 @@ class PlaceLayer:
             raise ValueError(f"field.place_labels: size_field must be a field name or absent, got {self.size_field!r}")
         if not isinstance(self.count, int) or isinstance(self.count, bool) or not 0 <= self.count <= MAX_LABELS:
             raise ValueError(f"field.place_labels: count must be an integer 0-{MAX_LABELS}, got {self.count!r}")
+        if self.size_order not in SIZE_ORDERS:
+            orders = list(SIZE_ORDERS)
+            raise ValueError(f"field.place_labels: size_order must be one of {orders}, got {self.size_order!r}")
+
+
+def _one_line(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip()) and "\n" not in value
+
+
+@dataclass(frozen=True)
+class BaseFilter:
+    """The classes of one column of a base layer that the map draws; every other feature is left out."""
+
+    column: str
+    keep: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        if not _one_line(self.column):
+            raise ValueError(f"field.base_filter: column must be a field name, got {self.column!r}")
+        keep = self.keep
+        if not isinstance(keep, list | tuple) or not keep or not all(_one_line(v) for v in keep):
+            raise ValueError(f"field.base_filter: keep must list one or more class values, got {keep!r}")
+        object.__setattr__(self, "keep", tuple(keep))
+
+
+@dataclass(frozen=True)
+class Sources:
+    """The base data's sources: ``face``, one line at the foot of the map page; ``notes``, the notes file's block."""
+
+    face: str | None = None
+    notes: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.face is not None and not _one_line(self.face):
+            raise ValueError(f"field.sources: face must be one non-empty line, got {self.face!r}")
+        notes = self.notes
+        if not isinstance(notes, list | tuple) or not all(_one_line(v) for v in notes):
+            raise ValueError(f"field.sources: notes must be a list of non-empty lines, got {notes!r}")
+        object.__setattr__(self, "notes", tuple(notes))
 
 
 @dataclass(frozen=True)
@@ -72,6 +118,8 @@ class FieldCfg:
     min_sites: int = 30
     base_layers: list[str] = field(default_factory=lambda: ["roads", "waterways"])
     place_labels: tuple[PlaceLayer, ...] = ()
+    base_filter: dict[str, BaseFilter] = field(default_factory=dict)
+    sources: Sources = field(default_factory=Sources)
 
     def __post_init__(self) -> None:
         if self.rule not in RULES:
@@ -87,6 +135,40 @@ class FieldCfg:
                 f"field.base_layers must list each of {list(BASE_LAYERS)} at most once, got {self.base_layers!r}"
             )
         object.__setattr__(self, "place_labels", _place_layers(self.place_labels))
+        object.__setattr__(self, "base_filter", _base_filters(self.base_filter))
+        object.__setattr__(self, "sources", _sources(self.sources))
+
+
+def _keys(block: str, value: dict[str, Any], allowed: set[str]) -> None:
+    unknown = sorted(set(value) - allowed)
+    if unknown:
+        raise ValueError(f"field.{block}: unknown key(s) {unknown}; expected some of {sorted(allowed)}")
+
+
+def _base_filters(values: object) -> dict[str, BaseFilter]:
+    """``base_filter`` as :class:`BaseFilter` per base layer; an unknown layer or key is refused, naming it."""
+    if not isinstance(values, dict) or not set(values) <= set(BASE_LAYERS):
+        raise ValueError(f"field.base_filter must map some of {list(BASE_LAYERS)} to a filter, got {values!r}")
+    out = {}
+    for name, value in values.items():
+        if isinstance(value, BaseFilter):
+            out[name] = value
+            continue
+        if not isinstance(value, dict) or "column" not in value or "keep" not in value:
+            raise ValueError(f"field.base_filter.{name} needs column and keep, got {value!r}")
+        _keys("base_filter", value, {"column", "keep"})
+        out[name] = BaseFilter(value["column"], value["keep"])
+    return out
+
+
+def _sources(value: object) -> Sources:
+    if isinstance(value, Sources):
+        return value
+    mapping = isinstance(value, dict)
+    if not mapping:
+        raise ValueError(f"field.sources must be a mapping of face and notes, got {value!r}")
+    _keys("sources", value, {"face", "notes"})
+    return Sources(value.get("face"), value.get("notes") or ())
 
 
 def _place_layers(values: object) -> tuple[PlaceLayer, ...]:

@@ -26,11 +26,12 @@ from __future__ import annotations
 
 import textwrap
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from landrelease.field_config import Sources
 from landrelease.field_map import FieldTexts
 from landrelease.field_text import MAX_AREA_WORDS, Label
 from landrelease.heatmap import style_template
@@ -62,15 +63,23 @@ class Place:
     No run records the cut-off (the hazard layer carries a date per record, not the date of the export), so
     ``field-map`` takes it as ``--records-up-to``; a date after today is refused. ``area_name`` is
     ``--area-name``: one line of at most :data:`MAX_AREA_WORDS` words; ``None`` leaves a blank on the face.
+    ``boundary_source`` is ``--boundary-source``: one line naming where the boundary comes from and what its
+    licence requires; the notes file carries it, the face does not. ``hazard_source`` is ``--hazard-source``: one
+    neutral line on the hazard data, at the foot of the face and in the notes (owner, 2026-12-07); off by default.
     """
 
     records_up_to: date
     area_name: str | None = None
+    boundary_source: str | None = None
+    hazard_source: str | None = None
 
     def __post_init__(self) -> None:
         today = datetime.now(UTC).date()
         if self.records_up_to > today:
             raise ValueError(f"--records-up-to {self.records_up_to.isoformat()} lies after today ({today.isoformat()})")
+        for option, value in (("--boundary-source", self.boundary_source), ("--hazard-source", self.hazard_source)):
+            if value is not None and (not value.strip() or "\n" in value):
+                raise ValueError(f"{option} must be one non-empty line, got {value!r}")
         if self.area_name is None:
             return
         words = self.area_name.split()
@@ -88,6 +97,8 @@ class Footer:
     label_policy: str
     hazard_filter: str
     place: Place
+    #: The base data's sources (``field.sources``): a line at the foot of the face, a block in the notes.
+    sources: Sources = field(default_factory=Sources)
 
 
 def _rows(table: list[Label]) -> dict[str, Label]:
@@ -236,6 +247,27 @@ def face_lines(footer: Footer, table: list[Label]) -> list[str]:
     ]
 
 
+def foot_lines(footer: Footer, table: list[Label]) -> list[str]:
+    """The lines at the foot of the map page: the sources line and the hazard line, each only when given."""
+    rows = _rows(table)
+    lines = []
+    if footer.sources.face:
+        lines.append(f"{rows['face.sources'].text}: {footer.sources.face}")
+    if footer.place.hazard_source:
+        lines.append(f"{rows['face.hazard_source'].text}: {footer.place.hazard_source}")
+    return lines
+
+
+def _source_lines(footer: Footer) -> list[str]:
+    """The notes file's sources block and hazard line; "(not given)" where none was."""
+    sources = ["Sources:", *(f"  {line}" for line in footer.sources.notes)] if footer.sources.notes else []
+    hazard = footer.place.hazard_source
+    return [
+        *(sources or ["Sources: (not given)"]),
+        "Hazard data: " + (f"{hazard} (given to field-map with --hazard-source)" if hazard else "(not given)"),
+    ]
+
+
 def _policy_line(footer: Footer) -> str:
     return f"Label policy: {footer.label_policy}. Hazard filter: {footer.hazard_filter}."
 
@@ -246,19 +278,33 @@ NORTH_LINE = (
     "(in a UTM zone the two differ by a few degrees at most)"
 )
 
+#: The notes file's line on the capture figures' area (owner, 2026-12-07, for run K, a study region).
+BUDGET_AREA_LINE = (
+    "Capture figures: each area budget is a share of this run's assessed area, so they are not comparable with "
+    "the figures of a run over another area (a study region against the whole country, or the reverse)"
+)
+
 
 def sidecar_lines(footer: Footer, texts: FieldTexts) -> list[str]:
     """The technical small print, off the face: the run, the rule, what travels with it, the place as given, the
-    north arrow's north."""
+    boundary's source, the north arrow's north, that capture figures of another area are not comparable, and the
+    sources of the base data and the hazard data."""
+    source = footer.place.boundary_source
     return [
         f"run_id: {footer.run_id}",
         f"date: {footer.date}",
         f"model: {footer.model}",
         texts.rule_line,
         _policy_line(footer),
-        f"Hazard records up to: {footer.place.records_up_to.isoformat()} (given to field-map with --records-up-to)",
+        (
+            f"Latest hazard data: {footer.place.records_up_to.isoformat()}, the date the hazard records were last "
+            "received (given to field-map with --records-up-to); the export date at source is to be confirmed"
+        ),
         f"Area: {footer.place.area_name or '(not given)'}",
+        "Boundary source: " + (f"{source} (given to field-map with --boundary-source)" if source else "(not given)"),
         NORTH_LINE,
+        BUDGET_AREA_LINE,
+        *_source_lines(footer),
         *texts.notes,
     ]
 

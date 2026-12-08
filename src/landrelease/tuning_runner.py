@@ -22,7 +22,9 @@ written before them reads as ``blocks`` with one count (:data:`RECORD_DEFAULTS`)
 ``--inner-repeats`` N averages the inner objective over N assignments (:func:`landrelease.tuning.score`), and
 ``--max-group-share`` sets the cap (default :data:`landrelease.records.MAX_GROUP_SHARE`); both are in the set record,
 an older record reads as 1 and 0.1, and the check writes each outer fold's share and the fold holding the largest
-group into the record (``group_cap``), which the summary prints. Then the tasks, at most
+group into the record (``group_cap``), which the summary prints. Added 2026-12-07 (step 21): the set record does not
+name the config and run K's sets share A7's tuning folder, so an existing set prepared from other samples is refused
+before anything is written. Then the tasks, at most
 ``--workers`` at once (``repeat_runner.run_tasks``, which records each process's wall time and peak memory): one
 ``prepare`` (:mod:`landrelease.tuning_prepare`), one ``study`` per (seed, outer fold, model) (:mod:`landrelease.tuning`)
 and, with ``--pilot``, one ``full`` per model, the inner objective of the defaults
@@ -44,7 +46,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from landrelease import records
+from landrelease import records, repeats
 from landrelease import repeat_runner as RR
 from landrelease import tuning as T
 from landrelease import tuning_prepare as TP
@@ -175,6 +177,14 @@ def _open_set(cfg: Config, request: Request) -> Path:
     path = set_dir / SET_NAME
     if path.is_file() and RECORD_DEFAULTS | json.loads(path.read_text())["request"] != request.settings_record():
         raise ValueError(f"tuning set {request.name} exists with other settings; give another --set-name")
+    if (set_dir / TP.SHARED / TP.PREPARED).is_file():
+        try:
+            repeats.require_samples(cfg, set_dir)
+        except ValueError:
+            raise ValueError(
+                f"tuning set {request.name} was prepared from other samples (another run's, or this run's before "
+                "they changed); give another --set-name"
+            ) from None
     (set_dir / RESULTS).mkdir(parents=True, exist_ok=True)
     return set_dir
 

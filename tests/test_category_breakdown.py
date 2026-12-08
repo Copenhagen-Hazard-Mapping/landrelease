@@ -88,6 +88,47 @@ def test_the_report_by_category_hides_the_labels(prepared, capsys):
     assert str(root) not in out
 
 
+def test_one_line_set_for_all_sites_comes_before_the_first_attribute(prepared, capsys):
+    """Owner, 2026-12-07, item 4a: one per-site figure for the whole run, all sites together."""
+    path, set_dir, _ = prepared
+    argv = ["--config", str(path), "--tuning-set", str(set_dir), "--models", "random_forest", "--seeds", "42"]
+    assert B.main(argv) == 0
+    lines = capsys.readouterr().out.splitlines()
+    head = [i for i, line in enumerate(lines) if line.startswith("all sites | sites ")]
+    assert len(head) == 1 and lines[head[0]].endswith(", share of hazard ground 1.0000")
+    first_attribute = min(i for i, line in enumerate(lines) if line.startswith("attribute 1 |"))
+    assert head[0] < first_attribute
+    block = lines[head[0] + 1 : head[0] + 5]
+    assert block[0].startswith("all sites | random_forest | a block CV: capture ")
+    assert block[1].startswith("all sites | random_forest | b held-out regions: capture ")
+    assert block[2].startswith("all sites | random_forest | sites found, share per budget: a ")
+    assert block[3].startswith("all sites | random_forest | sites found at random (expected share per budget): ")
+    n_all = int(lines[head[0]].split("| sites ")[1].split(",")[0])
+    heads = [x for x in lines if x.startswith("attribute 1 | category") and ", share of hazard ground " in x]
+    per_category = [int(x.split("| sites ")[1].split(",")[0]) for x in heads]
+    assert n_all == sum(per_category)  # every site in exactly one category of an attribute
+
+
+def test_all_sites_are_reported_even_without_a_categorical_attribute(prepared, capsys):
+    path, set_dir, _ = prepared
+    argv = ["--config", str(path), "--tuning-set", str(set_dir), "--models", "random_forest", "--seeds", "42"]
+    assert B.main(argv + ["--max-categories", "2", "--folds", "0"]) == 0
+    out = capsys.readouterr().out
+    assert "all sites | random_forest | a block CV: capture " in out
+    assert "no categorical attribute with at most 2 categories" in out
+
+
+def test_all_sites_by_hand_take_the_sample_ground():
+    runs = [
+        _scored(0, [4, 9], [1, 49], [5, 0], [0.9, 0.1], [0.2, 0.8]),
+        _scored(1, [1, 6], [1, 49], [0, 3], [0.5, 0.6], [0.7, 0.3]),
+    ]
+    row = B.category_row([runs], None, np.array([4, 6]), np.array([0, 1]))
+    # a flags cell 4 alone at every budget: 5 of the 8 m² of all ground; one of the two sites
+    assert row.a == pytest.approx([5 / 8] * 4)
+    assert row.found_a == pytest.approx([0.5] * 4)
+
+
 def test_the_labels_are_shown_only_with_the_option(prepared, capsys):
     path, set_dir, _ = prepared
     argv = ["--config", str(path), "--tuning-set", str(set_dir), "--models", "random_forest", "--seeds", "42"]

@@ -1,12 +1,15 @@
 key,kind,colour,opacity,pattern,en
 title,title,,,,Where to survey first
 face.area,face_line,,,,Area: {area_name}
-face.records,face_line,,,,Hazard records up to {records_date}
+face.records,face_line,,,,Latest hazard data: {records_date}. Later changes are not shown.
+face.sources,face_line,,,,Sources
+face.hazard_source,face_line,,,,Hazard data
 face.north,face_line,,,,N
 face.scale,face_line,,,,{scale_km} km
-base.roads,base_label,#969696,1.0,line,Roads
-base.waterways,base_label,#9ecae1,1.0,line,Rivers
+base.roads,base_label,#a6a6a6,1.0,line,Roads
+base.waterways,base_label,#4292c6,1.0,line,Rivers
 base.buildings,base_label,#525252,1.0,point,Buildings
+base.boundary,base_label,#4d4d4d,1.0,dash,Area boundary
 class.1.label,class_label,#99000d,1.0,solid,Highest priority
 class.1.text,class_text,,,,"Plan survey here first. It is {area_share} of the area, about {area_km2} km². In testing, {held} of the known hazard ground fell here."
 class.2.label,class_label,#e6550d,1.0,solid,High priority

@@ -43,6 +43,7 @@ log = logging.getLogger("landrelease")
 AGGREGATE_ONLY = frozenset({"repeat", "repeat-summary", "tune", "tune-summary"})
 #: ``landrelease.baselines.NAMES``, spelled out so that the parser needs no import of the pipeline (a test checks).
 BASELINE_NAMES = "population_rank, rf_population, rf_population_roads, rf_without_population_roads"
+BASELINE_FORMS = "rank:<feature>:<asc|desc>, rf_without:<column>[,<column>...]"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -114,6 +115,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="YYYY-MM-DD: the last date the hazard records cover (no run records it); the face says so in words",
     )
     p_field.add_argument("--area-name", help="the area's name on the face (one line); without it a blank is left")
+    p_field.add_argument(
+        "--boundary-source", help="one line for the notes file: the boundary's source and its attribution requirement"
+    )
+    p_field.add_argument(
+        "--hazard-source", help="one neutral line on the hazard data, at the foot of the face and in the notes"
+    )
 
     return parser
 
@@ -129,8 +136,9 @@ def _add_repeat_parsers(sub: argparse._SubParsersAction, add_common: Callable[[a
     p_rep.add_argument("--models", type=lambda s: [m for m in s.split(",") if m], help="default: every enabled model")
     p_rep.add_argument("--workers", type=int, default=os.cpu_count() or 1, help="subprocesses at once (default: cores)")
     p_rep.add_argument("--set-name", help="the set's directory under paths.repeats (default: mode and UTC time)")
-    p_rep.add_argument("--baseline", help=f"item 2: run a baseline instead of the models, one of {BASELINE_NAMES}")
-    p_rep.add_argument("--reference", type=Path, help="population_rank: the seeded set whose forest it is matched to")
+    helps = f"item 2: run a baseline instead of the models, one of {BASELINE_NAMES}, or {BASELINE_FORMS}"
+    p_rep.add_argument("--baseline", help=helps)
+    p_rep.add_argument("--reference", type=Path, help="a rank baseline: the seeded set whose forest it is matched to")
 
     p_sum = sub.add_parser("repeat-summary", help="item 1: figures over a repeat set's repeats, aggregated only")
     add_common(p_sum)
@@ -369,7 +377,7 @@ def _run_field_map(cfg, args: argparse.Namespace) -> int:
     model = args.model
     band = None if args.noise is None else Path(args.noise)  # None: --no-noise-band, the only other way argparse allows
     try:
-        place = Place(args.records_up_to, args.area_name)
+        place = Place(args.records_up_to, args.area_name, args.boundary_source, args.hazard_source)
         if args.summary_only:
             for line in field_output.summary_lines(cfg, model, band, place):
                 print(line)

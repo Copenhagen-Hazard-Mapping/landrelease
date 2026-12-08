@@ -29,6 +29,12 @@ from landrelease.config import load_config
 from landrelease.pipeline import Pipeline
 
 SEEDS = [3, 4]
+#: The named forms (owner, 2026-12-07, item 3): one feature's rank, and the forest without named columns.
+NAMED = ("rank:dist_border:asc", "rf_without:dist_border")
+
+
+def _set_name(name: str) -> str:
+    return "base_" + name.replace(":", "_").replace(",", "_")
 
 
 def _config(root: Path) -> Path:
@@ -53,10 +59,10 @@ def runs(tmp_path_factory):
         cell_features.build(cfg)
         models = repeat_runner.run_set(path, repeats.SEEDED, SEEDS, workers=2, name="models")
         sets = {"models": models}
-        for name in baselines.NAMES:
-            reference = models if name == baselines.POPULATION_RANK else None
+        for name in (*baselines.NAMES, *NAMED):
+            reference = models if baselines.rank_of(name) is not None else None
             choice = baselines.Choice(name, reference)
-            sets[name] = repeat_runner.run_set(path, repeats.SEEDED, SEEDS, 2, f"base_{name}", None, choice)
+            sets[name] = repeat_runner.run_set(path, repeats.SEEDED, SEEDS, 2, _set_name(name), None, choice)
         return path, cfg, sets
     finally:
         logging.disable(logging.NOTSET)
@@ -78,20 +84,20 @@ def _folds(set_dir: Path, seed: int) -> pd.DataFrame:
 # --------------------------------------------------------------------------- every baseline
 
 
-@pytest.mark.parametrize("name", baselines.NAMES)
+@pytest.mark.parametrize("name", (*baselines.NAMES, *NAMED))
 def test_a_baseline_set_is_complete_and_splits_as_the_models_did(runs, name):
     _, _, sets = runs
     record = json.loads((sets[name] / repeat_runner.SET_NAME).read_text())
     assert record["complete"] and record["samples_unchanged"]
     assert record["baseline"] == name
     assert record["models"] == [baselines.model_key(name)]
-    assert record["reference"] == ("models" if name == baselines.POPULATION_RANK else None)
+    assert record["reference"] == ("models" if baselines.rank_of(name) is not None else None)
     for seed in SEEDS:
         pd.testing.assert_frame_equal(_folds(sets[name], seed), _folds(sets["models"], seed))
         assert not (sets[name] / repeats.repeat_dir_name(seed) / repeats.PARTS).exists()
 
 
-@pytest.mark.parametrize("name", baselines.NAMES)
+@pytest.mark.parametrize("name", (*baselines.NAMES, *NAMED))
 def test_a_baseline_assesses_the_forests_cells(runs, name):
     """Every area budget flags as many cells as the forest's, so both are measured on the same assessed area."""
     _, _, sets = runs
@@ -225,3 +231,58 @@ def test_the_summary_refuses_a_baseline_set_in_the_place_of_the_models(runs):
         repeat_summary.summary(repeat_summary.Request(sets["models"], pairs=(sets["rf_population"],)))
     with pytest.raises(ValueError, match="no baseline set"):
         repeat_summary.summary(repeat_summary.Request(sets["models"], baselines=(sets["models"],)))
+
+
+# --------------------------------------------------------------------------- the named forms (owner, 2026-12-07)
+
+
+def test_a_rank_baseline_flags_the_forests_count_and_ranks_nearest_first(runs):
+    _, cfg, sets = runs
+    name, key = "rank:dist_border:asc", "rank_dist_border_asc"
+    distance = F.load_features(cfg).set_index("sample_id")["dist_border"]
+    for seed in SEEDS:
+        doc = _doc(sets[name], seed)
+        forest = _rows(_doc(sets["models"], seed), baselines.FOREST)["threshold"]
+        assert _rows(doc, key)["threshold"]["n_flagged"] == forest["n_flagged"]
+        assert doc["models"][key]["threshold_row_at"]["reference_set"] == "models"
+        held = pd.read_parquet(sets[name] / repeats.repeat_dir_name(seed) / "oof_predictions.parquet")
+        value = -distance.loc[held["sample_id"]].to_numpy(dtype="float64")  # nearest first: the smallest scores top
+        value = np.where(np.isnan(value), np.nanmin(value) - 1, value)
+        figures = doc["models"][key]["threshold_free"]
+        assert figures["roc_auc"] == pytest.approx(roc_auc_score(held["label"], value), abs=repeat_summary.MATCH)
+
+
+def test_the_forest_without_a_named_column_keeps_every_other(runs):
+    _, cfg, sets = runs
+    full = F.feature_spec(cfg, cfg.features.feature_set).columns
+    entry = _doc(sets["rf_without:dist_border"], SEEDS[0])["models"][baselines.FOREST]
+    assert entry["columns"] == [c for c in full if c != "dist_border"]
+
+
+def test_the_summary_pairs_the_named_baselines_with_the_forest(runs, capsys):
+    path, _, sets = runs
+    argv = ["repeat-summary", "--config", str(path), "--set", str(sets["models"])]
+    for name in NAMED:
+        argv += ["--baseline", str(sets[name])]
+    assert cli.main(argv) == 0
+    lines = capsys.readouterr().out.splitlines()
+    for name in NAMED:
+        assert any(line.startswith(f"baseline {name}, set {_set_name(name)}: 2 repeat(s)") for line in lines)
+        pair = f"pair {_set_name(name)} - models: 2 seed(s) in both, 0 in one only; same folds on every seed: yes"
+        assert pair in lines
+    assert "  model rank_dist_border_asc - random_forest" in lines
+    assert any("dist_border at the samples" in line for line in lines)
+
+
+@pytest.mark.parametrize("name", ["rank:dist_border:up", "rf_without:dist_nowhere"])
+def test_the_command_refuses_a_malformed_or_unknown_named_baseline(runs, name):
+    path, cfg, sets = runs
+    args = ["--seeds", "3", "--baseline", name, "--set-name", "refused_named"]
+    if name.startswith("rank:"):
+        args += ["--reference", str(sets["models"])]
+    assert cli.main(["repeat", "--config", str(path), *args]) == 1
+    assert not (cfg.path("repeats") / "refused_named").exists()
+
+
+def test_the_parser_names_the_named_forms():
+    assert cli.BASELINE_FORMS == baselines.FORMS

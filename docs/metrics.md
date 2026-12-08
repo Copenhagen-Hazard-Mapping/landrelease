@@ -333,9 +333,15 @@ seed, and the same `oof_metrics.json`, filed under the model name `population_ra
   parameters, on that subset of the set's columns (`feature_spec(columns=...)`, kept in the set's order), scored at
   the threshold. The entry records `columns`. Rows and assessed cells are those of the full set, and the subset's
   model imputes what its columns lack, so its figures are measured on the forest's area.
+- **Named forms.** `rank:<feature>:<asc|desc>` ranks the cells by one feature as `population_rank` ranks them by
+  population (`asc`: the smallest value first, so `rank:dist_border:asc` is nearest the border first), with the
+  same tie-break, the same threshold row at the forest's flagged area (`--reference`) and the same tie-expected
+  capture; it is filed as `rank_<feature>_<asc|desc>`. `population_rank` is `rank:population:desc` under its own
+  name. `rf_without:<column>[,<column>...]` is the forest on every column but those named, filed as
+  `random_forest`. A feature or column the set lacks is refused before the set starts.
 
 `repeat-summary --baseline <set>` prints each baseline's figures over its repeats and, per seed, the baseline minus
-the forest of `--set`, by the same paired rule. For the population baseline it also prints the tie-expected capture.
+the forest of `--set`, by the same paired rule. For a rank baseline it also prints the tie-expected capture.
 
 ## Tuning — `tuning/<set>/`, written by `landrelease tune`
 
@@ -390,7 +396,8 @@ Files:
 - **`tuning_set.json`:**
   - the request: seeds, outer folds, models, trials and trials per model, the inner design, the pilot settings and
     the split settings. A rerun with other settings is refused, and a rerun with the same settings keeps finished
-    studies. A record without the inner design or the trials per model reads as `blocks` with one count, and one
+    studies. The record does not name the config, so a set prepared from other samples (another run's, or this run's
+    before they changed) is refused too, before anything is written. A record without the inner design or the trials per model reads as `blocks` with one count, and one
     without the inner repeats or the group share as 1 and 0.1;
   - `group_cap`: per outer fold its training rows, largest group and share, and the outer fold holding the largest
     group by rows, written by the check before anything runs;
@@ -457,7 +464,8 @@ Three scripts read a run and a tuning set and print counts, shares and figures o
   categories (default 8), per category index: its sites and share of the hazard ground (the union of its records;
   ground under records of two categories counts in both), and per model the block-CV and held-out capture of its
   ground, the share of its sites found and the share found at random. Each seed's stored outer samples are pooled
-  as one area, seeds averaged; labels and attribute names only with `--show-labels`.
+  as one area, seeds averaged; labels and attribute names only with `--show-labels`. First comes one line set for
+  all sites together (`all sites`, share 1): the run's one per-site figure.
 - **Sites found at random** (all three cell scripts): a random ranking flags each cell with the budget's chance
   `k / n`, a cell of weight `w` standing for `w` cells, so a site whose cells weigh `m` is found with the chance
   `1 - (1 - k / n)^m`; the line gives the mean over the sites. A repeated library warning (the imputer's all-missing
@@ -470,6 +478,12 @@ Three scripts read a run and a tuning set and print counts, shares and figures o
 - **`scripts/record_values.py`**: `states` prints, per raw status of the hazard layer (an index; the label only with
   `--show-labels`), its records' `label_state` and `label_evidence`; `family-template` writes the family map's
   template (every distinct raw type value with its records, a blank family) and prints counts only.
+- **`scripts/region_capture.py`** (K1): a run's stored out-of-fold surface (`oof_surface.parquet`; a seeded repeat
+  keeps none, a legacy repeat and the run itself do) inside a study region's boundary, no refit. The region is the
+  cells whose centre lies inside the boundary; per surface and model, over the region's scored cells as Gate 1 scores
+  the whole run, the capture of the positive ground in the region at the four budgets, the sites found and found at
+  random; over several surfaces their mean and sd. **The budgets are shares of the region's scored cells**: the
+  figures are not comparable with those of the whole run. The field map's notes file says the same of every map.
 
 ## Heat maps — `heatmap/`, beside `predictions.gpkg`
 
@@ -524,10 +538,25 @@ language, and a legend that says what each class held in testing. Every word com
 - **The page.** `map_<model>.pdf` shows the whole area on one A3 page in the run's projected CRS: the classes, the
   hatch, the boundary, the base layers of `field.base_layers` (roads and rivers by default) with a legend naming
   them, the largest named features of each `field.place_labels` layer (names read from its `name_field` at run
-  time, ranked by `size_field` or by area or length, `count` per layer), a scale bar and a north arrow to grid
-  north. Under the title it says "Hazard records up to {date}" and the area's name: no run records the cut-off of
-  the hazard records (the hazard layer carries a date per record, not the date of the export), so `field-map`
-  requires `--records-up-to YYYY-MM-DD` and takes `--area-name`; without a name the face leaves a blank.
+  time, ranked by `size_field` largest first, or smallest first with `size_order: smallest_first`, or by area or
+  length; `count` per layer; a name overlapping one already drawn is left out), a scale bar, a north arrow to grid
+  north on the map, and latitude and longitude ticks along the frame. Rivers are drawn thin above the classes,
+  roads above them; base lines outside the boundary are faint and cut at the frame; `field.base_filter` keeps only
+  named classes of a column of a base layer (off by default). Under the title it says "Latest hazard data:
+  {date}. Later changes are not shown." and the area's name: no run records the cut-off of the hazard records
+  (the hazard layer carries a date per record, not the date of the export), so `field-map` requires
+  `--records-up-to YYYY-MM-DD`, which the notes file calls the date the records were last received, the export
+  date at source to be confirmed; it takes `--area-name`; without a name the face leaves a blank.
+  `field.sources` (`face`, one line; `notes`, a list of lines) puts a sources line at the page's foot and a
+  sources block into the notes file; `--hazard-source` (one line) adds one hazard line to both. The face puts
+  "Sources:" before the configured `face` text itself, so that text does not start with the word. No line names
+  who made the map.
+  Roads are drawn thin and light, below the three priority classes and above the lower-priority fill and the
+  rivers, so no cell of classes 1 to 3 is covered by a line. A place name goes on the first side of its dot that
+  keeps it inside the map frame and off the north arrow; a name with no such side, or overlapping a name already
+  drawn, is left out, and `field-map` logs how many names it drew and left out.
+  `--boundary-source` (one line) names the boundary's source and its attribution requirement in the notes file
+  only; without it the notes say "(not given)".
 
 ## The upper bound
 

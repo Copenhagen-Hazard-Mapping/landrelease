@@ -38,6 +38,18 @@ buildings with an invented population, and a copy of its waterways named "River 
 * ``qgis/`` - the dense scene's variant-A outputs of ``field-map`` named ``priority_synthetic.*``, with the
   styles and the scene's boundary, for the owner's QGIS check.
 
+**The review of 7 December** (owner, items 2a-2i): every face shows the new date line, a synthetic sources line and a
+synthetic hazard line (:data:`SOURCES`, :data:`PLACE`); the waterways carry an invented class column (the longer half
+"river", the rest "stream") and ``field.base_filter`` keeps the rivers only; after ``run-all`` (so the features are
+unchanged) four invented roads and one invented river run from the scene's centre past its boundary
+(:data:`CONTEXT_REACH`), so the faint context outside the boundary shows. The notes file of ``qgis/`` carries the
+sources block. No real source is named.
+
+**The second look of 7 December** (owner, step 20, items 2a-2c): one more invented road runs across the largest
+hazard, where the signal puts the highest class (:data:`HAZARD_ROAD_REACH`), so the faces show the roads below the
+priority classes; one more invented town lies just inside the boundary's right edge (:data:`EDGE_TOWN`), so they show
+its name moved to the other side of its dot.
+
 Every face carries the mock-up mark; the renderer always draws it. Nothing is read from a workspace.
 """
 
@@ -64,6 +76,7 @@ from landrelease import field_map as FM
 from landrelease import field_output as FO
 from landrelease import field_render as FR
 from landrelease.config import Config
+from landrelease.field_config import Sources
 from landrelease.pipeline import Pipeline
 from landrelease.safe_text import configure_logging
 
@@ -79,12 +92,32 @@ SCENES = {"dense": 30, "sparse": 8, "weak": 30}
 WEAK_SHARE = 13 / 30
 WEAK_DROP = ("population",)
 #: The stated cut-off and area name of every mock-up face: invented.
-PLACE = FR.Place(date(2026, 6, 30), "Area A")
+PLACE = FR.Place(
+    date(2026, 6, 30), "Area A", "Synthetic boundary, invented; attribution to be confirmed", "Synthetic hazard records"
+)
+#: The stated synthetic sources (owner, 2026-12-07, item 2h): a face line and a notes block, no real source named.
+SOURCES = Sources(
+    face="Synthetic roads, rivers, boundary, elevation and population (invented for this mock-up).",
+    notes=(
+        "Roads: synthetic, invented for this mock-up; attribution to be confirmed.",
+        "Rivers: synthetic, invented for this mock-up; attribution to be confirmed.",
+        "Boundary: synthetic, invented for this mock-up; attribution to be confirmed.",
+    ),
+)
+#: The invented waterway classes, and the one the map keeps.
+RIVER_CLASS = {"column": "waterway", "keep": ["river"]}
+#: The invented context lines reach this many times the scene's half extent from its centre, past the boundary.
+CONTEXT_REACH = 1.5
+#: The invented road across the largest hazard runs this many times its equivalent radius each way (step 20, 2c).
+HAZARD_ROAD_REACH = 4.0
 #: The invented label layers: towns on buildings with an invented population, rivers named by length.
 TOWNS_PATH, RIVERS_PATH = "data/raw/mockup_towns.gpkg", "data/raw/mockup_rivers.gpkg"
 #: Where the invented towns go, as shares of the buildings' extent: on the building nearest each spot.
 TOWN_SPOTS = ((0.5, 0.5), (0.22, 0.75), (0.78, 0.28), (0.25, 0.25), (0.75, 0.8))
-N_TOWNS = len(TOWN_SPOTS)
+#: One more invented town close to the boundary's right edge (step 20, item 2c): at this height (a share of the
+#: boundary's extent), this share of the width inside the edge, ranked third by its invented population.
+EDGE_TOWN = {"name": "Town Edge", "height": 0.62, "inset": 0.01, "population": 6800}
+N_TOWNS = len(TOWN_SPOTS) + 1
 PLACE_LABELS = [
     {"path": TOWNS_PATH, "name_field": "name", "size_field": "population", "count": N_TOWNS},
     {"path": RIVERS_PATH, "name_field": "name", "count": 2},
@@ -105,7 +138,12 @@ def scene(root: Path, n_hazards: int, rule: str, signal_share: float = 1.0, drop
     data["models"] = {"enabled": [MODEL], MODEL: (data.get("models") or {}).get(MODEL) or {}}
     data["evaluation"]["permutation_importance"] = {"enabled": False}
     data["synthetic"] = {**(data.get("synthetic") or {}), "n_hazards": n_hazards}
-    data["field"] = {"rule": rule, "place_labels": PLACE_LABELS}
+    data["field"] = {
+        "rule": rule,
+        "place_labels": PLACE_LABELS,
+        "base_filter": {"waterways": RIVER_CLASS},
+        "sources": {"face": SOURCES.face, "notes": list(SOURCES.notes)},
+    }
     data["paths"] = {**data["paths"], "rasters": {**(data["paths"].get("rasters") or {}), "mockup_signal": SIGNAL_PATH}}
     data["features"]["rasters"] = {**data["features"]["rasters"], "mockup_signal": {"base": True}}
     for kind in ("layers", "rasters"):
@@ -116,6 +154,7 @@ def scene(root: Path, n_hazards: int, rule: str, signal_share: float = 1.0, drop
     signal_raster(cfg, signal_share)
     invented_names(cfg)
     pipe.run_all()
+    context_lines(cfg)
     return cfg
 
 
@@ -149,12 +188,46 @@ def invented_names(cfg: Config) -> None:
         picks.append(buildings.iloc[int(buildings.distance(spot).to_numpy().argmin())])
     names = [f"Town {chr(ord('A') + i)}" for i in range(len(TOWN_SPOTS))]
     population = [9000 - 1500 * i for i in range(len(TOWN_SPOTS))]
+    picks.append(edge_spot(gpd.read_file(cfg.path("boundary")).to_crs(buildings.crs)))
+    names.append(EDGE_TOWN["name"])
+    population.append(EDGE_TOWN["population"])
     towns = gpd.GeoDataFrame({"name": names, "population": population}, geometry=picks, crs=buildings.crs)
     towns.to_file(cfg.root / TOWNS_PATH, driver="GPKG")
     rivers = gpd.read_file(cfg.path("waterways"))
     rank = (-rivers.geometry.length).argsort(kind="stable").argsort()
+    rivers["waterway"] = ["river" if r < (len(rivers) + 1) // 2 else "stream" for r in rank]
+    rivers.to_file(cfg.path("waterways"))
     rivers["name"] = [f"River {r + 1}" for r in rank]
     rivers.to_file(cfg.root / RIVERS_PATH, driver="GPKG")
+
+
+def edge_spot(boundary: gpd.GeoDataFrame) -> shapely.Point:
+    """A point inside ``boundary`` near its right edge: on the line across it at :data:`EDGE_TOWN`'s height."""
+    minx, miny, maxx, maxy = boundary.total_bounds
+    y = miny + EDGE_TOWN["height"] * (maxy - miny)
+    across = boundary.geometry.union_all().intersection(shapely.LineString([(minx, y), (maxx, y)]))
+    return shapely.Point(across.bounds[2] - EDGE_TOWN["inset"] * (maxx - minx), y)
+
+
+def context_lines(cfg: Config) -> None:
+    """Invented roads (four) and a river (one) from the scene's centre past its boundary, and one road across the
+    largest hazard (where the signal puts the highest class), after the run."""
+    minx, miny, maxx, maxy = gpd.read_file(cfg.path("boundary")).total_bounds
+    cx, cy, half = (minx + maxx) / 2, (miny + maxy) / 2, CONTEXT_REACH * max(maxx - minx, maxy - miny) / 2
+    hazards = gpd.read_file(cfg.path("hazards")).geometry
+    largest = hazards.iloc[int(hazards.area.to_numpy().argmax())]
+    hx, hy, reach = largest.centroid.x, largest.centroid.y, HAZARD_ROAD_REACH * np.sqrt(largest.area / np.pi)
+    across = shapely.LineString([(hx - reach, hy), (hx + reach, hy)])
+    for key, ends, extra in (
+        ("roads", [(half, 0), (-half, 0), (0, half), (0, -half)], {}),
+        ("waterways", [(half, half)], {"waterway": "river"}),
+    ):
+        frame = gpd.read_file(cfg.path(key))
+        lines = [shapely.LineString([(cx, cy), (cx + dx, cy + dy)]) for dx, dy in ends]
+        lines += [across] if key == "roads" else []
+        added = gpd.GeoDataFrame({column: [value] * len(lines) for column, value in extra.items()}, geometry=lines)
+        both = pd.concat([frame, added.set_crs(frame.crs)], ignore_index=True)
+        gpd.GeoDataFrame(both, geometry="geometry", crs=frame.crs).to_file(cfg.path(key))
 
 
 def with_rule(cfg: Config, rule: str) -> Config:

@@ -85,6 +85,7 @@ def read_run(cfg: Config, model: str, band_path: Path | None, place: FR.Place) -
         label_policy=", ".join(artefact.get("positive_label_states") or []),
         hazard_filter=str(artefact.get("hazard_filter")),
         place=place,
+        sources=cfg.field_map.sources,
     )
     classes = FM.classify(cells["score"].to_numpy(dtype="float64"), plan.edges)
     return Reading(artefact, plan, texts, bands, table, cells, classes, footer)
@@ -206,15 +207,30 @@ def mockup_figure(cfg: Config, model: str, band_path: Path | None, place: FR.Pla
 
 
 def map_layers(cfg: Config, reading: Reading, no_data: gpd.GeoDataFrame) -> FF.MapLayers:
-    """What the map page draws, in the cells' CRS; the boundary and a base layer only where their file exists."""
+    """What the map page draws, in the cells' CRS; the boundary and a base layer only where their file exists.
+
+    A base layer is filtered by ``field.base_filter``; with a boundary it is cut there, and its part outside the
+    boundary up to the frame becomes the faint context. The classes come as two images: the lower-priority fill below
+    the base lines and the three priority classes above them.
+    """
     crs = reading.cells.crs
     xy = (reading.cells["x"].to_numpy(), reading.cells["y"].to_numpy())
-    image, extent = FF.class_image(_lattice(cfg, reading.cells), xy, reading.classes, reading.table)
+    lattice = _lattice(cfg, reading.cells)
+    image, extent = FF.class_image(lattice, xy, reading.classes, reading.table, levels=FF.LOWER_LEVELS)
+    priority, _ = FF.class_image(lattice, xy, reading.classes, reading.table, levels=FF.PRIORITY_LEVELS)
     present = {name: cfg.path(name) for name in ("boundary", *cfg.field_map.base_layers)}
     frames = {name: gpd.read_file(path).to_crs(crs) for name, path in present.items() if path.exists()}
     boundary = frames.pop("boundary", None)
+    for name, rule in cfg.field_map.base_filter.items():
+        if name in frames:
+            frames[name] = FF.filtered(frames[name], rule)
+    context: dict[str, gpd.GeoDataFrame] = {}
+    if boundary is not None and len(boundary):
+        area, view = boundary.geometry.union_all(), shapely.box(*FF.view_box(tuple(boundary.total_bounds)))
+        for name in list(frames):
+            frames[name], context[name] = FF.split_context(frames[name], area, view)
     places = _place_labels(cfg, crs, boundary.total_bounds if boundary is not None else None)
-    return FF.MapLayers(image, extent, no_data, boundary, frames, places)
+    return FF.MapLayers(image, extent, no_data, boundary, frames, places, context, str(crs), priority)
 
 
 def _place_labels(cfg: Config, crs: Any, bounds: np.ndarray | None) -> tuple[FF.PlaceLabel, ...]:

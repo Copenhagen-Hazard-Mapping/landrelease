@@ -6,8 +6,8 @@
 * a scale bar and a north arrow on the map;
 * a short legend of the base layers in plain words, and only the configured base layers drawn;
 * the technical small print (label policy, hazard filter) off the face, in a sidecar file and the PDF's metadata;
-* the data cut-off ("Hazard records up to ...") and a place for the area's name; the cut-off is a required input
-  of ``field-map``, because no run records it;
+* the data cut-off ("Latest hazard data: ...", reworded 2026-12-07) and a place for the area's name; the cut-off is a
+  required input of ``field-map``, because no run records it;
 * the "does not mean safe" line in bold, "too few hazards" directly below the class list, the owner's wording of
   ``legend.optimistic``;
 * the largest named places of a configured layer labelled, read at run time. Every name here is invented.
@@ -87,12 +87,13 @@ def _text_objects(figure):
 
 
 def test_the_area_and_the_records_cut_off_read_in_plain_words(table):
-    assert FR.face_lines(_footer(), table) == ["Area: Area A", "Hazard records up to 30 June 2026"]
+    expected = ["Area: Area A", "Latest hazard data: 30 June 2026. Later changes are not shown."]
+    assert FR.face_lines(_footer(), table) == expected
 
 
 def test_without_an_area_name_the_face_keeps_a_blank_to_write_it_in(table):
     lines = FR.face_lines(_footer(FR.Place(date(2026, 1, 5))), table)
-    assert lines == ["Area: " + "_" * 24, "Hazard records up to 5 January 2026"]
+    assert lines == ["Area: " + "_" * 24, "Latest hazard data: 5 January 2026. Later changes are not shown."]
 
 
 def test_a_records_date_after_today_is_refused():
@@ -127,7 +128,7 @@ def test_the_legend_shows_the_area_and_the_cut_off_under_the_title(table):
     drawn = _text_objects(figure)
     title = drawn["Where to survey first"].get_position()[1]
     area = drawn["Area: Area A"].get_position()[1]
-    records = drawn["Hazard records up to 30 June 2026"].get_position()[1]
+    records = drawn["Latest hazard data: 30 June 2026. Later changes are not shown."].get_position()[1]
     first_class = drawn["Highest priority"].get_position()[1]
     assert title > area > records > first_class
 
@@ -140,7 +141,7 @@ def test_the_label_policy_and_the_hazard_filter_are_off_the_face_and_in_the_side
     assert texts.rule_line in drawn
     lines = FR.sidecar_lines(_footer(), texts)
     assert "Label policy: positive, unknown. Hazard filter: zero excluded." in lines
-    assert "Hazard records up to: 2026-06-30 (given to field-map with --records-up-to)" in lines
+    assert any(line.startswith("Latest hazard data: 2026-06-30, the date the hazard records") for line in lines)
     assert "Area: Area A" in lines and texts.rule_line in lines
 
 
@@ -345,7 +346,7 @@ def test_the_command_writes_the_map_page_and_the_sidecar(finished_run):
     out = cfg.path("field_map")
     notes = (out / "priority_random_forest_notes.txt").read_text(encoding="utf-8")
     assert "Label policy: " in notes and "Hazard filter: " in notes
-    assert "Hazard records up to: 2026-06-30" in notes and "Area: Area A" in notes
+    assert "Latest hazard data: 2026-06-30" in notes and "Area: Area A" in notes
     for page in ("map_random_forest.pdf", "legend_random_forest.pdf"):
         assert b"Label policy" in (out / page).read_bytes()  # in the PDF's metadata, not on its face
 
@@ -354,7 +355,17 @@ def test_the_map_page_names_the_largest_configured_places(finished_run, table):
     cfg, band = finished_run
     drawn = FR.drawn_texts(FO.mockup_figure(cfg, "random_forest", band, PLACE))
     assert "Town A" in drawn and "Town B" in drawn and "Town C" not in drawn  # count 2
-    assert "Area: Area A" in drawn and "Hazard records up to 30 June 2026" in drawn
+    assert "Area: Area A" in drawn and "Latest hazard data: 30 June 2026. Later changes are not shown." in drawn
+
+
+def test_the_run_draws_the_priority_classes_above_the_base_lines_and_the_lower_fill_below(finished_run):
+    """Step 20, item 2a: no cell of classes 1 to 3 is covered by a line; the two images split the classes."""
+    cfg, band = finished_run
+    ax = FO.mockup_figure(cfg, "random_forest", band, PLACE).axes[0]
+    images = sorted(ax.get_images(), key=lambda image: image.get_zorder())
+    assert [image.get_zorder() for image in images] == [FF.CLASS_ZORDER, FF.PRIORITY_ZORDER]
+    low, high = (image.get_array()[..., 3] > 0 for image in images)
+    assert high.any() and low.any() and not (high & low).any()
 
 
 def test_a_missing_place_layer_is_refused_naming_it(finished_run):
@@ -381,6 +392,16 @@ def test_the_cli_requires_the_records_cut_off_and_checks_it(finished_run):
     assert "Area: Area A" in (cfg.path("field_map") / "priority_random_forest_notes.txt").read_text(encoding="utf-8")
 
 
+def test_the_sidecar_says_capture_figures_of_another_area_are_not_comparable(table):
+    """Owner, 2026-12-07, item 4g: a study region's budgets are shares of another area than the whole run's."""
+    lines = FR.sidecar_lines(_footer(), _texts(table))
+    assert (
+        "Capture figures: each area budget is a share of this run's assessed area, so they are not comparable with "
+        "the figures of a run over another area (a study region against the whole country, or the reverse)"
+    ) in lines
+    assert lines.index(FR.BUDGET_AREA_LINE) == lines.index(FR.NORTH_LINE) + 1
+
+
 def test_the_sidecar_names_the_north_arrow_as_grid_north(table):
     """Owner, 2026-12-04: the arrow points to grid north, and the notes file says so."""
     lines = FR.sidecar_lines(_footer(), _texts(table))
@@ -388,3 +409,54 @@ def test_the_sidecar_names_the_north_arrow_as_grid_north(table):
         "North arrow: grid north, the top of the page in the run's projected CRS; not true north "
         "(in a UTM zone the two differ by a few degrees at most)"
     ) in lines
+
+
+# --------------------------------------------------------------------------- the boundary's source (owner, 2026-12-07)
+
+
+SOURCE = "geoBoundaries gbOpen, first-level units; attribution required"
+
+
+def test_the_notes_name_the_boundary_source_after_the_area(table):
+    """Owner, 2026-12-07, item 5: the notes file names where the boundary comes from and what it requires."""
+    lines = FR.sidecar_lines(_footer(FR.Place(date(2026, 6, 30), "Area A", SOURCE)), _texts(table))
+    expected = f"Boundary source: {SOURCE} (given to field-map with --boundary-source)"
+    assert expected in lines
+    assert lines.index(expected) == lines.index("Area: Area A") + 1
+
+
+def test_without_a_boundary_source_the_notes_say_it_was_not_given_and_the_face_is_unchanged(table):
+    lines = FR.sidecar_lines(_footer(), _texts(table))
+    assert "Boundary source: (not given)" in lines
+    with_source = _footer(FR.Place(date(2026, 6, 30), "Area A", SOURCE))
+    assert FR.face_lines(with_source, table) == FR.face_lines(_footer(), table)
+
+
+@pytest.mark.parametrize("source", ["", "   ", "line one\nline two"])
+def test_an_empty_or_multi_line_boundary_source_is_refused(source):
+    with pytest.raises(ValueError, match="boundary-source"):
+        FR.Place(date(2026, 6, 30), "Area A", source)
+
+
+def test_the_cli_writes_the_boundary_source_into_the_notes(finished_run):
+    from landrelease import cli
+
+    cfg, band = finished_run
+    argv = ["field-map", "--config", str(cfg.root / "configs" / "run.yaml"), "--model", "random_forest"]
+    argv += ["--noise", str(band), "--records-up-to", "2026-06-30", "--boundary-source", SOURCE]
+    assert cli.main(argv) == 0
+    notes = (cfg.path("field_map") / "priority_random_forest_notes.txt").read_text(encoding="utf-8")
+    assert f"Boundary source: {SOURCE} (given to field-map with --boundary-source)" in notes
+
+
+def test_the_cli_writes_the_hazard_source_into_the_notes_and_onto_the_face(finished_run):
+    """Owner, 2026-12-07, item 2i: one neutral hazard line, given with --hazard-source."""
+    from landrelease import cli
+
+    cfg, band = finished_run
+    argv = ["field-map", "--config", str(cfg.root / "configs" / "run.yaml"), "--model", "random_forest"]
+    argv += ["--noise", str(band), "--records-up-to", "2026-06-30", "--hazard-source", "Synthetic hazard records"]
+    assert cli.main(argv) == 0
+    notes = (cfg.path("field_map") / "priority_random_forest_notes.txt").read_text(encoding="utf-8")
+    assert "Hazard data: Synthetic hazard records (given to field-map with --hazard-source)" in notes
+    assert cli.main([*argv[:-1], "two\nlines"]) == 1

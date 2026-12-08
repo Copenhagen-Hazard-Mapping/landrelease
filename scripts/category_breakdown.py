@@ -7,6 +7,7 @@ For each categorical attribute of the scored hazard records that are sites (a te
 ``--max-categories`` values, fewer than the records; ``heldout_refit.categorical_attributes``), per category index
 (the sorted labels, missing last):
 
+- first, all sites together (``all sites``, share 1): the run's one per-site figure (owner, 2026-12-07);
 - its sites, and its share of all hazard ground (the union of the category's records over the whole grid, against
   the ground of ``cells.parquet``; ground under records of two categories counts in both). Each record's ground per
   cell is computed once (``heldout_refit.record_cells``) and gathered per category (``ground_by_category``): a few
@@ -73,11 +74,12 @@ class Row:
 
 @dataclasses.dataclass(frozen=True)
 class Category:
-    """One category of one attribute: its head, sites, ground per cell and its sites' (cell, site) pairs."""
+    """One category of one attribute: its head, sites, ground per cell and its sites' (cell, site) pairs; or all
+    sites together (``ground`` ``None``: all hazard ground)."""
 
     head: str
     n_sites: int
-    ground: pd.Series
+    ground: pd.Series | None
     touch_cell: np.ndarray
     touch_site: np.ndarray
 
@@ -101,8 +103,10 @@ def _mean_over(rows: Sequence[Sequence[float | None]]) -> list[float | None]:
 # --------------------------------------------------------------------------- one category
 
 
-def with_ground(sample: CS.CellSample, ground: pd.Series) -> CS.CellSample:
-    """``sample`` with the category's ground (m² per cell) in place of all hazard ground."""
+def with_ground(sample: CS.CellSample, ground: pd.Series | None) -> CS.CellSample:
+    """``sample`` with the category's ground (m² per cell) in place of all hazard ground; ``None``: all of it."""
+    if ground is None:
+        return sample
     on = ground.reindex(sample.cell).fillna(0.0).to_numpy(dtype="float64")
     return CS.CellSample(sample.cell, sample.group, sample.weight, on, sample.n_area)
 
@@ -116,9 +120,10 @@ def _found(sample: CS.CellSample, scores: np.ndarray, cell: np.ndarray, site: np
 
 
 def category_row(
-    by_seed: Sequence[Sequence[HR.Scored]], ground: pd.Series, touch_cell: np.ndarray, touch_site: np.ndarray
+    by_seed: Sequence[Sequence[HR.Scored]], ground: pd.Series | None, touch_cell: np.ndarray, touch_site: np.ndarray
 ) -> Row:
-    """The category's figures: per seed its folds pooled as one area, with the category's ground and sites."""
+    """The category's figures: per seed its folds pooled as one area, with the category's ground and sites
+    (``ground`` ``None``: all hazard ground, for all sites together)."""
     a, b, found_a, found_b, chance = [], [], [], [], []
     for runs in by_seed:
         pooled, order = HR.pool([r.sample for r in runs])
@@ -188,6 +193,11 @@ def attributes(
         codes = HF.family_codes(records[family[0]], family[1])[0]
         out.append(Attribute("family", codes, tuple(f"{f} [{k}]" for k, f in enumerate(HF.FAMILIES))))
     return out
+
+
+def all_sites(sites: HR.Sites) -> Category:
+    """All sites together, with all hazard ground: the run's one per-site figure (owner, 2026-12-07, item 4a)."""
+    return Category("all sites", len(np.unique(sites.site)), None, sites.cell, sites.site)
 
 
 def categories(
@@ -277,10 +287,16 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
+def _share(category: Category, total: float) -> float | None:
+    if category.ground is None:
+        return 1.0 if total > 0 else None
+    return float(category.ground.sum()) / total if total > 0 else None
+
+
 def category_lines(found: Sequence[Category], scored: dict[str, list], total: float) -> list[str]:
     lines = []
     for category in found:
-        share = float(category.ground.sum()) / total if total > 0 else None
+        share = _share(category, total)
         lines.append(f"{category.head} | sites {category.n_sites}, share of hazard ground {_f(share)}")
         for model, by_seed in scored.items():
             if by_seed:
@@ -311,12 +327,10 @@ def main(argv: list[str] | None = None) -> int:
     attrs = attributes(records, args.max_categories, args.show_labels, family)
     found = categories(sites, records, position, squares, attrs, progress)
     del squares
-    if not found:
-        print("\n".join([*lines, f"no categorical attribute with at most {args.max_categories} categories"]))
-        progress("report: end")
-        return 0
     total = float(pd.read_parquet(args.tuning_set / TP.SHARED / TP.CELLS)["ground"].sum())
-    lines += category_lines(found, score_runs(args, models, folds, progress), total)
+    lines += category_lines([all_sites(sites), *found], score_runs(args, models, folds, progress), total)
+    if not found:
+        lines.append(f"no categorical attribute with at most {args.max_categories} categories")
     print("\n".join(lines))
     progress("report: end")
     return 0

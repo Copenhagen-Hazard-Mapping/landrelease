@@ -409,11 +409,13 @@ def baseline_lines(chosen: RepeatSet, baseline: RepeatSet) -> list[str]:
         raise ValueError(f"set {chosen.name} holds no {baselines.FOREST} to pair the baselines with")
     model = baselines.model_key(baseline.baseline)
     lines = [f"baseline {baseline.baseline}, set {baseline.name}: {len(baseline.repeats)} repeat(s)"]
-    if model == baselines.POPULATION_RANK:
+    rank = baselines.rank_of(baseline.baseline)
+    if rank is not None:
         at = f"  the threshold rows (polygon PoD, FAR) are at {baselines.AT_FOREST_AREA}; "
-        lines.append(at + "PR and ROC AUC take the population at the samples; ties broken per seed")
+        order = "the smallest first" if rank[1] else "the largest first"
+        lines.append(at + f"PR and ROC AUC take {rank[0]} at the samples ({order}); ties broken per seed")
     lines += _figure_lines(baseline, model)
-    if model == baselines.POPULATION_RANK:
+    if rank is not None:
         expected = baselines.tie_expected_mean([baseline.doc(seed)["models"][model] for seed in baseline.repeats])
         cells = ", ".join(f"{p} % {_num(v)}" for p, v in zip(BUDGET_PERCENTS, expected, strict=True))
         lines.append(f"  tie-expected capture (no seed), mean over the repeats: {cells}")
