@@ -368,6 +368,27 @@ def test_the_run_draws_the_priority_classes_above_the_base_lines_and_the_lower_f
     assert high.any() and low.any() and not (high & low).any()
 
 
+def test_a_place_inside_the_frame_is_named_though_outside_the_boundarys_bounding_box(finished_run):
+    """Step 21, item 2 (owner, 2026-12-08): the places named are those inside the frame the page shows, not those
+    inside the boundary's bounding box; a place beyond the frame is still left out."""
+    cfg, band = finished_run
+    crs = FO.read_run(cfg, "random_forest", band, PLACE).cells.crs
+    minx, miny, maxx, maxy = gpd.read_file(cfg.path("boundary")).to_crs(crs).total_bounds
+    bottom = FF.view_box((minx, miny, maxx, maxy))[1]
+    middle, margin = (minx + maxx) / 2, miny - bottom
+    towns = gpd.GeoDataFrame(
+        {"name": ["Town South", "Town Beyond"], "rank": [1, 2]},
+        geometry=[Point(middle, miny - margin / 4), Point(middle, bottom - margin)],  # inside the frame; beyond it
+        crs=crs,
+    )
+    towns.to_file(cfg.root / "data" / "raw" / "edge_towns.gpkg", driver="GPKG")
+    layer = {"path": "data/raw/edge_towns", "name_field": "name", "size_field": "rank", "count": 2}
+    other = Config.from_dict(dict(cfg.raw) | {"field": {"min_sites": 3, "place_labels": [layer]}}, root=cfg.root)
+    drawn = FR.drawn_texts(FO.mockup_figure(other, "random_forest", band, PLACE))
+    assert "Town South" in drawn
+    assert "Town Beyond" not in drawn
+
+
 def test_a_missing_place_layer_is_refused_naming_it(finished_run):
     cfg, band = finished_run
     d = dict(cfg.raw) | {"field": {"place_labels": [{"path": "data/raw/absent", "name_field": "name", "count": 1}]}}

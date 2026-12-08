@@ -229,12 +229,14 @@ def map_layers(cfg: Config, reading: Reading, no_data: gpd.GeoDataFrame) -> FF.M
         area, view = boundary.geometry.union_all(), shapely.box(*FF.view_box(tuple(boundary.total_bounds)))
         for name in list(frames):
             frames[name], context[name] = FF.split_context(frames[name], area, view)
-    places = _place_labels(cfg, crs, boundary.total_bounds if boundary is not None else None)
+    view = FF.view_box(tuple(boundary.total_bounds)) if boundary is not None and len(boundary) else None
+    places = _place_labels(cfg, crs, view)
     return FF.MapLayers(image, extent, no_data, boundary, frames, places, context, str(crs), priority)
 
 
-def _place_labels(cfg: Config, crs: Any, bounds: np.ndarray | None) -> tuple[FF.PlaceLabel, ...]:
-    """The names of every label layer, largest first, of the features inside ``bounds``; a missing layer refused."""
+def _place_labels(cfg: Config, crs: Any, bounds: tuple[float, ...] | None) -> tuple[FF.PlaceLabel, ...]:
+    """The names of every label layer, largest first, of the features inside ``bounds``, the map's frame (left,
+    bottom, right, top; not the boundary's bounding box: owner, 2026-12-08); a missing layer refused."""
     labels: list[FF.PlaceLabel] = []
     for layer in cfg.field_map.place_labels:
         path = cfg.resolve(Path(layer.path))

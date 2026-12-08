@@ -552,9 +552,10 @@ language, and a legend that says what each class held in testing. Every word com
   "Sources:" before the configured `face` text itself, so that text does not start with the word. No line names
   who made the map.
   Roads are drawn thin and light, below the three priority classes and above the lower-priority fill and the
-  rivers, so no cell of classes 1 to 3 is covered by a line. A place name goes on the first side of its dot that
-  keeps it inside the map frame and off the north arrow; a name with no such side, or overlapping a name already
-  drawn, is left out, and `field-map` logs how many names it drew and left out.
+  rivers, so no cell of classes 1 to 3 is covered by a line. Every place of a label layer inside the map's frame
+  (the boundary's bounding box with its margin) is a candidate, also one outside the boundary. A place name goes
+  on the first side of its dot that keeps it inside the map frame and off the north arrow; a name with no such
+  side, or overlapping a name already drawn, is left out, and `field-map` logs how many names it drew and left out.
   `--boundary-source` (one line) names the boundary's source and its attribution requirement in the notes file
   only; without it the notes say "(not given)".
 

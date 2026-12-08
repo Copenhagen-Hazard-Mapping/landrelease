@@ -48,7 +48,8 @@ sources block. No real source is named.
 **The second look of 7 December** (owner, step 20, items 2a-2c): one more invented road runs across the largest
 hazard, where the signal puts the highest class (:data:`HAZARD_ROAD_REACH`), so the faces show the roads below the
 priority classes; one more invented town lies just inside the boundary's right edge (:data:`EDGE_TOWN`), so they show
-its name moved to the other side of its dot.
+its name moved to the other side of its dot. **8 December** (owner): one more invented town just below the boundary's
+bounding box but inside the map's frame (:data:`SOUTH_TOWN`), so they show it named.
 
 Every face carries the mock-up mark; the renderer always draws it. Nothing is read from a workspace.
 """
@@ -72,6 +73,7 @@ import rasterio
 import shapely
 import yaml
 
+from landrelease import field_face as FF
 from landrelease import field_map as FM
 from landrelease import field_output as FO
 from landrelease import field_render as FR
@@ -117,7 +119,10 @@ TOWN_SPOTS = ((0.5, 0.5), (0.22, 0.75), (0.78, 0.28), (0.25, 0.25), (0.75, 0.8))
 #: One more invented town close to the boundary's right edge (step 20, item 2c): at this height (a share of the
 #: boundary's extent), this share of the width inside the edge, ranked third by its invented population.
 EDGE_TOWN = {"name": "Town Edge", "height": 0.62, "inset": 0.01, "population": 6800}
-N_TOWNS = len(TOWN_SPOTS) + 1
+#: One more invented town just below the boundary's bounding box but inside the map's frame (owner, 2026-12-08): at
+#: this share of the width, half the frame's margin below the box, ranked fourth.
+SOUTH_TOWN = {"name": "Town South", "across": 0.4, "below": 0.5, "population": 6500}
+N_TOWNS = len(TOWN_SPOTS) + 2
 PLACE_LABELS = [
     {"path": TOWNS_PATH, "name_field": "name", "size_field": "population", "count": N_TOWNS},
     {"path": RIVERS_PATH, "name_field": "name", "count": 2},
@@ -188,9 +193,10 @@ def invented_names(cfg: Config) -> None:
         picks.append(buildings.iloc[int(buildings.distance(spot).to_numpy().argmin())])
     names = [f"Town {chr(ord('A') + i)}" for i in range(len(TOWN_SPOTS))]
     population = [9000 - 1500 * i for i in range(len(TOWN_SPOTS))]
-    picks.append(edge_spot(gpd.read_file(cfg.path("boundary")).to_crs(buildings.crs)))
-    names.append(EDGE_TOWN["name"])
-    population.append(EDGE_TOWN["population"])
+    boundary = gpd.read_file(cfg.path("boundary")).to_crs(buildings.crs)
+    picks += [edge_spot(boundary), south_spot(boundary)]
+    names += [EDGE_TOWN["name"], SOUTH_TOWN["name"]]
+    population += [EDGE_TOWN["population"], SOUTH_TOWN["population"]]
     towns = gpd.GeoDataFrame({"name": names, "population": population}, geometry=picks, crs=buildings.crs)
     towns.to_file(cfg.root / TOWNS_PATH, driver="GPKG")
     rivers = gpd.read_file(cfg.path("waterways"))
@@ -207,6 +213,13 @@ def edge_spot(boundary: gpd.GeoDataFrame) -> shapely.Point:
     y = miny + EDGE_TOWN["height"] * (maxy - miny)
     across = boundary.geometry.union_all().intersection(shapely.LineString([(minx, y), (maxx, y)]))
     return shapely.Point(across.bounds[2] - EDGE_TOWN["inset"] * (maxx - minx), y)
+
+
+def south_spot(boundary: gpd.GeoDataFrame) -> shapely.Point:
+    """A point below ``boundary``'s bounding box, inside the frame: :data:`SOUTH_TOWN`'s share of the margin."""
+    minx, miny, maxx, maxy = boundary.total_bounds
+    bottom = FF.view_box((minx, miny, maxx, maxy))[1]
+    return shapely.Point(minx + SOUTH_TOWN["across"] * (maxx - minx), miny - SOUTH_TOWN["below"] * (miny - bottom))
 
 
 def context_lines(cfg: Config) -> None:
