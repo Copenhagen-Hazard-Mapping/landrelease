@@ -62,6 +62,7 @@ NO_BAND_LADDER = "coarsest (no band)"
 #: The ladders of the plan (3.4): the widest band each serves, and its words. ``below``/``above`` are strict.
 FINE = {
     "about a tenth": 0.1,
+    "about a sixth": 1 / 6,  # owner, 2026-12-08: shares of 0.15 and 0.17 both read "about a fifth" without it
     "about a fifth": 0.2,
     "about a quarter": 0.25,
     "about a third": 1 / 3,

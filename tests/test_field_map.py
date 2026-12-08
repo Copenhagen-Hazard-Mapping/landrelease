@@ -200,7 +200,8 @@ def test_variant_b_below_min_sites_falls_back_to_a_and_says_so():
         (0.5, 0.08, "about half"),
         (0.5, 0.2, "about half"),
         (0.26, 0.05, "about a quarter"),  # w = 0.05 is still the fine ladder
-        (0.15, 0.05, "about a tenth"),  # a tie between two words goes to the lower one
+        (0.15, 0.05, "about a sixth"),  # owner, 2026-12-08: was "about a tenth", the lower of tenth and fifth
+        (0.45, 0.05, "about two fifths"),  # a tie between two words goes to the lower one (exact in floats)
         (0.62, 0.03, "about three fifths"),
         (0.12, 0.08, "a small part"),
         (0.2, 0.08, "about a quarter"),  # "< 0.2" is strict
@@ -215,6 +216,35 @@ def test_variant_b_below_min_sites_falls_back_to_a_and_says_so():
 )
 def test_a_share_goes_to_the_nearest_word_of_the_ladder_its_band_picks(value, band, words):
     assert FM.in_words(value, band) == words
+
+
+@pytest.mark.parametrize(
+    ("value", "words"),
+    [
+        (0.15, "about a sixth"),  # owner, 2026-12-08: run K's two classes both read "about a fifth"
+        (0.17, "about a sixth"),
+        (0.20, "about a fifth"),
+        (0.25, "about a quarter"),
+        (0.43, "about two fifths"),
+        (0.13, "about a tenth"),  # the band's edges, from the 0.01 control: 0.14-0.18 changed, nothing else
+        (0.14, "about a sixth"),
+        (0.18, "about a sixth"),
+        (0.19, "about a fifth"),
+    ],
+)
+def test_on_the_fine_ladder_a_share_near_a_sixth_reads_about_a_sixth(value, words):
+    assert FM.in_words(value, 0.05) == words
+
+
+def test_the_not_safe_line_and_the_lowest_class_text_give_the_same_words():
+    shares = (0.43, 0.25, 0.17, 0.156)
+    classes = tuple(FM.ClassNumbers(n, 0.05, 10.0, held) for n, held in enumerate(shares, start=1))
+    plan = FM.ClassPlan("area_share", (0.02, 0.05, 0.1), classes, few_hazards=False, fallback=False)
+    texts = FM.field_texts(FT.load_labels(), plan, (0.04, 0.04, 0.04, 0.04))
+    lowest = texts.classes[-1]
+    line = dict(texts.lines)["legend.not_safe"]
+    assert lowest.held_words == "about a sixth"
+    assert f"In testing, {lowest.held_words} of the known hazard ground" in line and lowest.held_words in lowest.text
 
 
 def test_the_words_fit_the_longest_placeholder_value():
