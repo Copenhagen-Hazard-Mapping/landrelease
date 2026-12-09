@@ -716,6 +716,7 @@ landrelease/
 │   ├── field_face.py           # the field map's page: scale bar, north arrow, base layers, place names
 │   ├── field_grid.py           # the field map's latitude and longitude ticks along the frame
 │   ├── field_output.py         # `landrelease field-map`: reads a finished run, writes the field map
+│   ├── field_vectors.py        # the field map's vector layers valid as written; the class polygons as GeoJSON
 │   ├── field/                  # labels.csv (the field map's words and colours) and banned_terms.csv
 │   ├── artefacts.py            # the header every metrics artefact carries, and the strict JSON writer
 │   ├── predict.py              # the predict stage: the prediction grid, scoring, the map and the final surface

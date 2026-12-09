@@ -27,6 +27,7 @@ from landrelease import field_map as FM
 from landrelease import field_output as FO
 from landrelease import field_render as FR
 from landrelease import field_text as FT
+from landrelease import field_vectors as FV
 from landrelease.config import Config
 from landrelease.field_config import FieldCfg
 from landrelease.heatmap import style_template
@@ -232,6 +233,26 @@ def test_the_command_writes_every_output_and_the_classes_partition_the_scored_ce
     classes = gpd.read_file(out / "priority_random_forest.gpkg", layer="priority_classes")
     assert sorted(classes["class"]) == [1, 2, 3, 4]
     assert shapely.union_all(classes.geometry.to_numpy()).is_valid
+    for layer in ("priority_classes", "no_map_data"):  # owner, 2026-12-09: every record valid as written
+        assert gpd.read_file(out / "priority_random_forest.gpkg", layer=layer).is_valid.all(), layer
+
+
+def test_the_command_writes_the_class_polygons_as_geojson_with_its_style_and_names_it_in_the_notes(finished_run):
+    """Owner, 2026-12-09: EPSG:4326, valid on reading back, the class areas kept, the style under its base name."""
+    cfg, band = finished_run
+    names = {p.name for p in FO.run_field_map(cfg, "random_forest", band, PLACE)}
+    out = cfg.path("field_map")
+    assert {"priority_random_forest_classes.geojson", "priority_random_forest_classes.qml"} <= names
+    back = gpd.read_file(out / "priority_random_forest_classes.geojson")
+    projected = gpd.read_file(out / "priority_random_forest.gpkg", layer="priority_classes")
+    assert back.crs.to_epsg() == 4326 and back.is_valid.all() and list(back["class"]) == list(projected["class"])
+    assert back["hazard_filter"].notna().all() and back["label_policy"].notna().all() and set(back["run_id"]) != {""}
+    area, allowed = back.to_crs(projected.crs).area.to_numpy(), FV.snap_allowance_m2(projected)
+    assert (np.abs(area - projected.area.to_numpy()) <= projected.area.to_numpy() / 1e6 + allowed).all()
+    style = (out / "priority_random_forest_classes.qml").read_text(encoding="utf-8")
+    assert style == FR.classes_qml(FT.load_labels())
+    notes = (out / "priority_random_forest_notes.txt").read_text(encoding="utf-8").splitlines()
+    assert FR.geojson_line("random_forest") in notes
 
 
 def test_the_command_refuses_without_a_band_file(finished_run, tmp_path):

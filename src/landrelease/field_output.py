@@ -10,7 +10,11 @@ area's name are given (:class:`~landrelease.field_render.Place`): no run records
 
 * ``priority_<model>.tif`` - classes 1-4, 0 for no map data (nodata), on the heat-map lattice, with its ``.qml``;
 * ``priority_<model>.gpkg`` - ``priority_classes`` (cell squares dissolved per class), ``no_map_data`` (the squares
-  of the cells with no score), ``lookup``; the run, label policy and hazard filter in the layer metadata;
+  of the cells with no score), ``lookup``; the run, label policy and hazard filter in the layer metadata; every
+  layer valid as written, its class areas kept (:mod:`landrelease.field_vectors`), or the command refuses;
+* ``priority_<model>_classes.geojson`` - the class polygons in EPSG:4326, snapped to 1e-6 degrees, 6 decimals, the
+  run, label policy and hazard filter on every feature; read back and checked valid before anything else is
+  written; with ``priority_<model>_classes.qml`` beside it, the style QGIS loads by itself;
 * ``priority_<model>_lookup.csv``, ``priority_classes.qml``, ``no_map_data.qml``, ``boundary.qml`` (for the
   workspace's boundary layer: a dashed outline) and ``legend_<model>.pdf``;
 * ``map_<model>.pdf`` - the whole area on one A3 page with the legend (:mod:`landrelease.field_face`);
@@ -39,6 +43,7 @@ import shapely
 from landrelease import field_face as FF
 from landrelease import field_map as FM
 from landrelease import field_render as FR
+from landrelease import field_vectors as FV
 from landrelease import io
 from landrelease.areal import cell_squares
 from landrelease.config import resolve_stem
@@ -109,9 +114,11 @@ def run_field_map(cfg: Config, model: str, band_path: Path | None, place: FR.Pla
     out = cfg.path("field_map")
     out.mkdir(parents=True, exist_ok=True)
     tags = {"run_id": reading.footer.run_id, "model": model, "rule": reading.plan.rule}
-    written = [_write_raster(cfg, reading, out / f"priority_{model}.tif", tags)]
+    polygons = class_polygons(cfg, reading)  # valid, or refused before anything is written
+    written = [FV.write_geojson(polygons[0], out / FR.geojson_name(model), _travelling(reading, tags))]
+    written.append(_write_text(out / FR.geojson_style_name(model), FR.classes_qml(reading.table)))
+    written.append(_write_raster(cfg, reading, out / f"priority_{model}.tif", tags))
     written.append(_write_text(out / f"priority_{model}.qml", FR.raster_qml(reading.table)))
-    polygons = class_polygons(cfg, reading)
     written.append(_write_gpkg(reading, polygons, out / f"priority_{model}.gpkg", tags))
     rows = FM.lookup_rows(reading.artefact, model, reading.plan, reading.texts, reading.bands)
     lookup = out / f"priority_{model}_lookup.csv"
@@ -152,17 +159,18 @@ def _write_text(path: Path, text: str) -> Path:
 
 
 def class_polygons(cfg: Config, reading: Reading) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
-    """The cell squares dissolved per class, and those of the cells with no map data."""
+    """The cell squares dissolved per class, and those of the cells with no map data; each layer valid, its class
+    areas kept (:func:`landrelease.field_vectors.valid_layer`), or refused."""
     squares = cell_squares(reading.cells, cfg.predict.grid_resolution_m)
     labels = {c.number: c.label for c in reading.texts.classes} | {FM.NO_MAP_DATA: reading.texts.no_map_data[0]}
 
-    def dissolved(numbers: tuple[int, ...]) -> gpd.GeoDataFrame:
+    def dissolved(numbers: tuple[int, ...], layer: str) -> gpd.GeoDataFrame:
         parts = [(n, shapely.coverage_union_all(squares[reading.classes == n])) for n in numbers]
         parts = [(n, geom) for n, geom in parts if not geom.is_empty]
         frame = {"class": [n for n, _ in parts], "label": [labels[n] for n, _ in parts]}
-        return gpd.GeoDataFrame(frame, geometry=[g for _, g in parts], crs=reading.cells.crs)
+        return FV.valid_layer(gpd.GeoDataFrame(frame, geometry=[g for _, g in parts], crs=reading.cells.crs), layer)
 
-    return dissolved((1, 2, 3, 4)), dissolved((FM.NO_MAP_DATA,))
+    return dissolved((1, 2, 3, 4), "priority_classes"), dissolved((FM.NO_MAP_DATA,), "no_map_data")
 
 
 def _write_gpkg(
@@ -171,12 +179,17 @@ def _write_gpkg(
     if path.exists():
         path.unlink()
     classes, no_data = polygons
-    metadata = {**tags, "label_policy": reading.footer.label_policy, "hazard_filter": reading.footer.hazard_filter}
+    metadata = _travelling(reading, tags)
     io.write_vec(classes, path, layer="priority_classes", layer_metadata=metadata)
     io.write_vec(no_data, path, layer="no_map_data", layer_metadata=metadata)
     rows = FM.lookup_rows(reading.artefact, tags["model"], reading.plan, reading.texts, reading.bands)
     pyogrio.write_dataframe(pd.DataFrame(rows), path, layer="lookup", driver="GPKG", layer_metadata=metadata)
     return path
+
+
+def _travelling(reading: Reading, tags: dict[str, str]) -> dict[str, str]:
+    """What travels with a layer: the run, model and rule, the label policy and the hazard filter."""
+    return {**tags, "label_policy": reading.footer.label_policy, "hazard_filter": reading.footer.hazard_filter}
 
 
 def summary_lines(cfg: Config, model: str, band_path: Path | None, place: FR.Place) -> list[str]:

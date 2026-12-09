@@ -7,15 +7,17 @@
   palette replaced by the table's four classes; 0 (no map data) is nodata and shows nothing;
 * :func:`classes_qml`, :func:`no_map_data_qml` - the vector styles of the GeoPackage's two layers: a categorised
   fill on ``class``, and a grey 45° hatch (0.3 mm lines, 2.5 mm apart) with a dashed outline, because a paletted
-  raster cannot hatch;
+  raster cannot hatch; the class style is also written beside the GeoJSON under its base name
+  (:func:`geojson_style_name`, owner 2026-12-09), so QGIS loads it with the layer;
 * :func:`boundary_qml` - the map area's boundary as a dashed dark grey outline;
 * :func:`legend_figure` / :func:`draw_legend` - one A4 page: title, the area's name and the hazard records' cut-off
   (:func:`face_lines`), the four classes and no map data with swatch, label and sentence, the fixed lines (the
   "does not mean safe" line in bold), then the small print (run_id, date, model, rule). With ``synthetic`` the
   mock-up mark is drawn too;
 * :func:`sidecar_lines` - the technical small print kept off the face (owner, 2026-12-04): label policy, hazard
-  filter, the cut-off as given, the area; ``field-map`` writes it beside the pages, and :func:`pdf_metadata` puts
-  label policy and hazard filter into each PDF's metadata, so they still travel with every artefact.
+  filter, the cut-off as given, the area, the GeoJSON's name (:func:`geojson_line`); ``field-map`` writes it beside
+  the pages, and :func:`pdf_metadata` puts label policy and hazard filter into each PDF's metadata, so they still
+  travel with every artefact.
 
 The map page itself is :mod:`landrelease.field_face`.
 
@@ -285,10 +287,29 @@ BUDGET_AREA_LINE = (
 )
 
 
+def geojson_name(model: str) -> str:
+    """The class polygons in EPSG:4326 (owner, 2026-12-09)."""
+    return f"priority_{model}_classes.geojson"
+
+
+def geojson_style_name(model: str) -> str:
+    """The GeoJSON's style under its base name, which QGIS loads with the layer by itself."""
+    return f"priority_{model}_classes.qml"
+
+
+def geojson_line(model: str) -> str:
+    """The notes file's line naming the GeoJSON."""
+    return (
+        f"GeoJSON: {geojson_name(model)}, the class polygons in EPSG:4326 (longitude and latitude, WGS 84), "
+        f"coordinates to 6 decimals (about 0.1 m), styled by {geojson_style_name(model)}; the GeoPackage keeps "
+        "the run's projected CRS"
+    )
+
+
 def sidecar_lines(footer: Footer, texts: FieldTexts) -> list[str]:
     """The technical small print, off the face: the run, the rule, what travels with it, the place as given, the
-    boundary's source, the north arrow's north, that capture figures of another area are not comparable, and the
-    sources of the base data and the hazard data."""
+    boundary's source, the north arrow's north, that capture figures of another area are not comparable, the
+    GeoJSON's name, and the sources of the base data and the hazard data."""
     source = footer.place.boundary_source
     return [
         f"run_id: {footer.run_id}",
@@ -304,6 +325,7 @@ def sidecar_lines(footer: Footer, texts: FieldTexts) -> list[str]:
         "Boundary source: " + (f"{source} (given to field-map with --boundary-source)" if source else "(not given)"),
         NORTH_LINE,
         BUDGET_AREA_LINE,
+        geojson_line(footer.model),
         *_source_lines(footer),
         *texts.notes,
     ]

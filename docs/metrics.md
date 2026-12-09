@@ -535,6 +535,21 @@ language, and a legend that says what each class held in testing. Every word com
   `priority_<model>_notes.txt`, read from the evaluation artefact; the final surface's caveat is in the lookup. The
   face's small print keeps only the run, the date, the model and the rule line. The classes rank ground for
   non-technical survey: no class cancels or releases land.
+- **Files.** `priority_<model>.tif` with `priority_<model>.qml`; `priority_<model>.gpkg` (layers
+  `priority_classes`, `no_map_data`, `lookup`) with `priority_classes.qml`, `no_map_data.qml` and `boundary.qml`;
+  `priority_<model>_classes.geojson`, the class polygons in EPSG:4326, with `priority_<model>_classes.qml`, which
+  QGIS loads with it by itself; `priority_<model>_lookup.csv`; `legend_<model>.pdf`, `map_<model>.pdf`; and
+  `priority_<model>_notes.txt`, which names the GeoJSON. The GeoJSON is always written: the class polygons
+  reprojected, repaired, snapped to 1e-6 degrees (about 0.1 m), repaired again, written with 6 decimals, then
+  read back and checked before any other file is written.
+- **Valid layers.** The class polygons are unions of grid cells: rings that touch at a cell corner are invalid in
+  the run's CRS, and corners that lie on a neighbour's edge only to the last bit cross once reprojected. Every
+  vector layer `field-map` writes is repaired (`shapely.make_valid`, method `structure`) and checked valid as
+  written. A repair may move a class area by at most 1 m² per km² of the class; beyond that the command fails
+  with the class and the change, and writes no layer. The GeoJSON's snap to 1e-6 degrees moves each vertex by
+  at most 0.08 m, so its area change is held to the class's perimeter times 0.08 m on top (a snap moves
+  vertices and drops no polygon; every step that could drop one is a repair, held to 1 m² per km²). Areas are
+  measured in the run's projected CRS, the GeoJSON's after reprojecting it back.
 - **The page.** `map_<model>.pdf` shows the whole area on one A3 page in the run's projected CRS: the classes, the
   hatch, the boundary, the base layers of `field.base_layers` (roads and rivers by default) with a legend naming
   them, the largest named features of each `field.place_labels` layer (names read from its `name_field` at run
