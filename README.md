@@ -692,7 +692,14 @@ landrelease/
 │   ├── repeat_runner.py        # `landrelease repeat`: one subprocess per task, peak memory, the set record
 │   ├── repeat_summary.py       # `landrelease repeat-summary`: bands, paired differences, the noise band
 │   ├── site_bootstrap.py       # the bootstrap over sites of one repeat: no refit, 2.5-97.5 % intervals
-│   ├── baselines.py            # item 2's baselines: population alone, the forest on feature subsets
+│   ├── baselines.py            # item 2's baselines: population alone, the forest on feature subsets, nearest_positive
+│   ├── nearest_positive.py     # the baseline's stand-in model: distance to the training folds' positive records
+│   ├── record_years.py         # `landrelease record-years`: each record's year from dated sites, a side table
+│   ├── time_split.py           # `landrelease time-split`: parts by year, the sampler at the cut, the guard
+│   ├── time_metrics.py         # the test by time's measures: ranked ground, capture, pairs, bootstrap, breakdowns
+│   ├── time_zones.py           # the test by time's zones: each distance band ranked alone, forest minus chance
+│   ├── time_pair.py            # `landrelease time-split-pair`: two time-split sets paired seed by seed
+│   ├── time_cli.py             # the parsers and runners of record-years, time-split and time-split-pair
 │   ├── outer_regions.py        # the nested search's outer split: whole regions of a grid held out, groups never cut
 │   ├── cell_sample.py          # the cells a search scores: every hazard cell and a weighted, seeded background
 │   ├── tuning_spaces.py        # the search spaces per model; trial 0 is the current defaults

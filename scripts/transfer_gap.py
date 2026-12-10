@@ -21,6 +21,10 @@ averaged per fold. The capture pooled over the folds' samples is printed too, th
 pooled capture over the whole area. A site is a scored hazard record with hazard ground; it counts in every fold
 holding one of its cells.
 
+``nearest_positive`` (owner, 2026-12-09) is taken as a model name: ``--models random_forest,nearest_positive`` scores
+the baseline on the same cells, a by the block-CV folds' training records and b by the outer training records
+(``heldout_refit.nearest_pair``); it has no study record, so b's check reads ``no record``.
+
 Counts, shares and figures only: no path, place, coordinate, name or sample value is printed.
 
     python scripts/transfer_gap.py --config RUN.yaml --tuning-set TUNING_SET [--models random_forest,lightgbm]

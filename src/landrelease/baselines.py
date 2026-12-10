@@ -18,6 +18,10 @@ the same samples, the same rows, the same split per seed, the same report.
   parameters on a subset of the set's columns (:func:`subset_spec`; ``features.feature_spec(columns=...)``), scored
   at the threshold like the models. The rows, and the cells a baseline assesses, stay those of the full set: a
   subset's model imputes what its columns lack, so its figures are measured on the forest's area.
+* **nearest_positive** (owner, 2026-12-09; :mod:`landrelease.nearest_positive`), no model: a held-out cell's score is
+  its distance to the nearest positive record of the training folds, nearer first, on the same folds and seeds; ties
+  broken per seed as the population's. Like a rank baseline it needs ``--reference``: its threshold row is at the
+  forest's flagged area. PR and ROC AUC take ``1 / (1 + d / 1 km)`` at the held-out samples. No tie-expected capture.
 * **Named forms** (owner, 2026-12-07): ``rank:<feature>:<asc|desc>`` ranks the cells by one feature as the
   population baseline ranks them by population (``asc``: the smallest value first, e.g. nearest the border for
   ``dist_border``), filed as ``rank_<feature>_<asc|desc>``; ``population_rank`` is ``rank:population:desc`` under its
@@ -40,13 +44,16 @@ import pandas as pd
 from scipy.stats import rankdata
 
 from landrelease import cell_features as CF
+from landrelease import nearest_positive as NP
 from landrelease import oof_metrics, repeats, site_bootstrap
 from landrelease.config import Config
 from landrelease.features import FeatureSpec, feature_spec
 from landrelease.pipeline import Pipeline
+from landrelease.sampling import RECORDS_COL
 
 POPULATION, ROADS = "population", "dist_roads"
 POPULATION_RANK = "population_rank"
+NEAREST_POSITIVE = NP.NAME
 FOREST = repeats.SEED_DEPENDENT_MODEL
 #: Each forest baseline: the columns it keeps, or (``None``) every column but :data:`WITHOUT`.
 SUBSETS: dict[str, tuple[str, ...] | None] = {
@@ -55,7 +62,7 @@ SUBSETS: dict[str, tuple[str, ...] | None] = {
     "rf_without_population_roads": None,
 }
 WITHOUT = (POPULATION, ROADS)
-NAMES = (POPULATION_RANK, *SUBSETS)
+NAMES = (POPULATION_RANK, *SUBSETS, NEAREST_POSITIVE)
 #: The stream of the tie-break, beside the seed: ``SeedSequence([seed, TIE_STREAM])``.
 TIE_STREAM = 1
 #: The column a rank baseline's stand-in model reads at the samples.
@@ -70,6 +77,8 @@ FORMS = "rank:<feature>:<asc|desc>, rf_without:<column>[,<column>...]"
 def model_key(name: str) -> str:
     """The model name a baseline's figures are filed under in ``oof_metrics.json``."""
     _known(name)
+    if name == NEAREST_POSITIVE:
+        return NEAREST_POSITIVE
     rank = rank_of(name)
     if rank is None:
         return FOREST
@@ -81,7 +90,13 @@ def model_key(name: str) -> str:
 
 def is_rank_model(model: str) -> bool:
     """Whether a model key is a rank baseline's (no model, no probability, a threshold row at the forest's area)."""
-    return model == POPULATION_RANK or model.startswith("rank_")
+    return model in (POPULATION_RANK, NEAREST_POSITIVE) or model.startswith("rank_")
+
+
+def needs_reference(name: str) -> bool:
+    """Whether a baseline is scored at the forest's flagged area of a ``--reference`` set: the rank baselines and
+    ``nearest_positive``."""
+    return rank_of(name) is not None or name == NEAREST_POSITIVE
 
 
 def rank_of(name: str) -> tuple[str, bool] | None:
@@ -133,6 +148,8 @@ def subset_columns(cfg: Config, name: str, feature_set: str | None = None) -> li
 
 def require_columns(cfg: Config, name: str) -> None:
     """Refuse, before a set starts, a baseline whose feature or columns the run's feature set lacks."""
+    if name == NEAREST_POSITIVE:
+        return  # it reads no feature
     rank = rank_of(name)
     if rank is None:
         subset_columns(cfg, name, cfg.features.feature_set)
@@ -272,6 +289,38 @@ def fit_population(
     repeats.write_parts(cfg, fitted, cell_scores, {"params": {}})
 
 
+def nearest_rows(cfg: Config) -> tuple[repeats.Rows, NP.Table]:
+    """The training rows with each row's position in :data:`nearest_positive.ROW_COLUMN`, and the stand-in's table."""
+    rows = repeats.training_rows(Pipeline(cfg))
+    clean = rows.clean
+    if RECORDS_COL not in clean.columns:
+        raise ValueError("the samples carry no record keys; nearest_positive needs them (re-run `sample`)")
+    grid = repeats._cached_grid(cfg)
+    x, y = clean["x"].to_numpy(dtype="float64"), clean["y"].to_numpy(dtype="float64")
+    table = NP.Table(x, y, list(clean[RECORDS_COL]), np.asarray(rows.groups), NP.record_geometries(cfg, grid.crs))
+    return dataclasses.replace(rows, clean=clean.assign(**{NP.ROW_COLUMN: np.arange(len(clean))})), table
+
+
+def fit_nearest(cfg: Config, set_dir: Path, repeat_dir: Path, run_id: str, seed: int) -> None:
+    """``nearest_positive``'s parts for one seed: the split, the held-out samples' distances and each cell's score."""
+    repeats.require_samples(cfg, set_dir)
+    rows, table = nearest_rows(cfg)
+    run = repeats.fold_split(cfg, rows, lambda: NP.NearestPositive(table), [NP.ROW_COLUMN])
+    grid = repeats._cached_grid(cfg)
+    cx, cy = grid["x"].to_numpy(dtype="float64"), grid["y"].to_numpy(dtype="float64")
+    usable = CF.load(cfg)[1][rows.spec.columns].notna().any(axis=1).to_numpy()
+
+    def cell_scores(cell_fold: np.ndarray) -> np.ndarray:
+        distance = np.full(len(cell_fold), np.nan)
+        for fit in run.fits:
+            idx = np.flatnonzero((cell_fold == fit.fold) & usable)
+            distance[idx] = fit.model.distance(cx[idx], cy[idx])
+        return population_score(-distance, ~np.isnan(distance), seed)
+
+    fitted = repeats.Fitted(set_dir, repeat_dir, rows, run, NEAREST_POSITIVE, run_id)
+    repeats.write_parts(cfg, fitted, cell_scores, {"params": {}})
+
+
 # --------------------------------------------------------------------------- the reference set
 
 
@@ -307,8 +356,8 @@ def _forest_row(reference: Path, seed: int, folds: pd.DataFrame) -> dict[str, An
 def assemble_population(
     cfg: Config, set_dir: Path, repeat_dir: Path, run_id: str, seed: int, reference: Path, name: str = POPULATION_RANK
 ) -> None:
-    """A rank baseline's ``oof_metrics.json`` for one seed, at the forest's flagged area of that seed."""
-    feature, ascending = _rank_feature(name)
+    """A rank baseline's or ``nearest_positive``'s ``oof_metrics.json`` for one seed, at the forest's flagged area of
+    that seed."""
     key = model_key(name)
     gathered = repeats.gather(cfg, set_dir, repeat_dir, [key])
     surface = gathered.surface
@@ -321,12 +370,20 @@ def assemble_population(
     entry = body["models"][key]
     _require_forest_area(entry["table"], forest, seed)
     entry["threshold_free"] = oof_metrics.threshold_free(surface.samples)
-    value = signed(CF.load(cfg)[1][feature], ascending=ascending)
-    overlap = surface.hazard_cells.overlaps.get("positive")
-    entry["tie_expected_capture"] = tie_expected_capture(value, overlap, np.isfinite(score), oof_metrics.BUDGETS)
+    entry["tie_expected_capture"] = _tie_expected(cfg, name, surface, score)
     entry["threshold_row_at"] = {"area": AT_FOREST_AREA, "reference_set": Path(reference).name, "seed": seed}
     sites = site_bootstrap.site_table(shown, cut, cfg.field_map.limits)
     repeats.write_repeat(cfg, repeat_dir, run_id, gathered, body, sites)
+
+
+def _tie_expected(cfg: Config, name: str, surface: oof_metrics.OofSurface, score: np.ndarray) -> list[float | None]:
+    """A rank baseline's tie-expected capture; none for ``nearest_positive``, whose distances rarely tie."""
+    rank = rank_of(name)
+    if rank is None:
+        return [None] * len(oof_metrics.BUDGETS)
+    value = signed(CF.load(cfg)[1][rank[0]], ascending=rank[1])
+    overlap = surface.hazard_cells.overlaps.get("positive")
+    return tie_expected_capture(value, overlap, np.isfinite(score), oof_metrics.BUDGETS)
 
 
 def _samples_at_cells(surface: oof_metrics.OofSurface, score: np.ndarray, step_m: float) -> pd.DataFrame:
@@ -352,6 +409,9 @@ def _require_forest_area(table: list[dict[str, Any]], forest: dict[str, Any], se
 
 def fit_task(cfg: Config, set_dir: Path, repeat_dir: Path, name: str, run_id: str, seed: int) -> None:
     """One baseline's ``fit`` task for one seed."""
+    if name == NEAREST_POSITIVE:
+        fit_nearest(cfg, set_dir, repeat_dir, run_id, seed)
+        return
     if rank_of(name) is not None:
         fit_population(cfg, set_dir, repeat_dir, run_id, seed, name)
         return
@@ -360,7 +420,7 @@ def fit_task(cfg: Config, set_dir: Path, repeat_dir: Path, name: str, run_id: st
 
 def assemble_task(cfg: Config, set_dir: Path, repeat_dir: Path, run_id: str, seed: int, choice: Choice) -> None:
     """One baseline's ``assemble`` task for one seed."""
-    if rank_of(choice.name) is None:
+    if not needs_reference(choice.name):
         repeats.assemble(cfg, set_dir, repeat_dir, run_id)
         return
     if choice.reference is None:
@@ -378,8 +438,10 @@ class Choice:
     def check(self, seeds: Sequence[int], samples_sha256: str) -> str | None:
         """Refuse what cannot run; returns the reference set's name, if any."""
         _known(self.name)
-        if (rank_of(self.name) is not None) != (self.reference is not None):
-            raise ValueError("--reference is needed by a rank baseline (population_rank, rank:...) and by no other")
+        if needs_reference(self.name) != (self.reference is not None):
+            raise ValueError(
+                "--reference is needed by a rank baseline (population_rank, rank:...) and nearest_positive, by no other"
+            )
         if self.reference is None:
             return None
         return check_reference(self.reference, seeds, samples_sha256)

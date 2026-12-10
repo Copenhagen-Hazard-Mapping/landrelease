@@ -117,3 +117,16 @@ def test_b_is_checked_against_the_study_record(prepared, capsys):
         assert "equals the study record: no (0 of 1 seeds)" in capsys.readouterr().out
     finally:
         record.unlink()
+
+
+def test_nearest_positive_is_scored_on_the_same_cells_as_a_model(prepared, capsys):
+    """Owner, 2026-12-09: the baseline where capture is measured on held-out regions, beside block CV."""
+    path, set_dir, root = prepared
+    argv = ["--config", str(path), "--tuning-set", str(set_dir), "--models", "random_forest,nearest_positive"]
+    assert G.main([*argv, "--seeds", "42", "--folds", "0,1"]) == 0
+    out = capsys.readouterr().out
+    for fold in (0, 1):
+        assert f"fold {fold} | nearest_positive | a block CV: capture" in out
+        assert f"fold {fold} | nearest_positive | b held-out region: capture" in out
+    assert "pooled over 2 folds | nearest_positive | b held-out regions" in out
+    assert str(root) not in out

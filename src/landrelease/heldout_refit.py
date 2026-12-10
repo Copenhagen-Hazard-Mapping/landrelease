@@ -21,6 +21,10 @@ ranking is expected to find there, the samples of several folds pooled as one ar
 sites' cells, read from the hazard layer over the grid (about the prepare's memory), and the records' categories with
 the ground of each (owner, 2026-12-04).
 
+The baseline ``nearest_positive`` (owner, 2026-12-09; :mod:`landrelease.nearest_positive`) is scored on the same
+cells as a third "model": (a) each cell by the positive records of the block-CV folds that did not hold its group out,
+(b) by those of the buffered outer training rows, the score minus the distance (ties by position, as the models').
+
 It writes nothing and prints nothing: the scripts ``transfer_gap.py`` and ``fold_errors.py`` report.
 """
 
@@ -37,9 +41,10 @@ import numpy as np
 import pandas as pd
 import shapely
 
-from landrelease import areal, oof_io, oof_metrics, repeats
+from landrelease import areal, baselines, oof_io, oof_metrics, repeats
 from landrelease import cell_sample as CS
 from landrelease import evaluation as E
+from landrelease import nearest_positive as NP
 from landrelease import tuning as T
 from landrelease import tuning_prepare as TP
 from landrelease import tuning_runner as TR
@@ -160,6 +165,8 @@ def score_pair(
     config: Path, set_dir: Path, seed: int, fold: int, model: str, fits: dict[tuple[int, str], BlockFit]
 ) -> Scored:
     """Both scores of one stored outer cell sample; ``fits`` caches the block CV per (seed, model) across folds."""
+    if model == NP.NAME:
+        return nearest_pair(config, set_dir, seed, fold)
     start = time.perf_counter()
     inputs = T.load_inputs(config, set_dir, seed, fold, model)
     if (seed, model) not in fits:
@@ -167,6 +174,29 @@ def score_pair(
     block, outer = block_scores(inputs, fits[(seed, model)]), outer_defaults_scores(inputs)
     stored = stored_defaults(set_dir, seed, fold, model)
     return Scored(seed, fold, model, inputs.outer, block, outer, stored, time.perf_counter() - start)
+
+
+def nearest_pair(config: Path, set_dir: Path, seed: int, fold: int) -> Scored:
+    """``nearest_positive`` on one stored outer cell sample: (a) under the seed's block CV, (b) on the held-out
+    region."""
+    start = time.perf_counter()
+    inputs = T.load_inputs(config, set_dir, seed, fold, baselines.FOREST)  # the rows, split and samples; no model
+    rows, table = baselines.nearest_rows(inputs.cfg)
+    grid = repeats._cached_grid(inputs.cfg)
+    x, y = (grid[axis].to_numpy(dtype="float64")[inputs.outer.cell] for axis in ("x", "y"))
+    run = repeats.fold_split(inputs.cfg, rows, lambda: NP.NearestPositive(table), [NP.ROW_COLUMN])
+    fold_of_group = pd.Series(repeats._row_folds(run, len(rows.clean)), index=rows.groups).groupby(level=0).first()
+    cell_fold = cell_block_folds(inputs.outer, fold_of_group, [fit.fold for fit in run.fits])
+    block = np.full(len(cell_fold), np.nan)
+    for fit in run.fits:
+        idx = np.flatnonzero(cell_fold == fit.fold)
+        block[idx] = -fit.model.distance(x[idx], y[idx])
+    train = T._buffered(inputs, inputs.outer_train, inputs.outer_test)
+    labels = rows.clean["label"].to_numpy()
+    outer_model = NP.NearestPositive(table).fit(rows.clean.iloc[train][[NP.ROW_COLUMN]], labels[train])
+    outer_model.require_unseen(inputs.outer_test)
+    outer = -outer_model.distance(x, y)
+    return Scored(seed, fold, NP.NAME, inputs.outer, block, outer, None, time.perf_counter() - start)
 
 
 def score_held_out(config: Path, set_dir: Path, seed: int, fold: int, model: str) -> Scored:

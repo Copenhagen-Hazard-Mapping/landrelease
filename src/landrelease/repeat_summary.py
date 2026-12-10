@@ -23,7 +23,8 @@ site bootstrap's 2.5-97.5 % interval of what the class held in that one repeat -
 file names which set it (``field_map.NOISE_SCHEMA_2``); a tie goes to the seeds.
 
 ``--baseline`` sets (Gate 2 item 2, :mod:`landrelease.baselines`) go below: each one's figures over its repeats, the
-population baseline's tie-expected capture beside them, and per seed the baseline minus the forest of ``--set``.
+population baseline's tie-expected capture beside them, and per seed the baseline minus the forest of ``--set``
+(``nearest_positive`` too, owner 2026-12-09; the forest minus the baseline is the same with the sign turned).
 
 What is printed: counts, figures, model names, set and repeat names. Never a path, a coordinate or a layer name.
 """
@@ -414,6 +415,9 @@ def baseline_lines(chosen: RepeatSet, baseline: RepeatSet) -> list[str]:
         at = f"  the threshold rows (polygon PoD, FAR) are at {baselines.AT_FOREST_AREA}; "
         order = "the smallest first" if rank[1] else "the largest first"
         lines.append(at + f"PR and ROC AUC take {rank[0]} at the samples ({order}); ties broken per seed")
+    elif baseline.baseline == baselines.NEAREST_POSITIVE:
+        at = f"  the threshold rows (polygon PoD, FAR) are at {baselines.AT_FOREST_AREA}; "
+        lines.append(at + "PR and ROC AUC take the distance to the nearest training positive record (nearest first)")
     lines += _figure_lines(baseline, model)
     if rank is not None:
         expected = baselines.tie_expected_mean([baseline.doc(seed)["models"][model] for seed in baseline.repeats])

@@ -595,9 +595,13 @@ def hazard_record_overlaps(cfg: Config) -> list[tuple[str, str]]:
     return records.overlapping_record_pairs(_read_hazards(cfg))
 
 
-def build_samples(cfg: Config) -> gpd.GeoDataFrame:
-    """Run the full sampling stage and return labelled points with ``x``/``y`` columns."""
-    hazards = _read_hazards(cfg)
+def build_samples(cfg: Config, hazards: gpd.GeoDataFrame | None = None) -> gpd.GeoDataFrame:
+    """Run the full sampling stage and return labelled points with ``x``/``y`` columns.
+
+    ``hazards``: the layer the sampler knows, in the metric CRS; the run's layer when not given. The test by time
+    (:mod:`landrelease.time_split`) passes the records known at its cut year only.
+    """
+    hazards = _read_hazards(cfg) if hazards is None else hazards
     crs = hazards.crs
     boundary = io.read_vec(cfg.path("boundary"), crs=crs, assume_crs=cfg.declared_crs("boundary"))
     rng = np.random.default_rng(cfg.project.seed)

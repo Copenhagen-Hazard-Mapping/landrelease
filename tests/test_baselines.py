@@ -162,7 +162,8 @@ def test_the_three_forest_baselines_name_their_columns(scene):
 def test_an_unknown_baseline_is_refused(scene):
     with pytest.raises(ValueError, match="rf_everything"):
         B.subset_spec(scene, "rf_everything", "expanded")
-    assert set(B.NAMES) == {"population_rank", "rf_population", "rf_population_roads", "rf_without_population_roads"}
+    names = {"population_rank", "rf_population", "rf_population_roads", "rf_without_population_roads"}
+    assert set(B.NAMES) == names | {"nearest_positive"}  # added 2026-12-09 (owner)
 
 
 # --------------------------------------------------------------------------- named forms (owner, 2026-12-07, item 3)

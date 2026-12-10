@@ -21,10 +21,12 @@ from tuning_fixtures import KM, N_OUTER, OUTER_SEED, build_run
 
 from landrelease import cell_sample as CS
 from landrelease import heldout_refit as HR
+from landrelease import nearest_positive as NP
 from landrelease import repeats
 from landrelease import tuning as T
 from landrelease import tuning_prepare as TP
 from landrelease import tuning_spaces as TS
+from landrelease.sampling import RECORDS_COL
 
 SEED = 42
 PAIRS = [(SEED, f) for f in range(N_OUTER)]
@@ -261,3 +263,38 @@ def test_the_record_cells_are_computed_once_for_every_attribute():
     other = HR.ground_by_category(cells, np.array([0, 1, 1]))
     assert one["area_m2"].sum() == pytest.approx(60 + 100)
     assert other["area_m2"].sum() == pytest.approx(40 + 130)  # category 1: x 2..15 -> 80 + 50
+
+
+# --------------------------------------------------------------------------- the nearest-positive baseline (2026-12-09)
+
+
+def _cell_xy(cfg, sample: CS.CellSample) -> tuple[np.ndarray, np.ndarray]:
+    grid = repeats._cached_grid(cfg)
+    return grid["x"].to_numpy()[sample.cell], grid["y"].to_numpy()[sample.cell]
+
+
+def test_nearest_positive_on_a_held_out_region_uses_the_outer_training_records_only(prepared):
+    """b: the distance to the positive records of the buffered outer training rows; none of the held-out fold."""
+    path, cfg, set_dir, _ = prepared
+    scored = HR.score_pair(path, set_dir, SEED, 2, NP.NAME, {})
+    inputs = T.load_inputs(path, set_dir, SEED, 2, "random_forest")
+    clean = inputs.rows.clean
+    train = T._buffered(inputs, inputs.outer_train, inputs.outer_test)
+    pairs = zip(clean[RECORDS_COL].iloc[train], clean["label"].iloc[train], strict=True)
+    keys = {k for keys, y in pairs if y for k in keys}
+    held = {k for keys in clean[RECORDS_COL].iloc[inputs.outer_test] for k in keys}
+    assert keys and not keys & held
+    geoms = NP.record_geometries(cfg, repeats._cached_grid(cfg).crs)
+    x, y = _cell_xy(cfg, scored.sample)
+    expected = -NP.distances(x, y, np.array([geoms[k] for k in sorted(keys)], dtype=object))
+    assert scored.model == NP.NAME and scored.stored is None
+    assert np.allclose(scored.outer, expected, rtol=0, atol=1e-9)
+
+
+def test_nearest_positive_under_block_cv_scores_each_cell_by_its_groups_fold(prepared):
+    """a: each cell by the records of the folds that did not hold its group out, as the repeat's baseline does."""
+    path, _, set_dir, _ = prepared
+    scored = HR.score_pair(path, set_dir, SEED, 0, NP.NAME, {})
+    assert scored.block is not None and np.isfinite(scored.block).any()
+    assert (scored.block[np.isfinite(scored.block)] <= 0).all()  # minus a distance
+    assert HR.n_unscored(scored.block) < len(scored.block)

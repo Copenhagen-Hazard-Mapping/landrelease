@@ -333,6 +333,15 @@ seed, and the same `oof_metrics.json`, filed under the model name `population_ra
   parameters, on that subset of the set's columns (`feature_spec(columns=...)`, kept in the set's order), scored at
   the threshold. The entry records `columns`. Rows and assessed cells are those of the full set, and the subset's
   model imputes what its columns lack, so its figures are measured on the forest's area.
+- **`nearest_positive`** fits nothing. A held-out cell's score is its distance to the nearest positive record of
+  the training folds, nearer first; the records are those the fold's positive training rows were drawn from, so no
+  record of the held-out fold, or of a group a held-out row belongs to, is used (the run refuses one). The distance
+  is to the record's polygon (zero inside), not to its sampled points. Ties are broken per seed as for
+  `population_rank`; there is no cut-off in reach. Its threshold row is at the forest's flagged area (`--reference`),
+  its AUCs take `1 / (1 + d / 1 km)` at the samples, and it has no tie-expected capture.
+  - **What it shows:** how much of the held-out ground lies next to ground already known in the other folds. **What
+    it does not show:** later sites often lie next to earlier ones, and clearance is not placed at random, so a high
+    figure reflects where clearance went as much as where contamination is.
 - **Named forms.** `rank:<feature>:<asc|desc>` ranks the cells by one feature as `population_rank` ranks them by
   population (`asc`: the smallest value first, so `rank:dist_border:asc` is nearest the border first), with the
   same tie-break, the same threshold row at the forest's flagged area (`--reference`) and the same tie-expected
@@ -341,7 +350,60 @@ seed, and the same `oof_metrics.json`, filed under the model name `population_ra
   `random_forest`. A feature or column the set lacks is refused before the set starts.
 
 `repeat-summary --baseline <set>` prints each baseline's figures over its repeats and, per seed, the baseline minus
-the forest of `--set`, by the same paired rule. For a rank baseline it also prints the tie-expected capture.
+the forest of `--set`, by the same paired rule (the forest minus the baseline is the same with the sign turned). For
+a rank baseline it also prints the tie-expected capture.
+
+### Record years — `landrelease record-years`
+
+A side table keyed by the record id (`--out`, never over a file; the run's hazard layer is not changed):
+`record_year` is the `site_year` of the dated site holding 90 % or more of the record's area (`--min-share`),
+measured against each site on its own; when several qualify, the earliest. `record_devices` is that site's
+`devices_found`. Otherwise both stay empty. It prints the records with and without a year, per 5-year bin, and the
+dated records with zero, one or more, or no devices.
+
+- **The year is the year clearance started**, not the year the ground was found.
+- **Zero devices can mean that nothing was recorded**, so a breakdown by devices is a check, not a finding.
+
+### The test by time — `landrelease time-split --cut-year Y`
+
+Training is the positive records dated up to `Y`; the test set is the positive records dated after it. Undated
+records and records of state `unknown` are neither, and their ground is taken out of the ranking. The sampler runs
+as the run's on the records known at `Y` only, so a negative may fall on a later site. The ranked ground is every
+usable cell but those covered by training or excluded records; capture is the share of the test records' ground there
+in the top 1, 2, 5 and 10 % of it. Scores: the forest at the run's settings per seed, `forest_static` (without the
+NDVI, land-cover and incident-layer columns, listed by name), `nearest_positive` from the training records, `combined`
+(the mean of the two ranks), `population_rank` and `chance`. The command fails when a test or undated record enters
+the sampling or the distance. It writes `time_split/<set>/` beside `repeats/` and nothing of the run.
+
+- **What it shows:** whether a ranking made with what was known at `Y` puts later-cleared ground first, and whether
+  the forest adds to a distance to the known sites.
+- **What it does not show:** the year is the year clearance started, not the year of discovery; later sites often lie
+  next to earlier ones and clearance is not placed at random, so `nearest_positive` is a strong baseline for reasons
+  that are not contamination alone; the features were measured after the cut year (`forest_static` drops the most
+  obvious); open hazards from survey are not in the data, so ground that is contaminated and still unknown is not
+  tested.
+- **Uncertainty:** the sd over seeds is model noise only (there is one split), not the uncertainty of the comparison.
+  For that, a bootstrap over the test sites at seed 42 (overlapping test records form one site; sites without ground
+  left are not drawn) gives a 95 % interval for each capture and each paired difference.
+- **Breakdowns** by distance to the nearest training record (under 1 km, 1 to 5 km, over 5 km), by year (up to 2019,
+  from 2020) and by devices (zero, one or more, not given): zero devices can mean not recorded, so that one is a
+  check, not a finding.
+- **Negatives** (`--negatives`, this command only): `as-configured` (default), `random` (the whole negative quota
+  random) or `far-rings` (hard negatives on the largest configured ring only, `ring_line` mode). The positives are the
+  same points and the quota the same number in every variant; the counts by source are printed.
+- **Zones and `zoned`:** a cell's zone is its distance to the nearest training record (`--zone-edges`, default under
+  1 km, 1 to 5 km, over 5 km); each zone is ranked on its own, at 1, 2, 5 and 10 % of its cells, for the forest,
+  `forest_static`, `nearest_positive` and chance, with a bootstrap over the zone's sites for forest minus chance.
+  `zoned` ranks the cells within the first edge by distance, then the rest by the forest; the pairs are `zoned` minus
+  each of its parts (`combined` is in the table, not in the pairs). What they do not show: a zone's figures say how
+  well a score orders the ground at that distance, not how much of a region-wide budget goes there, and `zoned`'s
+  edge is chosen after seeing these results, so its pairs on the same run are not an independent test.
+- **Pairs of runs with more layers** (`repeat-summary --pair` under block CV, `time-split-pair` for the test by time;
+  the latter refuses two sets whose cut year, seeds, negatives, test records or ranked cells differ): they show, seed by
+  seed, whether the added layers change the capture on the same samples, folds or test; they do not show that a layer
+  caused or marks contamination: a layer dated after a cut year cannot be tested by time, a gain under block CV can come
+  from where the layer's features cluster rather than from what caused the contamination, and the context layers are
+  a 2026 snapshot, read as unchanged over time.
 
 ## Tuning — `tuning/<set>/`, written by `landrelease tune`
 
@@ -455,7 +517,8 @@ Three scripts read a run and a tuning set and print counts, shares and figures o
   the same weights, ground and budgets. Per fold: the capture of both, their per-site view (the share of sites with a
   flagged cell, and at random), the cells left unscored, the fold's share of the hazard ground and its ground per area, its groups
   and sites, the random expectation and the highest capture attainable. The held-out score is checked against the
-  study record.
+  study record. `--models ...,nearest_positive` scores that baseline on the same cells: under block CV by the
+  records of the folds that did not hold a cell's group out, on the held-out region by the outer training records.
 - **`scripts/fold_errors.py`**: one outer fold and the group with the most hazard ground. Where the group's ground
   and the fold's other ground fall in the tenths of the held-out ranking, the capture without the group, per feature
   the group's median as a percentile of the other hazard cells and the missing shares, and the shares of the records'

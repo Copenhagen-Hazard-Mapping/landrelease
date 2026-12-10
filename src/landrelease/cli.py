@@ -18,6 +18,10 @@ Exposes the pipeline stages as subcommands:
     landrelease tune     --config configs/default.yaml --seeds 42 --outer-folds 0 --set-name <name> [--pilot]
                          [--inner blocks|regions] [--inner-repeats N] [--max-group-share S] [--model-trials lightgbm=80]
     landrelease tune-summary --config configs/default.yaml --set <tuning set>
+    landrelease record-years --config configs/default.yaml --sites <sites> --out <table> [--min-share 0.9]
+    landrelease time-split   --config configs/default.yaml --record-years <table> --cut-year 2014 --seeds 42,1
+                             --set-name <name> [--bootstrap-seed 42] [--draws 1000]
+    landrelease time-split-pair --config configs/default.yaml --set <time-split set> --pair <time-split set>
 """
 
 from __future__ import annotations
@@ -31,7 +35,7 @@ from collections.abc import Callable
 from datetime import date
 from pathlib import Path
 
-from landrelease import __version__, records
+from landrelease import __version__, records, time_cli
 from landrelease import evaluation as E
 from landrelease.config import FEATURE_SETS, load_config
 from landrelease.pipeline import Pipeline
@@ -40,9 +44,11 @@ from landrelease.safe_text import configure_logging, terminal_safe
 log = logging.getLogger("landrelease")
 #: Commands whose output is pasted back as aggregates: they log the config line, which names the workspace, at
 #: debug only (owner, 2026-11-26).
-AGGREGATE_ONLY = frozenset({"repeat", "repeat-summary", "tune", "tune-summary"})
+AGGREGATE_ONLY = frozenset(
+    {"repeat", "repeat-summary", "tune", "tune-summary", "record-years", "time-split", "time-split-pair"}
+)
 #: ``landrelease.baselines.NAMES``, spelled out so that the parser needs no import of the pipeline (a test checks).
-BASELINE_NAMES = "population_rank, rf_population, rf_population_roads, rf_without_population_roads"
+BASELINE_NAMES = "population_rank, rf_population, rf_population_roads, rf_without_population_roads, nearest_positive"
 BASELINE_FORMS = "rank:<feature>:<asc|desc>, rf_without:<column>[,<column>...]"
 
 
@@ -77,6 +83,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     _add_repeat_parsers(sub, add_common)
     _add_tune_parsers(sub, add_common)
+    time_cli.add_parsers(sub, add_common)
 
     p_check = sub.add_parser("check", help="validate the configured input layers without running a stage")
     add_common(p_check)
@@ -412,7 +419,7 @@ def main(argv: list[str] | None = None) -> int:
         "repeat-summary": lambda: _run_repeat_summary(cfg, args),
         "tune": lambda: _run_tune(args, summary=False),
         "tune-summary": lambda: _run_tune(args, summary=True),
-    }
+    } | time_cli.commands(cfg, args)
     if command in standalone:  # none runs a stage, so none needs a Pipeline
         return standalone[command]()
 

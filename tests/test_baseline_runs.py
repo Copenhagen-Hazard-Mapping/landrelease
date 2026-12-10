@@ -60,7 +60,7 @@ def runs(tmp_path_factory):
         models = repeat_runner.run_set(path, repeats.SEEDED, SEEDS, workers=2, name="models")
         sets = {"models": models}
         for name in (*baselines.NAMES, *NAMED):
-            reference = models if baselines.rank_of(name) is not None else None
+            reference = models if baselines.needs_reference(name) else None
             choice = baselines.Choice(name, reference)
             sets[name] = repeat_runner.run_set(path, repeats.SEEDED, SEEDS, 2, _set_name(name), None, choice)
         return path, cfg, sets
@@ -91,7 +91,7 @@ def test_a_baseline_set_is_complete_and_splits_as_the_models_did(runs, name):
     assert record["complete"] and record["samples_unchanged"]
     assert record["baseline"] == name
     assert record["models"] == [baselines.model_key(name)]
-    assert record["reference"] == ("models" if baselines.rank_of(name) is not None else None)
+    assert record["reference"] == ("models" if baselines.needs_reference(name) else None)
     for seed in SEEDS:
         pd.testing.assert_frame_equal(_folds(sets[name], seed), _folds(sets["models"], seed))
         assert not (sets[name] / repeats.repeat_dir_name(seed) / repeats.PARTS).exists()
@@ -286,3 +286,30 @@ def test_the_command_refuses_a_malformed_or_unknown_named_baseline(runs, name):
 
 def test_the_parser_names_the_named_forms():
     assert cli.BASELINE_FORMS == baselines.FORMS
+
+
+# --------------------------------------------------------------------------- nearest_positive (owner, 2026-12-09)
+
+
+def test_nearest_positive_flags_the_forests_count_and_takes_the_distance_at_the_samples(runs):
+    _, _, sets = runs
+    key = baselines.NEAREST_POSITIVE
+    for seed in SEEDS:
+        doc = _doc(sets[key], seed)
+        forest = _rows(_doc(sets["models"], seed), baselines.FOREST)["threshold"]
+        assert _rows(doc, key)["threshold"]["n_flagged"] == forest["n_flagged"]
+        entry = doc["models"][key]
+        assert entry["threshold_row_at"]["reference_set"] == "models"
+        assert entry["tie_expected_capture"] == [None] * len(oof_metrics.BUDGETS)
+        held = pd.read_parquet(sets[key] / repeats.repeat_dir_name(seed) / "oof_predictions.parquet")
+        assert ((held["probability"] > 0) & (held["probability"] <= 1)).all()
+
+
+def test_the_summary_says_what_nearest_positive_ranks_by(runs, capsys):
+    path, _, sets = runs
+    argv = ["repeat-summary", "--config", str(path), "--set", str(sets["models"])]
+    assert cli.main([*argv, "--baseline", str(sets[baselines.NEAREST_POSITIVE])]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert any("distance to the nearest training positive record (nearest first)" in line for line in lines)
+    assert "  model nearest_positive - random_forest" in lines
+    assert not any("tie-expected" in line for line in lines)
