@@ -671,6 +671,15 @@ scorer invites the reader to assume the wrong one:
 | `computed_on` | which rows, in words — the held-out half of each cross-validation fold, or a single blocked holdout. Importances measured on training rows would measure memorisation instead. |
 | `units` | what the value is: the mean drop in the scorer when the column is shuffled. |
 
+**Labels of the layers a config adds.** A column the code knows has its plain-language label in
+`explain.LABELS`. A layer declared only in a config gives `dist_<name>`, labelled by the config's own section
+`feature_labels: {<layer name>: <label>}` (one line, at most 200 characters), or else "distance to the nearest
+feature of layer <name>"; `landrelease check` warns once about the layers without one. The section cannot relabel a
+column the code knows. A label is text only: it is no part of `features`, so the feature spec, the samples, the folds,
+the cell-feature cache key and every figure are the same with and without it. `scripts/importance_report.py` uses
+these labels with `--config` (without it, a column the code cannot label is refused); `scripts/explain_cells.py`
+always does.
+
 ## Per-cell path contributions
 
 `scripts/explain_cells.py` explains the score `predictions.gpkg` maps, for the cells inside an area

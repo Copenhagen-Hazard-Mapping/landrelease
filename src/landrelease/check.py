@@ -43,7 +43,7 @@ from pyproj.transformer import TransformerGroup
 from landrelease import crs as crs_mod
 from landrelease import evaluation as E
 from landrelease import features as F
-from landrelease import heatmap, io
+from landrelease import heatmap, io, layer_labels
 from landrelease import provenance as prov
 from landrelease.block_size import (
     BLOCK_SIZE_CAVEAT,
@@ -580,6 +580,7 @@ def check_config(cfg: Config) -> CheckReport:
     """
     report = CheckReport()
     report.add(INFO, "config", f"workspace root {cfg.root}")
+    _check_feature_labels(report, cfg)
 
     frames = _check_vectors(report, cfg)
     hazards, boundary = frames.get("hazards"), frames.get("boundary")
@@ -679,6 +680,28 @@ def _check_feature_columns(report: CheckReport, cfg: Config) -> None:
     report.add(INFO, "config", f"feature set {cfg.features.feature_set!r}: {len(spec)} column(s) -> {spec.columns}")
     _report_empty_columns(report, cfg, spec)
     report.add(INFO, "config", f"models enabled: {cfg.models.enabled}")
+
+
+def _check_feature_labels(report: CheckReport, cfg: Config) -> None:
+    """One WARN naming the layers the config adds without a plain-language label; an ERROR for a malformed section.
+
+    Labels are text for reports (:mod:`landrelease.layer_labels`); the run itself never reads them.
+    """
+    key = layer_labels.CONFIG_KEY
+    try:
+        missing = layer_labels.unlabelled(cfg)
+    except (TypeError, ValueError) as exc:
+        report.add(ERROR, "config", str(exc), fix=f"correct the {key} section of the config")
+        return
+    if missing:
+        fallback = layer_labels.FALLBACK.format(name="<name>")
+        report.add(
+            WARN,
+            "config",
+            f"{len(missing)} layer(s) added by the config have no plain-language label under {key}: {missing}; "
+            f"reports call each '{fallback}'",
+            fix=f"set {key}: {{<layer name>: <label>}} in the config",
+        )
 
 
 def _check_labels(report: CheckReport, cfg: Config, usable: gpd.GeoDataFrame) -> gpd.GeoDataFrame | None:

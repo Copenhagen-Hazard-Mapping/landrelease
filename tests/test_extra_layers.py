@@ -33,7 +33,7 @@ ORIGIN = (500_000.0, 3_700_000.0)
 
 def _write(root, name: str, geoms: list, crs: str = "EPSG:4326") -> str:
     """``geoms`` (metric) written as a GeoPackage in ``crs``, as the owner's files are; returns its relative path."""
-    rel = f"data/raw/kn/x/{name}.gpkg"
+    rel = f"data/raw/extra/{name}.gpkg"
     path = root / rel
     path.parent.mkdir(parents=True, exist_ok=True)
     gpd.GeoDataFrame({"n": np.arange(len(geoms))}, geometry=geoms, crs=METRIC).to_crs(crs).to_file(path)
@@ -69,18 +69,18 @@ def test_a_polygon_line_or_point_file_gives_one_distance_column_and_a_polygon_is
     cfg = _layers_config(
         tmp_path,
         {
-            "ctx_farmland": _write(tmp_path, "ctx_farmland", [polygon]),
-            "ctx_power": _write(tmp_path, "ctx_power", [line]),
-            "acc_all": _write(tmp_path, "acc_all", [point]),
+            "area_layer": _write(tmp_path, "area_layer", [polygon]),
+            "line_layer": _write(tmp_path, "line_layer", [line]),
+            "point_layer": _write(tmp_path, "point_layer", [point]),
         },
     )
-    assert F.all_feature_columns(cfg) == ["dist_ctx_farmland", "dist_ctx_power", "dist_acc_all"]
+    assert F.all_feature_columns(cfg) == ["dist_area_layer", "dist_line_layer", "dist_point_layer"]
     # inside the polygon, 500 m outside its east edge, and 2,000 m below the line
     feats = F.FeatureBuilder(cfg, crs=METRIC).transform(_points((0, 0), (900, -900), (1500, 0), (0, 1000)))
-    assert feats["dist_ctx_farmland"].tolist()[:2] == [0.0, 0.0]  # inside: zero, wherever inside
-    assert feats["dist_ctx_farmland"].iloc[2] == pytest.approx(500.0, abs=2.0)  # read from degrees: a metre or so
-    assert feats["dist_ctx_power"].iloc[3] == pytest.approx(2000.0, abs=2.0)
-    assert feats["dist_acc_all"].iloc[0] == pytest.approx(4000.0, abs=2.0)
+    assert feats["dist_area_layer"].tolist()[:2] == [0.0, 0.0]  # inside: zero, wherever inside
+    assert feats["dist_area_layer"].iloc[2] == pytest.approx(500.0, abs=2.0)  # read from degrees: a metre or so
+    assert feats["dist_line_layer"].iloc[3] == pytest.approx(2000.0, abs=2.0)
+    assert feats["dist_point_layer"].iloc[0] == pytest.approx(4000.0, abs=2.0)
 
 
 def test_there_is_no_limit_to_the_number_of_layers(tmp_path):
@@ -100,7 +100,7 @@ def _run_configs(root) -> tuple[object, object, list[str]]:
     base = _small_config_dict()
     (root / "configs").mkdir(parents=True)
     (root / "configs" / "run.yaml").write_text(yaml.safe_dump(base))
-    added = ["events_c", "acc_2014", "ctx_farmland"]
+    added = ["extra_a", "extra_b", "area_layer"]
     child = {
         "extends": "run.yaml",
         "paths": {
@@ -135,9 +135,9 @@ def test_the_cell_feature_cache_is_keyed_by_the_feature_set_so_more_layers_canno
     synthetic.generate(run)
     assert CF.cache_key(more)["features"] != CF.cache_key(run)["features"]
     assert set(CF.cache_key(more)["inputs"]) - set(CF.cache_key(run)["inputs"]) == {
-        "acc_2014",
-        "ctx_farmland",
-        "events_c",
+        "extra_b",
+        "area_layer",
+        "extra_a",
     }
     assert CF.cache_dir(more) != CF.cache_dir(run)
     # the run's cache present, the extended config's absent: it is told to build one, never handed the run's

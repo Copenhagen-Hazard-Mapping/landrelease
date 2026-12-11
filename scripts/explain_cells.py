@@ -8,7 +8,9 @@ For the config it is given, the script takes the cells of ``predictions.gpkg`` i
 default; one of 1, 2, 5 or 10 %), ranked as the heat maps rank them: score descending, ties by cell id.
 It recomputes those cells' features with the builder ``predict`` uses, and scores them with the final
 model ``predictions.gpkg`` holds, loaded through the digest-checked loader. Each cell is then explained
-with :mod:`landrelease.explain`. It writes, beside ``predictions.gpkg``:
+with :mod:`landrelease.explain`, in the words of :func:`landrelease.layer_labels.labels` (the code's labels, and for a
+layer the config adds its ``feature_labels`` entry or a fallback naming the layer). It writes, beside
+``predictions.gpkg``:
 
 * ``explanations_<config stem>.gpkg``: per cell its id and point, ``risk``, ``budget_rank`` (1 = highest),
   ``budget_class`` (1-4, the heat map's class), ``bias``, ``reference_score``, up to three raising factors
@@ -43,7 +45,7 @@ import json
 import logging
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import geopandas as gpd
@@ -51,7 +53,7 @@ import numpy as np
 import pandas as pd
 import pyogrio
 
-from landrelease import explain, heatmap, io, oof_metrics
+from landrelease import explain, heatmap, io, layer_labels, oof_metrics
 from landrelease import features as F
 from landrelease.config import Config, load_config
 from landrelease.model_store import ModelIntegrityError, load_model
@@ -165,9 +167,15 @@ def check_scores(cells: gpd.GeoDataFrame, score: np.ndarray, total: np.ndarray) 
 
 
 def build_layer(
-    cells: gpd.GeoDataFrame, bias: float, ref: explain.Reference, centred: pd.DataFrame, count: int, share: float
+    cells: gpd.GeoDataFrame,
+    bias: float,
+    ref: explain.Reference,
+    centred: pd.DataFrame,
+    count: int,
+    share: float,
+    labels: Mapping[str, str] = explain.LABELS,
 ):
-    """The output layer: the cells, bias and reference, the named factors and the sentence.
+    """The output layer: the cells, bias and reference, the named factors and the sentence (in ``labels``' words).
 
     No per-cell feature value.
     """
@@ -179,23 +187,23 @@ def build_layer(
         layer[slot] = top[slot]
         layer[f"{slot}_contribution"] = top[f"{slot}_contribution"]
         layer[f"{slot}_contribution_vs_bias"] = top[f"{slot}_contribution"] + top[slot].map(ref.means)
-    layer["sentence"] = [_sentence(row, count, share, ref.score) for row in layer.itertuples(index=False)]
+    layer["sentence"] = [_sentence(row, count, share, ref.score, labels) for row in layer.itertuples(index=False)]
     return gpd.GeoDataFrame(layer, geometry=cells.geometry.to_numpy(), crs=cells.crs)
 
 
-def _sentence(row, count: int, share: float, reference_score: float) -> str:
+def _sentence(row, count: int, share: float, reference_score: float, labels: Mapping[str, str]) -> str:
     named = [(slot, getattr(row, slot), getattr(row, f"{slot}_contribution")) for slot in SLOTS]
     raising = [(name, value) for slot, name, value in named if slot != "lower1" and pd.notna(name)]
     lowering = [(name, value) for slot, name, value in named if slot == "lower1" and pd.notna(name)]
     rank, budget_class = int(row.budget_rank), int(row.budget_class)
-    return explain.sentence(rank, count, share, budget_class, reference_score, raising, lowering)
+    return explain.sentence(rank, count, share, budget_class, reference_score, raising, lowering, labels)
 
 
-def ranking(grouped: pd.DataFrame) -> list[dict[str, object]]:
-    """Mean absolute contribution per feature or group over the explained cells, largest first."""
+def ranking(grouped: pd.DataFrame, labels: Mapping[str, str] = explain.LABELS) -> list[dict[str, object]]:
+    """Mean absolute contribution per feature or group over the explained cells, largest first, labelled."""
     means = grouped.abs().mean().sort_values(ascending=False, kind="stable")
     return [
-        {"name": name, "label": explain.label(name), "mean_abs_contribution": float(value)}
+        {"name": name, "label": explain.label(name, labels), "mean_abs_contribution": float(value)}
         for name, value in means.items()
     ]
 
@@ -217,6 +225,7 @@ def write(layer: gpd.GeoDataFrame, summary: dict[str, object], gpkg: Path, summa
 
 def explain_budget(cfg: Config, stem: str, model_name: str | None, share: float, sample: int | None) -> Path:
     """Select, recompute, check, explain and write; returns the layer's path. Raises :class:`Refused`."""
+    labels = layer_labels.labels(cfg)  # before any work: a malformed label section refuses here
     mapped, run_id, mapped_model = read_mapped(cfg)
     if model_name not in (None, mapped_model):
         raise Refused(f"--model {model_name}: predictions.gpkg maps {mapped_model}, and only that score is explained")
@@ -239,12 +248,12 @@ def explain_budget(cfg: Config, stem: str, model_name: str | None, share: float,
         "limits": " ".join(explain.LIMITS),
         **reference_summary(ref, cfg.project.seed),
         "ranking_reference": explain.REFERENCE,
-        "ranking": ranking(centred),
-        "ranking_vs_bias": ranking(explained),
+        "ranking": ranking(centred, labels),
+        "ranking_vs_bias": ranking(explained, labels),
     }
     out = cfg.path("predictions").parent
     gpkg = out / f"explanations_{stem}.gpkg"
-    layer = build_layer(cells, bias, ref, centred, count, share)
+    layer = build_layer(cells, bias, ref, centred, count, share, labels)
     write(layer, summary, gpkg, out / f"explanations_{stem}.json")
     return gpkg
 
@@ -280,7 +289,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         cfg = load_config(args.config)
         gpkg = explain_budget(cfg, args.config.stem, args.model, args.budget, args.sample)
-    except (Refused, OSError, ValueError) as exc:
+    except (Refused, OSError, TypeError, ValueError) as exc:
         log.error("explain_cells refused: %s", exc)
         return 1
     log.info("explained cells -> %s (%.1f s)", gpkg, time.perf_counter() - started)

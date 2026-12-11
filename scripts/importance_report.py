@@ -19,6 +19,10 @@ its plain-language label, both values and its group. For the chosen model it als
 permutation is listed per member and **not summed**, because correlated columns stand in for each other.
 It also writes ``importance_<model>.png``, the permutation ranking as a bar chart.
 
+Labels are :data:`explain.LABELS`; with ``--config`` also the run's own layers, each by its ``feature_labels``
+entry or a fallback naming the layer (:mod:`landrelease.layer_labels`). Without ``--config`` a column the code
+cannot label is refused, as before.
+
 Model names become file names, so each must match ``MODEL_NAME_RE``; text from the file reaches the Markdown
 through ``md_cell``. It does not compute any importance; it reformats what the run recorded. Exit codes: 0 written;
 1 refused.
@@ -30,10 +34,11 @@ import argparse
 import json
 import logging
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from landrelease import explain
+from landrelease import explain, layer_labels
+from landrelease.config import load_config
 from landrelease.model_store import MODEL_NAME_RE
 from landrelease.safe_text import configure_logging, md_cell
 
@@ -73,15 +78,15 @@ def group_of(feature: str) -> str | None:
     return next((group for group, members in explain.GROUPS.items() if feature in members), None)
 
 
-def rows(model: dict) -> list[dict[str, object]]:
-    """One row per input feature, in the permutation ranking's order (largest drop first)."""
+def rows(model: dict, labels: Mapping[str, str] = explain.LABELS) -> list[dict[str, object]]:
+    """One row per input feature, in the permutation ranking's order (largest drop first), labelled by ``labels``."""
     ranking = model["cv"]["importance"]["ranking"]
     features = [r["feature"] for r in ranking]
     impurity = impurity_by_feature(model.get("impurity_importance"), features)
     return [
         {
             "feature": r["feature"],
-            "label": explain.label(r["feature"]),
+            "label": explain.label(r["feature"], labels),
             "permutation": float(r["value"]),
             "impurity": None if impurity is None else impurity[r["feature"]],
             "group": group_of(r["feature"]),
@@ -181,8 +186,8 @@ def figure(table: list[dict[str, object]], title: str, caption: str, path: Path)
     plt.close(fig)
 
 
-def write_report(metrics: dict, chart_model: str, out: Path) -> list[Path]:
-    """Every output into ``out``; returns the paths written."""
+def write_report(metrics: dict, chart_model: str, out: Path, labels: Mapping[str, str] = explain.LABELS) -> list[Path]:
+    """Every output into ``out``, features named by ``labels``; returns the paths written."""
     models = metrics["models"]
     if not isinstance(models, dict):
         raise TypeError(f"'models' must map each model name to its record, got {type(models).__name__}")
@@ -193,12 +198,13 @@ def write_report(metrics: dict, chart_model: str, out: Path) -> list[Path]:
         raise Refused(f"model {chart_model!r} is not in the metrics file; it holds {sorted(models)}")
     out.mkdir(parents=True, exist_ok=True)
     written = []
+    tables = {name: rows(model, labels) for name, model in models.items()}  # every label resolved before a write
     for name, model in models.items():
-        table = rows(model)
+        table = tables[name]
         missing = NO_COLUMN if model.get("impurity_importance") is not None else NOT_RECORDED
         text = model_table(name, metrics["run_id"], model["cv"]["importance"], table, missing)
         written.append(_write(out / f"importance_{name}.md", text))
-    table = rows(models[chart_model])
+    table = tables[chart_model]
     written.append(_write(out / f"importance_groups_{chart_model}.md", groups_table(chart_model, table)))
     png = out / f"importance_{chart_model}.png"
     caption = f"Run {metrics['run_id']}. Importance shows what the model uses, not what causes contamination."
@@ -224,6 +230,9 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--metrics", required=True, type=Path, help="the run's metrics.json")
     parser.add_argument("--out", required=True, type=Path, help="the directory to write the tables and chart into")
     parser.add_argument("--model", default="random_forest", help="the model for the group table and the chart")
+    parser.add_argument(
+        "--config", type=Path, default=None, help="the run's config, for the labels of the layers it adds (optional)"
+    )
     return parser.parse_args(argv)
 
 
@@ -231,8 +240,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     configure_logging(logging.INFO, "%(levelname)s %(message)s")
     args = _parse_args(argv)
     try:
+        labels = explain.LABELS if args.config is None else layer_labels.labels(load_config(args.config))
         metrics = json.loads(args.metrics.read_text(encoding="utf-8"))
-        written = write_report(metrics, args.model, args.out)
+        written = write_report(metrics, args.model, args.out, labels)
     except (Refused, OSError, ValueError, KeyError, TypeError) as exc:
         log.error("importance_report refused: %s", exc)
         return 1

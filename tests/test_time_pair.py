@@ -51,8 +51,8 @@ def runs(tmp_path_factory):
         run = _write_config(root, "run.yaml", d)
         more = {
             "extends": "run.yaml",
-            "paths": {"rasters": {"acc_2014": "data/raw/buildings.gpkg"}},
-            "features": {"layers": {"acc_2014": {"base": False, "optional": False}}},
+            "paths": {"rasters": {"extra_b": "data/raw/buildings.gpkg"}},
+            "features": {"layers": {"extra_b": {"base": False, "optional": False}}},
             "time_split": {"cut_year": 2014},
         }
         more_path = _write_config(root, "run_t14.yaml", more)

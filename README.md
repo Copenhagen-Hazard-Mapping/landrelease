@@ -715,6 +715,7 @@ landrelease/
 │   ├── input_paths.py          # two differing recorded input paths: another notation, or another directory
 │   ├── heatmap.py              # heat-map rasters of the final and out-of-fold surfaces, for QGIS
 │   ├── explain.py              # per-cell path contributions of the random forest, and their sentences
+│   ├── layer_labels.py         # plain-language labels for layers a config adds (`feature_labels`)
 │   ├── styles/                 # QGIS styles for the heat maps (score.qml, class.qml)
 │   ├── field_text.py           # the field map's label table and its plain-language check
 │   ├── field_config.py         # the `field:` config block: the class rule and its limits

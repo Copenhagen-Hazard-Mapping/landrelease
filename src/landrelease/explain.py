@@ -25,7 +25,7 @@ Shapley value.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -253,10 +253,13 @@ def strongest(contributions: pd.DataFrame, n_raise: int = 3) -> pd.DataFrame:
     return out[[*order, *(f"{slot}_contribution" for slot in order)]]
 
 
-def label(name: str) -> str:
-    """The plain-language label of a feature or group; ``KeyError`` naming it if there is none."""
+def label(name: str, labels: Mapping[str, str] = LABELS) -> str:
+    """The plain-language label of a feature or group in ``labels``; ``KeyError`` naming it if there is none.
+
+    ``labels`` defaults to :data:`LABELS`; :func:`landrelease.layer_labels.labels` adds a config's own layers.
+    """
     try:
-        return LABELS[name]
+        return labels[name]
     except KeyError:
         raise KeyError(f"no plain-language label for {name!r}; add one to explain.LABELS") from None
 
@@ -269,11 +272,12 @@ def sentence(
     reference_score: float,
     raising: Sequence[tuple[str, float]],
     lowering: Sequence[tuple[str, float]],
+    labels: Mapping[str, str] = LABELS,
 ) -> str:
     """One cell's explanation in words: rank, budget, heat-map class, and its factors against the reference.
 
-    ``raising`` and ``lowering`` are the named factors, strongest first, as :func:`strongest` picks them.
-    Only names appear: no value of any feature, and no contribution.
+    ``raising`` and ``lowering`` are the named factors, strongest first, as :func:`strongest` picks them, named by
+    ``labels`` (as :func:`label`). Only names appear: no value of any feature, and no contribution.
     """
     if not 1 <= budget_class <= len(BUDGETS):
         raise ValueError(
@@ -284,7 +288,7 @@ def sentence(
         f"Ranked {rank:,} of {n_explained:,} in the {_percent(budget)} budget; "
         f"heat-map class {CLASS_LABELS[budget_class - 1]}. "
         f"Compared with {REFERENCE} (score {reference_score:.3f}): "
-        f"{_side('raised', raising)}; {_lowering(lowering)}."
+        f"{_side('raised', raising, labels)}; {_lowering(lowering, labels)}."
     )
 
 
@@ -298,14 +302,14 @@ def reference_note(reference_score: float, n_cells: int, seed: int) -> str:
     )
 
 
-def _side(verb: str, factors: Sequence[tuple[str, float]]) -> str:
+def _side(verb: str, factors: Sequence[tuple[str, float]], labels: Mapping[str, str]) -> str:
     if not factors:
         return f"{verb} by no feature"
-    return f"{verb} most by " + ", ".join(label(name) for name, _ in factors)
+    return f"{verb} most by " + ", ".join(label(name, labels) for name, _ in factors)
 
 
-def _lowering(factors: Sequence[tuple[str, float]]) -> str:
-    return _side("lowered", factors) if factors else "no factor lowers it notably"
+def _lowering(factors: Sequence[tuple[str, float]], labels: Mapping[str, str]) -> str:
+    return _side("lowered", factors, labels) if factors else "no factor lowers it notably"
 
 
 def _percent(share: float) -> str:
