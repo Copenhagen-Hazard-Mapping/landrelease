@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING, Any
 from landrelease.field_config import Sources
 from landrelease.field_map import FieldTexts
 from landrelease.field_text import MAX_AREA_WORDS, Label
+from landrelease.field_wrap import BOLD_LINES, LINE_SIZE, WRAP, line_rows, sentence_rows
 from landrelease.heatmap import style_template
 
 if TYPE_CHECKING:
@@ -48,15 +49,12 @@ QGIS_VERSION = "3.34.0"
 HATCH = {"angle": "45", "distance": "2.5", "width": "0.3"}
 BOUNDARY_GREY = "#4d4d4d"
 A4 = (8.27, 11.69)
-WRAP = 78
 #: The face's area line without a name: a blank to write it in by hand.
 BLANK = "_" * 24
 MONTHS = (
     "January", "February", "March", "April", "May", "June",
     "July", "August", "September", "October", "November", "December",
 )  # fmt: skip
-#: The fixed lines drawn in bold (owner, 2026-12-04): whichever "does not mean safe" line is shown.
-BOLD_LINES = ("legend.not_safe", "legend.not_safe_none")
 #: The dots of the overlay of ground distant from every recorded hazard (a matplotlib hatch: sparse small dots),
 #: and its QGIS fill style, a sparse dot pattern (owner, 2026-12-11).
 DOTS = ".."
@@ -65,13 +63,6 @@ QGIS_DOTS = "dense6"
 #: at the same spacing, so where most of a sheet carries them the classes and the names are still what one sees
 #: first (owner, 2026-12-11).
 DOTS_LINEWIDTH = 0.0
-#: The legend's fixed lines (pt), each wrapped to a measured width in its own weight, not a count of characters:
-#: :data:`LINE_WIDTH_PT`, about the width the lines reached at :data:`WRAP` characters (owner, 2026-12-11; every
-#: fixed line, 2026-12-12). A last row never holds a single word while the row above can spare one and keep
-#: :data:`LEAST_WORDS_ABOVE` (owner, 2026-12-12).
-LINE_SIZE = 9
-LINE_WIDTH_PT = 388.0
-LEAST_WORDS_ABOVE = 3
 #: The legend's small print (pt), drawn up from the foot; every other text of the legend is larger.
 SMALL_SIZE = 7
 #: Where the legend goes: the A4 legend page's axes, and the A3 sheet's (``field_face.map_figure``).
@@ -377,39 +368,6 @@ def dots_style(row: Label) -> dict[str, Any]:
     return style | {"hatch_linewidth": DOTS_LINEWIDTH}
 
 
-def line_width(key: str, text: str) -> float:
-    """The width (pt) of ``text`` drawn as the fixed line ``key``: :data:`LINE_SIZE`, bold for :data:`BOLD_LINES`."""
-    from matplotlib.font_manager import FontProperties
-    from matplotlib.textpath import TextToPath
-
-    font = FontProperties(size=LINE_SIZE, weight="bold" if key in BOLD_LINES else "normal")
-    return TextToPath().get_text_width_height_descent(text, font, ismath=False)[0]
-
-
-def line_rows(key: str, line: str) -> list[str]:
-    """A fixed line's rows: as many words as fit :data:`LINE_WIDTH_PT` in the line's own weight, then
-    :func:`no_lone_last_word`."""
-    rows: list[str] = []
-    for word in line.split():
-        wider = f"{rows[-1]} {word}" if rows else word
-        if rows and line_width(key, wider) <= LINE_WIDTH_PT:
-            rows[-1] = wider
-        else:
-            rows.append(word)
-    return no_lone_last_word(rows)
-
-
-def no_lone_last_word(rows: list[str]) -> list[str]:
-    """``rows`` with a single-word last row given the last word of the row above, if that row keeps at least
-    :data:`LEAST_WORDS_ABOVE` words; otherwise unchanged. The row only gets shorter, so it still fits."""
-    if len(rows) < 2 or len(rows[-1].split()) > 1:
-        return rows
-    above = rows[-2].split()
-    if len(above) - 1 < LEAST_WORDS_ABOVE:
-        return rows
-    return [*rows[:-2], " ".join(above[:-1]), f"{above[-1]} {rows[-1]}"]
-
-
 def _swatch(ax: Axes, x: float, y: float, row: Label) -> None:
     from matplotlib.patches import Rectangle
 
@@ -438,8 +396,9 @@ def draw_legend(ax: Axes, texts: FieldTexts, table: list[Label], footer: Footer,
     for row, label, sentence in entries:
         _swatch(ax, 0.0, y, row)
         ax.text(0.08, y, label, fontsize=11, fontweight="bold", va="center")
-        ax.text(0.08, y - 0.022, _wrap(sentence, WRAP - 8), fontsize=8.5, va="top")
-        y -= 0.022 + 0.016 * len(textwrap.wrap(sentence, WRAP - 8)) + 0.03
+        wrapped = sentence_rows(sentence)
+        ax.text(0.08, y - 0.022, "\n".join(wrapped), fontsize=8.5, va="top")
+        y -= 0.022 + 0.016 * len(wrapped) + 0.03
     for key, line in texts.lines:
         wrapped = line_rows(key, line)
         weight = "bold" if key in BOLD_LINES else "normal"

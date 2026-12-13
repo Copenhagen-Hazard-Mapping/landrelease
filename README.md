@@ -721,6 +721,7 @@ landrelease/
 │   ├── field_config.py         # the `field:` config block: the class rule and its limits
 │   ├── field_map.py            # the field map's classes and numbers, read from oof_metrics.json, in words
 │   ├── field_render.py         # the field map's QGIS styles, legend page and sidecar small print
+│   ├── field_wrap.py           # how the field map's legend wraps its fixed lines and class sentences into rows
 │   ├── field_face.py           # the field map's page: scale bar, north arrow, base layers, place names
 │   ├── field_grid.py           # the field map's latitude and longitude ticks along the frame
 │   ├── field_output.py         # `landrelease field-map`: reads a finished run, writes the field map

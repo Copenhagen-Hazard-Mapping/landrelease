@@ -36,6 +36,7 @@ from landrelease import field_output as FO
 from landrelease import field_overlays as OV
 from landrelease import field_render as FR
 from landrelease import field_text as FT
+from landrelease import field_wrap as FW
 from landrelease import time_metrics as TM
 from landrelease import time_split as TS
 from landrelease.config import Config
@@ -416,7 +417,7 @@ def _text_width(text: str, *, bold: bool = False) -> float:
     from matplotlib.font_manager import FontProperties
     from matplotlib.textpath import TextToPath
 
-    font = FontProperties(size=FR.LINE_SIZE, weight="bold" if bold else "normal")
+    font = FontProperties(size=FW.LINE_SIZE, weight="bold" if bold else "normal")
     return TextToPath().get_text_width_height_descent(text, font, ismath=False)[0]
 
 
@@ -452,11 +453,11 @@ def test_every_fixed_line_fits_the_measure_in_its_own_weight_and_takes_no_more_r
     lines = _every_fixed_line()
     assert len(lines) >= 35 and {key for key, _ in lines} >= set(FT.REQUIRED_LINES) - NOT_IN_THE_LINES
     for key, line in lines:
-        rows = FR.line_rows(key, line)
-        bold = key in FR.BOLD_LINES
+        rows = FW.line_rows(key, line)
+        bold = key in FW.BOLD_LINES
         assert "{" not in line and " ".join(rows) == line
-        assert all(_text_width(row, bold=bold) <= FR.LINE_WIDTH_PT for row in rows), (key, rows)
-        assert len(rows) <= len(textwrap.wrap(line, FR.WRAP)), (key, rows)
+        assert all(_text_width(row, bold=bold) <= FW.LINE_WIDTH_PT for row in rows), (key, rows)
+        assert len(rows) <= len(textwrap.wrap(line, FW.WRAP)), (key, rows)
         assert len(rows) == 1 or len(rows[-1].split()) > 1, (key, rows)
 
 
@@ -464,13 +465,13 @@ def test_the_fixed_lines_the_owner_reviewed_wrap_as_measured():
     """The rows as reviewed (owner, 2026-12-12): the fixed line on two rows, the bold line now breaking before
     "known"; the no-band note is in the small print, one row at its own wrap, untouched."""
     table = {row.key: row.text for row in FT.load_labels()}
-    assert FR.line_rows("legend.recorded_only", table["legend.recorded_only"]) == [
+    assert FW.line_rows("legend.recorded_only", table["legend.recorded_only"]) == [
         "The priorities are calculated from the hazards recorded so far and from the land",
         "around them. Ground that nobody has surveyed can rank low for that reason alone.",
     ]
-    assert textwrap.wrap(table["legend.no_band"], FR.WRAP + 14) == [table["legend.no_band"]]
+    assert textwrap.wrap(table["legend.no_band"], FW.WRAP + 14) == [table["legend.no_band"]]
     not_safe = table["legend.not_safe"].replace("{held_lowest}", "about two thirds")
-    assert FR.line_rows("legend.not_safe", not_safe) == [
+    assert FW.line_rows("legend.not_safe", not_safe) == [
         "Lower priority does not mean safe. In testing, about two thirds of the",
         "known hazard ground fell in the lower-priority class.",
     ]
@@ -478,12 +479,28 @@ def test_the_fixed_lines_the_owner_reviewed_wrap_as_measured():
 
 def test_a_single_word_on_the_last_row_takes_the_last_word_of_the_row_above():
     """Rule 2 (owner, 2026-12-12): only if the row above keeps at least three words; otherwise as wrapped."""
-    assert FR.no_lone_last_word(["one two three four", "five."]) == ["one two three", "four five."]
-    assert FR.no_lone_last_word(["a", "b c d e", "f."]) == ["a", "b c d", "e f."]
-    assert FR.no_lone_last_word(["one two three", "four."]) == ["one two three", "four."]  # would keep two
-    assert FR.no_lone_last_word(["one two three four", "five six."]) == ["one two three four", "five six."]
-    assert FR.no_lone_last_word(["alone."]) == ["alone."]
-    assert FR.no_lone_last_word([]) == []
+    assert FW.no_lone_last_word(["one two three four", "five."]) == ["one two three", "four five."]
+    assert FW.no_lone_last_word(["a", "b c d e", "f."]) == ["a", "b c d", "e f."]
+    assert FW.no_lone_last_word(["one two three", "four."]) == ["one two three", "four."]  # would keep two
+    assert FW.no_lone_last_word(["one two three four", "five six."]) == ["one two three four", "five six."]
+    assert FW.no_lone_last_word(["alone."]) == ["alone."]
+    assert FW.no_lone_last_word([]) == []
+
+
+def test_the_class_sentences_keep_their_wrap_and_never_end_on_a_single_word():
+    """The third class's sentence ended on a row with "here." alone (owner, 2026-12-13, real sheet of step 31): the
+    single-word rule for the class sentences too, at their 70 characters; never more rows than before."""
+    table = {row.key: row.text for row in FT.load_labels()}
+    words = sorted({w for _, _, low, ladder, high in FM.LADDERS for w in (low[0], *ladder, *(high or ())[:1])})
+    for n, share, km, held in itertools.product((1, 2, 3, 4), ("2 %", "5 %", "10 %"), ("72", "2,200", "33,000"), words):
+        text = table[f"class.{n}.text"]
+        sentence = text.replace("{area_share}", share).replace("{area_km2}", km).replace("{held}", held)
+        before, rows = textwrap.wrap(sentence, FW.WRAP - 8), FW.sentence_rows(sentence)
+        assert " ".join(rows) == sentence and len(rows) == len(before)
+        assert all(len(row) <= FW.WRAP - 8 for row in rows)
+        assert len(rows) == 1 or len(rows[-1].split()) > 1, rows
+    third = table["class.3.text"].replace("{area_share}", "5 %").replace("{area_km2}", "2,200")
+    assert FW.sentence_rows(third.replace("{held}", "about a sixth"))[-1] == "fell here."
 
 
 def test_the_later_line_fills_each_row_before_it_wraps(finished, tmp_path):
@@ -500,11 +517,11 @@ def test_the_later_line_fills_each_row_before_it_wraps(finished, tmp_path):
     rows = drawn.split("\n")
     assert len(rows) > 1 and " ".join(rows) == line
     for row, following in itertools.pairwise(rows):
-        assert _text_width(row) <= FR.LINE_WIDTH_PT < _text_width(f"{row} {following.split()[0]}")
+        assert _text_width(row) <= FW.LINE_WIDTH_PT < _text_width(f"{row} {following.split()[0]}")
     assert any("two thirds fell" in row for row in rows)
     shown = {t.get_text() for t in figure.findobj(Text)}
     for key, other in reading.texts.lines:  # every fixed line is drawn as measured (owner, 2026-12-12)
-        assert "\n".join(FR.line_rows(key, other)) in shown, key
+        assert "\n".join(FW.line_rows(key, other)) in shown, key
 
 
 def _dot_diameter(style: dict) -> float:
@@ -543,6 +560,35 @@ def test_the_distant_dots_are_a_dark_grey_at_about_half_their_former_size(finish
         assert artist.get_hatch_linewidth() == FR.DOTS_LINEWIDTH
         assert to_hex(np.atleast_2d(artist.get_edgecolor())[0]) == "#505050"
     assert '<Option name="color" value="80,80,80,255" type="QString" />' in FR.overlay_qml(distant)
+
+
+def test_hazard_on_record_is_blue_green_on_the_sheet_the_swatch_the_pdf_and_the_qgis_style(finished, tmp_path):
+    """Grey means no information or background only (owner, 2026-12-13): the hazard on record was #969696, like the
+    roads and the dots of "No record nearby"; it is #1a9988, solid."""
+    rows = {row.key: row for row in FT.load_labels()}
+    recorded = rows[OV.RECORDED_LABEL]
+    assert recorded.colour == "#1a9988" and recorded.pattern == "solid" and float(recorded.opacity) == 1.0
+    cfg, band = finished
+    page = FO.mockup_figure(cfg, MODEL, band, PLACE, _options(cfg, tmp_path)["recorded"])
+    filled = [
+        a
+        for a in page.findobj()
+        if hasattr(a, "get_facecolor")
+        and len(np.atleast_2d(a.get_facecolor()))
+        and to_hex(np.atleast_2d(a.get_facecolor())[0]) == "#1a9988"
+    ]
+    assert len(filled) >= 2  # the map's overlay and the legend's swatch
+    FR.save_pdf(page, tmp_path / "sheet.pdf")
+    import zlib
+
+    pdf = (tmp_path / "sheet.pdf").read_bytes()
+    streams = b"".join(
+        zlib.decompress(m.group(1))
+        for m in re.finditer(rb"/FlateDecode.*?stream\n(.*?)\nendstream", pdf, re.DOTALL)
+        if not m.group(0).count(b"/Subtype /Image")
+    )
+    assert re.search(rb"0\.10196\d* 0\.6 0\.53333\d* rg", streams)  # #1a9988 as a fill
+    assert '<Option name="color" value="26,153,136,255" type="QString" />' in FR.overlay_qml(recorded)
 
 
 def _room(figure) -> float:

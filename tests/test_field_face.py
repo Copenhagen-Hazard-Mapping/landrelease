@@ -359,13 +359,21 @@ def test_the_map_page_names_the_largest_configured_places(finished_run, table):
 
 
 def test_the_run_draws_the_priority_classes_above_the_base_lines_and_the_lower_fill_below(finished_run):
-    """Step 20, item 2a: no cell of classes 1 to 3 is covered by a line; the two images split the classes."""
+    """Step 20, item 2a: no cell of classes 1 to 3 is covered by a line; the two class images split the classes.
+    Drawn, the lower fill also lies under the priority classes, which are opaque, so an edge between them blends two
+    class colours in a PDF viewer (owner, 2026-12-13)."""
     cfg, band = finished_run
+    layers = FO.map_layers(cfg, FO.read_run(cfg, "random_forest", band, PLACE), None)
+    low, high = layers.image[..., 3] > 0, layers.priority[..., 3] > 0
+    assert high.any() and low.any() and not (high & low).any()
     ax = FO.mockup_figure(cfg, "random_forest", band, PLACE).axes[0]
     images = sorted(ax.get_images(), key=lambda image: image.get_zorder())
     assert [image.get_zorder() for image in images] == [FF.CLASS_ZORDER, FF.PRIORITY_ZORDER]
-    low, high = (image.get_array()[..., 3] > 0 for image in images)
-    assert high.any() and low.any() and not (high & low).any()
+    k = images[0].get_array().shape[1] // high.shape[1]  # each cell repeated to at least FF.IMAGE_PPI
+    assert k >= 1 and images[0].get_array().shape[:2] == (k * high.shape[0], k * high.shape[1])
+    drawn_low, drawn_high = (image.get_array()[::k, ::k, 3] > 0 for image in images)
+    assert np.array_equal(drawn_high, high) and np.array_equal(drawn_low, low | high)
+    assert (images[1].get_array()[::k, ::k, 3][drawn_high] == 255).all()
 
 
 def test_a_place_inside_the_frame_is_named_though_outside_the_boundarys_bounding_box(finished_run):

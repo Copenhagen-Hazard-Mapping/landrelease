@@ -66,6 +66,9 @@ PRIORITY_LEVELS = (1, 2, 3)
 LOWER_LEVELS = (4,)
 #: The levels: buildings, the lower-priority fill (:data:`CLASS_ZORDER`), rivers, roads, then the priority classes.
 CLASS_ZORDER = 2
+#: The least pixels per inch of the class images in a PDF: the 100 ppi of the sheets of steps 29 to 31, at which
+#: a viewer's smoothing blurs an edge by a hundredth of an inch (owner, 2026-12-13).
+IMAGE_PPI = 100
 BASE_ZORDER = {"buildings": 1.5, "waterways": 2.2, "roads": 2.5}
 PRIORITY_ZORDER = 2.8
 #: The overlays of the field map's options: above the priority classes, below the no-map-data hatch and the boundary.
@@ -145,6 +148,58 @@ def class_image(
     return image, tuple(float(v) for v in extent)
 
 
+def bled(image: np.ndarray) -> np.ndarray:
+    """``image`` with every clear pixel given the colour of the nearest drawn one, still clear.
+
+    A PDF keeps a clear pixel's colour beside its soft mask; left black, a viewer that smooths the image while
+    scaling blends that black into each edge, a grey fringe round every class (owner, 2026-12-13). Bled, it can blend
+    only the colours drawn. An image with nothing drawn is returned as it is; it is not drawn (:func:`map_figure`).
+    """
+    clear = image[..., 3] == 0
+    if not clear.any() or clear.all():
+        return image
+    from scipy import ndimage
+
+    nearest = ndimage.distance_transform_edt(clear, return_distances=False, return_indices=True)
+    out = image.copy()
+    out[..., :3] = image[nearest[0], nearest[1], :3]
+    return out
+
+
+def under_priority(lower: np.ndarray, priority: np.ndarray) -> np.ndarray:
+    """The lower-priority fill laid under the priority classes too, so an edge between them blends two class colours,
+    never the page. The priority classes are opaque, so what is seen does not change."""
+    drawn = lower[..., 3] > 0
+    if not drawn.any():
+        return lower
+    out = lower.copy()
+    out[priority[..., 3] > 0] = lower[drawn][0]
+    return out
+
+
+def _class_images(ax: Axes, layers: MapLayers) -> None:
+    """The classes: one image, or the lower-priority fill below the base lines and the priority classes above them;
+    each bled (:func:`bled`), the fill also under the priority classes (:func:`under_priority`).
+
+    Interpolation "none": a PDF then holds each image as it is, so the bled colours reach the file; resampled
+    ("nearest"), matplotlib premultiplies by alpha and every clear pixel turns black again. The PNG draws "none" as
+    "nearest". Each cell is repeated to at least :data:`IMAGE_PPI` (:func:`cell_repeat`), so a viewer that smooths the
+    image blends only a thin seam at each edge, as on the sheets before."""
+    look = {"extent": layers.extent, "origin": "upper", "interpolation": "none"}
+    lower = layers.image if layers.priority is None else under_priority(layers.image, layers.priority)
+    width_in = ax.get_position().width * ax.figure.get_figwidth()
+    for image, zorder in ((lower, CLASS_ZORDER), (layers.priority, PRIORITY_ZORDER)):
+        if image is not None and (image[..., 3] > 0).any():
+            k = cell_repeat(image.shape[1], width_in)
+            ax.imshow(np.repeat(np.repeat(bled(image), k, axis=0), k, axis=1), zorder=zorder, **look)
+
+
+def cell_repeat(columns: int, width_in: float) -> int:
+    """How often each cell is repeated so an image of ``columns`` cells across ``width_in`` inches holds at least
+    :data:`IMAGE_PPI` pixels per inch."""
+    return max(1, math.ceil(IMAGE_PPI * width_in / columns))
+
+
 def scale_length_km(width_m: float) -> float:
     """The scale bar: the largest 1, 2 or 5 × 10^k km that is at most a fifth of the map's width (metres)."""
     target = width_m / 5 / 1000
@@ -222,10 +277,7 @@ def map_figure(layers: MapLayers, texts: FieldTexts, table: list[Label], footer:
     ax = figure.add_axes((0.05, 0.1, 0.54, 0.82))
     ax.set_axis_off()
     _base(ax, rows, layers)
-    look = {"extent": layers.extent, "origin": "upper", "interpolation": "nearest"}
-    ax.imshow(layers.image, zorder=CLASS_ZORDER, **look)
-    if layers.priority is not None:
-        ax.imshow(layers.priority, zorder=PRIORITY_ZORDER, **look)
+    _class_images(ax, layers)
     _overlays(ax, rows, layers.overlays)
     grey = rows["no_map_data.label"].colour
     if layers.no_map_data is not None and len(layers.no_map_data):
@@ -249,7 +301,7 @@ def map_figure(layers: MapLayers, texts: FieldTexts, table: list[Label], footer:
 
 
 def _overlays(ax: Axes, rows: dict[str, Label], overlays: tuple[tuple[Any, str], ...]) -> None:
-    """Each overlay above the classes and the roads (:data:`OVERLAY_ZORDER`): a solid fill in the table's grey, or
+    """Each overlay above the classes and the roads (:data:`OVERLAY_ZORDER`): a solid fill in the table's colour, or
     sparse small dots in its colour that leave the class colour, the lines and the names readable."""
     from landrelease.field_render import dots_style
 
