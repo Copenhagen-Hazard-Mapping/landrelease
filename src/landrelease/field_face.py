@@ -47,7 +47,7 @@ import pandas as pd
 from landrelease import field_grid
 from landrelease.field_config import BaseFilter, PlaceLayer
 from landrelease.field_map import FieldTexts
-from landrelease.field_render import BOUNDARY_GREY, Footer, _pyplot, _rows, draw_legend, foot_lines
+from landrelease.field_render import BOUNDARY_GREY, LEGEND_AXES, Footer, _pyplot, _rows, draw_legend, foot_lines
 from landrelease.field_text import Label
 from landrelease.heatmap import Lattice
 
@@ -68,6 +68,8 @@ LOWER_LEVELS = (4,)
 CLASS_ZORDER = 2
 BASE_ZORDER = {"buildings": 1.5, "waterways": 2.2, "roads": 2.5}
 PRIORITY_ZORDER = 2.8
+#: The overlays of the field map's options: above the priority classes, below the no-map-data hatch and the boundary.
+OVERLAY_ZORDER = 2.9
 #: Where a place name may go, in order: offset from its dot (points) and alignment. Upper right first.
 SIDES = (((3, 3), "left", "bottom"), ((-3, 3), "right", "bottom"), ((3, -3), "left", "top"), ((-3, -3), "right", "top"))
 #: The base lines outside the boundary: this opacity, and their width scaled by :data:`CONTEXT_WIDTH`.
@@ -109,6 +111,9 @@ class MapLayers:
     crs: str | None = None
     #: The classes of :data:`PRIORITY_LEVELS`, drawn above the base lines; ``None`` draws ``image`` alone.
     priority: np.ndarray | None = None
+    #: The overlays of the field map's options (:mod:`landrelease.field_overlays`), each its cells' squares and its
+    #: label-table key, drawn above the classes in order; none by default.
+    overlays: tuple[tuple[Any, str], ...] = ()
 
 
 # --------------------------------------------------------------------------- pure parts
@@ -221,6 +226,7 @@ def map_figure(layers: MapLayers, texts: FieldTexts, table: list[Label], footer:
     ax.imshow(layers.image, zorder=CLASS_ZORDER, **look)
     if layers.priority is not None:
         ax.imshow(layers.priority, zorder=PRIORITY_ZORDER, **look)
+    _overlays(ax, rows, layers.overlays)
     grey = rows["no_map_data.label"].colour
     if layers.no_map_data is not None and len(layers.no_map_data):
         layers.no_map_data.plot(ax=ax, facecolor="none", edgecolor=grey, hatch="//", linewidth=0.3, zorder=3)
@@ -237,9 +243,25 @@ def map_figure(layers: MapLayers, texts: FieldTexts, table: list[Label], footer:
     if mark is not None:
         face = {"fontsize": 22, "color": "#4d4d4d", "alpha": 0.35, "rotation": 30, "ha": "center", "va": "center"}
         ax.text(0.5, 0.5, mark, transform=ax.transAxes, zorder=7, **face)
-    legend_ax = figure.add_axes((0.63, 0.06, 0.35, 0.88))
+    legend_ax = figure.add_axes(LEGEND_AXES["A3"][1])
     draw_legend(legend_ax, texts, table, footer, synthetic=mark is not None)
     return figure
+
+
+def _overlays(ax: Axes, rows: dict[str, Label], overlays: tuple[tuple[Any, str], ...]) -> None:
+    """Each overlay above the classes and the roads (:data:`OVERLAY_ZORDER`): a solid fill in the table's grey, or
+    sparse small dots in its colour that leave the class colour, the lines and the names readable."""
+    from landrelease.field_render import dots_style
+
+    for i, (frame, key) in enumerate(overlays):
+        row = rows[key]
+        if frame is None or not len(frame):
+            continue
+        zorder = OVERLAY_ZORDER + 0.01 * i
+        if row.pattern == "dots":
+            frame.plot(ax=ax, zorder=zorder, **dots_style(row))
+        else:
+            frame.plot(ax=ax, color=row.colour, alpha=float(row.opacity), linewidth=0.0, zorder=zorder)
 
 
 def _foot(figure: Figure, lines: list[str]) -> None:

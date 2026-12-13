@@ -21,6 +21,10 @@ area's name are given (:class:`~landrelease.field_render.Place`): no run records
 * ``priority_<model>_notes.txt`` - the sidecar: the technical small print kept off the face (label policy, hazard
   filter, the cut-off and the area as given). Both PDFs carry label policy and hazard filter in their metadata.
 
+The options of :mod:`landrelease.field_overlays` (each off by default; owner, 2026-12-11) add a legend line from the
+test by time and two overlays, each a GeoPackage layer, a GeoJSON and its styles, and lines in the notes; with every
+option off the outputs are as before. ``out`` (``--out-dir``) writes into a new folder; one that exists is refused.
+
 ``summary_lines`` is what the owner pastes back from a real run: numbers and words only, no path, no coordinate.
 ``mockup_figure`` draws the mock-up of :mod:`landrelease.field_render` from the same reading.
 """
@@ -29,7 +33,7 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -42,6 +46,7 @@ import shapely
 
 from landrelease import field_face as FF
 from landrelease import field_map as FM
+from landrelease import field_overlays as OV
 from landrelease import field_render as FR
 from landrelease import field_vectors as FV
 from landrelease import io
@@ -70,16 +75,22 @@ class Reading:
     cells: gpd.GeoDataFrame
     classes: np.ndarray
     footer: FR.Footer
+    #: What the field map's options add (:mod:`landrelease.field_overlays`); ``None`` with every option off.
+    overlays: OV.Overlays | None = None
 
 
-def read_run(cfg: Config, model: str, band_path: Path | None, place: FR.Place) -> Reading:
+def read_run(
+    cfg: Config, model: str, band_path: Path | None, place: FR.Place, options: OV.Options | None = None
+) -> Reading:
     """Read the run and the band; refused when either is missing or does not hold ``model``.
 
-    ``band_path`` ``None`` is ``--no-noise-band``: every class on the coarsest ladder, and the legend says so.
+    ``band_path`` ``None`` is ``--no-noise-band``: every class on the coarsest ladder, and the legend says so. The
+    options are applied last, after the classes and every number: they add rows and lines, never change one.
     """
     bands, sources = (FM.NO_BAND, None) if band_path is None else FM.read_noise(band_path, model)
     artefact = json.loads(cfg.path("oof_metrics").read_text())
-    plan = FM.class_plan(FM.read_curve(artefact, model), cfg.field_map)
+    curve = FM.read_curve(artefact, model)
+    plan = FM.class_plan(curve, cfg.field_map)
     table = load_labels()
     texts = FM.field_texts(table, plan, bands, sources)
     cells = _cells_with_scores(cfg, model)
@@ -93,7 +104,13 @@ def read_run(cfg: Config, model: str, band_path: Path | None, place: FR.Place) -
         sources=cfg.field_map.sources,
     )
     classes = FM.classify(cells["score"].to_numpy(dtype="float64"), plan.edges)
-    return Reading(artefact, plan, texts, bands, table, cells, classes, footer)
+    if options is None or not options.on:
+        return Reading(artefact, plan, texts, bands, table, cells, classes, footer)
+    overlays = OV.build(cfg, cells, plan.edges, artefact, model, options)
+    no_data = int((classes == FM.NO_MAP_DATA).sum())
+    texts = OV.legend_texts(texts, table, overlays, no_data)
+    OV.require_fit(texts, table, footer)
+    return Reading(artefact, plan, texts, bands, table, cells, classes, footer, overlays)
 
 
 def _cells_with_scores(cfg: Config, model: str) -> gpd.GeoDataFrame:
@@ -108,18 +125,32 @@ def _cells_with_scores(cfg: Config, model: str) -> gpd.GeoDataFrame:
     return merged
 
 
-def run_field_map(cfg: Config, model: str, band_path: Path | None, place: FR.Place) -> list[Path]:
-    """Write every field-map output of ``model``; return their paths."""
-    reading = read_run(cfg, model, band_path, place)
-    out = cfg.path("field_map")
+def run_field_map(
+    cfg: Config,
+    model: str,
+    band_path: Path | None,
+    place: FR.Place,
+    options: OV.Options | None = None,
+    out: Path | None = None,
+) -> list[Path]:
+    """Write every field-map output of ``model``; return their paths.
+
+    ``out`` (``--out-dir``) writes into a new folder instead of ``paths.field_map``: one that exists is refused, so
+    a map is never written over another.
+    """
+    if out is not None and out.exists():
+        raise FileExistsError(f"--out-dir {out.name!r} exists already; a field map is never written over another")
+    reading = read_run(cfg, model, band_path, place, options)
+    out = cfg.path("field_map") if out is None else out
     out.mkdir(parents=True, exist_ok=True)
     tags = {"run_id": reading.footer.run_id, "model": model, "rule": reading.plan.rule}
     polygons = class_polygons(cfg, reading)  # valid, or refused before anything is written
+    extra = [] if reading.overlays is None else OV.polygons(cfg, reading.cells, reading.overlays)
     written = [FV.write_geojson(polygons[0], out / FR.geojson_name(model), _travelling(reading, tags))]
     written.append(_write_text(out / FR.geojson_style_name(model), FR.classes_qml(reading.table)))
     written.append(_write_raster(cfg, reading, out / f"priority_{model}.tif", tags))
     written.append(_write_text(out / f"priority_{model}.qml", FR.raster_qml(reading.table)))
-    written.append(_write_gpkg(reading, polygons, out / f"priority_{model}.gpkg", tags))
+    written.append(_write_gpkg(reading, polygons, out / f"priority_{model}.gpkg", tags, extra))
     rows = FM.lookup_rows(reading.artefact, model, reading.plan, reading.texts, reading.bands)
     lookup = out / f"priority_{model}_lookup.csv"
     pd.DataFrame(rows).to_csv(lookup, index=False)
@@ -130,10 +161,11 @@ def run_field_map(cfg: Config, model: str, band_path: Path | None, place: FR.Pla
     metadata = FR.pdf_metadata(reading.footer)
     legend = FR.legend_figure(reading.texts, reading.table, reading.footer, synthetic=False)
     written.append(FR.save_pdf(legend, out / f"legend_{model}.pdf", metadata))
-    page = FF.map_figure(map_layers(cfg, reading, polygons[1]), reading.texts, reading.table, reading.footer, None)
+    layers = _with_overlays(map_layers(cfg, reading, polygons[1]), extra)
+    page = FF.map_figure(layers, reading.texts, reading.table, reading.footer, None)
     written.append(FR.save_pdf(page, out / f"map_{model}.pdf", metadata))
-    notes = "\n".join(FR.sidecar_lines(reading.footer, reading.texts)) + "\n"
-    written.append(_write_text(out / f"priority_{model}_notes.txt", notes))
+    written.append(_write_text(out / f"priority_{model}_notes.txt", _notes(reading)))
+    written += _write_overlays(out, model, reading, extra, tags)
     log.info("field map of %s: %d file(s) in %s", model, len(written), out.name)
     return written
 
@@ -173,8 +205,38 @@ def class_polygons(cfg: Config, reading: Reading) -> tuple[gpd.GeoDataFrame, gpd
     return dissolved((1, 2, 3, 4), "priority_classes"), dissolved((FM.NO_MAP_DATA,), "no_map_data")
 
 
+def _notes(reading: Reading) -> str:
+    """The notes file: the sidecar lines, then the lines of the options that are on."""
+    lines = FR.sidecar_lines(reading.footer, reading.texts)
+    if reading.overlays is not None:
+        lines += OV.note_lines(reading.overlays, reading.classes, reading.table)
+    return "\n".join(lines) + "\n"
+
+
+def _with_overlays(layers: FF.MapLayers, extra: list[tuple[str, gpd.GeoDataFrame, str]]) -> FF.MapLayers:
+    return replace(layers, overlays=tuple((frame, key) for _, frame, key in extra)) if extra else layers
+
+
+def _write_overlays(
+    out: Path, model: str, reading: Reading, extra: list[tuple[str, gpd.GeoDataFrame, str]], tags: dict[str, str]
+) -> list[Path]:
+    """Each overlay as a GeoJSON in EPSG:4326 with its style beside it, and the style of its GeoPackage layer."""
+    rows = {row.key: row for row in reading.table}
+    written = []
+    for name, frame, key in extra:
+        style = FR.overlay_qml(rows[key])
+        written.append(FV.write_geojson(frame, out / f"priority_{model}_{name}.geojson", _travelling(reading, tags)))
+        written.append(_write_text(out / f"priority_{model}_{name}.qml", style))
+        written.append(_write_text(out / f"{name}.qml", style))
+    return written
+
+
 def _write_gpkg(
-    reading: Reading, polygons: tuple[gpd.GeoDataFrame, gpd.GeoDataFrame], path: Path, tags: dict[str, str]
+    reading: Reading,
+    polygons: tuple[gpd.GeoDataFrame, gpd.GeoDataFrame],
+    path: Path,
+    tags: dict[str, str],
+    extra: list[tuple[str, gpd.GeoDataFrame, str]] | None = None,
 ) -> Path:
     if path.exists():
         path.unlink()
@@ -184,6 +246,8 @@ def _write_gpkg(
     io.write_vec(no_data, path, layer="no_map_data", layer_metadata=metadata)
     rows = FM.lookup_rows(reading.artefact, tags["model"], reading.plan, reading.texts, reading.bands)
     pyogrio.write_dataframe(pd.DataFrame(rows), path, layer="lookup", driver="GPKG", layer_metadata=metadata)
+    for name, frame, _ in extra or ():
+        io.write_vec(frame, path, layer=name, layer_metadata=metadata)
     return path
 
 
@@ -192,9 +256,12 @@ def _travelling(reading: Reading, tags: dict[str, str]) -> dict[str, str]:
     return {**tags, "label_policy": reading.footer.label_policy, "hazard_filter": reading.footer.hazard_filter}
 
 
-def summary_lines(cfg: Config, model: str, band_path: Path | None, place: FR.Place) -> list[str]:
-    """Per class its area, km², words, ladder and band; then the rule and the model. No path, no coordinate."""
-    reading = read_run(cfg, model, band_path, place)
+def summary_lines(
+    cfg: Config, model: str, band_path: Path | None, place: FR.Place, options: OV.Options | None = None
+) -> list[str]:
+    """Per class its area, km², words, ladder and band; then the rule and the model; then the options' counts. No
+    path, no coordinate."""
+    reading = read_run(cfg, model, band_path, place, options)
     lines = []
     for numbers, text, band in zip(reading.plan.classes, reading.texts.classes, reading.bands, strict=True):
         lines.append(
@@ -204,6 +271,8 @@ def summary_lines(cfg: Config, model: str, band_path: Path | None, place: FR.Pla
     no_data = int((reading.classes == FM.NO_MAP_DATA).sum())
     lines.append(f"no map data: {no_data} cell(s)")
     lines.append(FM.plan_line(reading.plan, model))
+    if reading.overlays is not None:
+        lines += OV.summary_lines(reading.overlays, reading.classes)
     return lines
 
 
@@ -211,12 +280,16 @@ def _band(band: float) -> str:
     return "none" if band == float("inf") else f"{band:.3f}"
 
 
-def mockup_figure(cfg: Config, model: str, band_path: Path | None, place: FR.Place) -> Figure:
+def mockup_figure(
+    cfg: Config, model: str, band_path: Path | None, place: FR.Place, options: OV.Options | None = None
+) -> Figure:
     """The mock-up page of a (synthetic) run: the map page of a real run, with the mock-up mark."""
-    reading = read_run(cfg, model, band_path, place)
+    reading = read_run(cfg, model, band_path, place, options)
     _, no_data = class_polygons(cfg, reading)
+    extra = [] if reading.overlays is None else OV.polygons(cfg, reading.cells, reading.overlays)
     mark = next(row.text for row in reading.table if row.key == "synthetic.mark")
-    return FF.map_figure(map_layers(cfg, reading, no_data), reading.texts, reading.table, reading.footer, mark)
+    layers = _with_overlays(map_layers(cfg, reading, no_data), extra)
+    return FF.map_figure(layers, reading.texts, reading.table, reading.footer, mark)
 
 
 def map_layers(cfg: Config, reading: Reading, no_data: gpd.GeoDataFrame) -> FF.MapLayers:

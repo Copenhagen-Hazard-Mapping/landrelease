@@ -148,6 +148,12 @@ class FieldTexts:
     rule_line: str
     #: Lines for the small print besides the footer: ``legend.no_band`` when the run has no noise band.
     notes: tuple[str, ...] = ()
+    #: The rows of the field map's options (:mod:`landrelease.field_overlays`), drawn after no map data: label-table
+    #: key of the swatch, label, sentence. None by default.
+    overlays: tuple[tuple[str, str, str], ...] = ()
+    #: Whether the legend draws the no-map-data row: always, unless an option is on and no cell is without data
+    #: (owner, 2026-12-11). The lookup keeps its row either way.
+    show_no_map_data: bool = True
 
 
 # --------------------------------------------------------------------------- reading the artefact

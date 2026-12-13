@@ -11,8 +11,8 @@ The ``.qml`` styles and the legend are generated from it; no word is typed into 
 none:
 
 * **class labels, class sentences, the title, the face's lines (area, records cut-off, north, scale), the base-layer
-  names and the mock-up mark** use no term of ``field/banned_terms.csv`` (whole words, any case) - words that read
-  as "safe", promise what a desk assessment cannot, or are jargon;
+  names, the lines of the field map's options and the mock-up mark** use no term of ``field/banned_terms.csv``
+  (whole words, any case) - words that read as "safe", promise what a desk assessment cannot, or are jargon;
 * **length**: a class label or base-layer name at most :data:`MAX_LABEL_WORDS` words; every sentence of every text
   at most :data:`MAX_SENTENCE_WORDS`, counted with each placeholder filled with its longest value (:data:`LONGEST`);
 * **fixed legend lines** are exempt from the banned list - ``legend.not_safe`` must say "does not mean safe" - and
@@ -47,12 +47,18 @@ LONGEST = {
     "area_name": " ".join(["word"] * MAX_AREA_WORDS),
     "records_date": "30 September 2026",
     "scale_km": "1,000",
+    # The field map's options (owner, 2026-12-11): the later test's cut year and its share of the lowest class on
+    # the coarsest ladder, and the distance of the overlay of ground distant from every recorded hazard.
+    "cut_year": "2026",
+    "later_lowest": "less than a tenth",
+    "distant_km": "1,000",
 }
 #: The placeholders that carry a number of testing.
 NUMBERS = ("area_share", "area_km2", "held", "held_lowest")
-KINDS = ("title", "face_line", "base_label", "class_label", "class_text", "fixed_line", "mockup_mark")
-#: Kinds held to the banned list; fixed lines are not (see the module docstring).
-SCREENED = ("title", "face_line", "base_label", "class_label", "class_text", "mockup_mark")
+KINDS = ("title", "face_line", "base_label", "class_label", "class_text", "fixed_line", "overlay_line", "mockup_mark")
+#: Kinds held to the banned list; fixed lines are not (see the module docstring). The lines of the field map's
+#: options (``overlay_line``, owner 2026-12-11) are: none of them needs to say "safe".
+SCREENED = ("title", "face_line", "base_label", "class_label", "class_text", "overlay_line", "mockup_mark")
 #: Kinds held to the label length.
 LABELS = ("class_label", "base_label")
 REQUIRED_LINES = (
@@ -76,7 +82,8 @@ LINE_MUST_HOLD = {
     "legend.band_sites": ("rounded", "on record"),
     "legend.band_seeds": ("rounded", "rebuilt"),
     "legend.band_mixed": ("rounded", "on record", "rebuilt"),
-    "legend.recorded_only": ("recorded",),
+    # the map shows a calculated ranking, not the recorded hazards (owner, 2026-12-11)
+    "legend.recorded_only": ("recorded", "calculated"),
     "legend.nts_only": ("non-technical survey", "cancel", "release"),
     "legend.optimistic": ("testing",),
 }

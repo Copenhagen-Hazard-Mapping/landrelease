@@ -636,6 +636,45 @@ language, and a legend that says what each class held in testing. Every word com
   side, or overlapping a name already drawn, is left out, and `field-map` logs how many names it drew and left out.
   `--boundary-source` (one line) names the boundary's source and its attribution requirement in the notes file
   only; without it the notes say "(not given)".
+- **Options, each off by default** (`field_overlays.py`). With every option off, every file is as without them.
+  An option never changes a class, the class raster, the class polygons, the lookup or a number of the legend:
+  the classes and every number come first, and the overlays are drawn above the classes and written as layers of
+  their own.
+  - `--later-test SET`, the folder of one `time-split` set: one line under the "does not mean safe" line. It
+    names the set's cut year and gives the share of the later hazard ground in the lowest class. The shares per
+    class come from the forest's mean capture over the set's seeds at the map's class edges. Class 1 is the
+    capture at the first edge, the middle classes are differences, and the last is one minus the capture at the
+    last edge.
+    - The share is worded by the legend's rule. The band is the half-width of the set's own bootstrap interval of
+      the capture at the last edge; without one, the coarsest ladder is used.
+    - The notes file gives the set, cut year, seeds, negatives, the four shares, the interval and that the class
+      sentences are from the first test.
+    - A set is refused when it measures another model, has no budget at a class edge, has more ranked cells than
+      the run assesses, or has another label policy. A set records its count of ranked cells, not its grid. Its
+      budgets are shares of those cells, which leave out the ground under records known at the cut, so its shares
+      are near the map's classes, not equal to them.
+  - `--hazard-on-record`: every cell whose square overlaps the target ground (every record but released land, as
+    the legend's numbers count it) is drawn in neutral grey over the classes. Its legend row gives no area: the
+    cells are whole cells that touch a record, so they cover several times the recorded ground. The notes file
+    gives the cells per class, says they are whole cells that touch a record, and says that the class areas
+    include this ground.
+  - `--distant-km KM`: every cell whose centre lies more than `KM` from the target ground (zero inside a record)
+    is drawn as sparse small dark-grey dots, which leave the class colour, the lines and the names readable where
+    most of the sheet carries them. Its legend row says
+    the map has not been tested there. The notes give its cells per class and its share of the area, and say that
+    the zones of the test by time measure to the records known at a cut year, the map to every record. A distance
+    below half a cell's diagonal is refused, since a cell over target ground could then be in both overlays.
+  - Each overlay is a layer of `priority_<model>.gpkg` (`hazard_on_record`, `distant_ground`) and a GeoJSON
+    `priority_<model>_<layer>.geojson` in EPSG:4326, with `<layer>.qml` and `priority_<model>_<layer>.qml`.
+  - Every fixed line of the legend, the later test's line among them, is wrapped to a measured width in its own
+    weight (bold for the "does not mean safe" line), so each row fills before it wraps. A single word is never
+    left on a last row while the row above can give it its last word and keep three. The class sentences and the
+    small print keep their own wraps.
+  - With an option on and no cell without data, the legend leaves out the "No map data" row; the lookup keeps it.
+  - With an option on, the legend is drawn at both page sizes before anything is written. Options whose rows
+    would run into the small print are refused; an overlap is never drawn.
+  - `--out-dir` writes into a new folder instead of `paths.field_map` and refuses one that exists, so a map is
+    never written over another. `--summary-only` adds the options' counts.
 
 ## The upper bound
 

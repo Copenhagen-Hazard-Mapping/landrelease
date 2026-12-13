@@ -128,8 +128,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_field.add_argument(
         "--hazard-source", help="one neutral line on the hazard data, at the foot of the face and in the notes"
     )
+    _add_field_options(p_field)
 
     return parser
+
+
+def _add_field_options(p_field: argparse.ArgumentParser) -> None:
+    """The field map's options (owner, 2026-12-11), each off by default; and a folder of its own to write to."""
+    p_field.add_argument(
+        "--later-test", type=Path, help="a time-split set's folder: one legend line on the later hazard ground"
+    )
+    p_field.add_argument(
+        "--hazard-on-record", action="store_true", help="draw the cells over ground with a hazard on record"
+    )
+    p_field.add_argument(
+        "--distant-km", type=float, help="draw the cells farther than this many km from every recorded hazard"
+    )
+    p_field.add_argument("--out-dir", type=Path, help="write into this new folder instead of paths.field_map")
 
 
 def _add_repeat_parsers(sub: argparse._SubParsersAction, add_common: Callable[[argparse.ArgumentParser], None]) -> None:
@@ -379,21 +394,23 @@ def _iso_date(text: str) -> date:
 def _run_field_map(cfg, args: argparse.Namespace) -> int:
     """Write the field map, or print its summary; exit 1 when the run, the band or the place cannot be read."""
     from landrelease import field_output
+    from landrelease.field_overlays import Options
     from landrelease.field_render import Place
 
     model = args.model
     band = None if args.noise is None else Path(args.noise)  # None: --no-noise-band, the only other way argparse allows
     try:
         place = Place(args.records_up_to, args.area_name, args.boundary_source, args.hazard_source)
+        options = Options(args.later_test, args.hazard_on_record, args.distant_km)
         if args.summary_only:
-            for line in field_output.summary_lines(cfg, model, band, place):
+            for line in field_output.summary_lines(cfg, model, band, place, options):
                 print(line)
             return 0
-        written = field_output.run_field_map(cfg, model, band, place)
-    except (FileNotFoundError, KeyError, ValueError) as exc:
+        written = field_output.run_field_map(cfg, model, band, place, options, args.out_dir)
+    except (FileExistsError, FileNotFoundError, KeyError, ValueError) as exc:
         log.error("field map refused: %s", exc)
         return 1
-    log.info("field map -> %d file(s) in %s", len(written), cfg.path("field_map"))
+    log.info("field map -> %d file(s) in %s", len(written), args.out_dir or cfg.path("field_map"))
     return 0
 
 

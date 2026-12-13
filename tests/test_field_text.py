@@ -132,6 +132,20 @@ def test_the_fixed_lines_must_say_what_they_are_for(table, banned):
     assert any("legend.not_safe" in p and "safe" in p for p in FT.check(no_safe, banned))
     no_release = _with(table, "legend.nts_only", "Use this map to decide where survey goes first.")
     assert any("legend.nts_only" in p for p in FT.check(no_release, banned))
+    shows = _with(table, "legend.recorded_only", "The map shows where hazards have been recorded so far.")
+    assert any("legend.recorded_only" in p and "calculated" in p for p in FT.check(shows, banned))
+
+
+def test_the_recorded_only_line_says_the_priorities_are_calculated_not_that_the_map_shows_hazards(table):
+    """The map shows a calculated ranking, not the recorded hazards; the line is the same for every configuration, so
+    it names no input (owner, 2026-12-11)."""
+    rows = {row.key: row.text for row in table}
+    assert rows["legend.recorded_only"] == (
+        "The priorities are calculated from the hazards recorded so far and from the land around them. Ground that "
+        "nobody has surveyed can rank low for that reason alone."
+    )
+    assert "shows" not in rows["legend.recorded_only"]
+    assert not any(word in rows["legend.recorded_only"] for word in ("roads", "rivers", "slope"))
 
 
 def test_a_fixed_line_is_held_to_the_sentence_length_too(table, banned):

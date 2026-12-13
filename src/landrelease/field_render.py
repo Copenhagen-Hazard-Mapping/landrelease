@@ -9,7 +9,8 @@
   fill on ``class``, and a grey 45° hatch (0.3 mm lines, 2.5 mm apart) with a dashed outline, because a paletted
   raster cannot hatch; the class style is also written beside the GeoJSON under its base name
   (:func:`geojson_style_name`, owner 2026-12-09), so QGIS loads it with the layer;
-* :func:`boundary_qml` - the map area's boundary as a dashed dark grey outline;
+* :func:`boundary_qml` - the map area's boundary as a dashed dark grey outline; :func:`overlay_qml` - an overlay of
+  the field map's options (:mod:`landrelease.field_overlays`), a grey fill or sparse dots;
 * :func:`legend_figure` / :func:`draw_legend` - one A4 page: title, the area's name and the hazard records' cut-off
   (:func:`face_lines`), the four classes and no map data with swatch, label and sentence, the fixed lines (the
   "does not mean safe" line in bold), then the small print (run_id, date, model, rule). With ``synthetic`` the
@@ -56,6 +57,25 @@ MONTHS = (
 )  # fmt: skip
 #: The fixed lines drawn in bold (owner, 2026-12-04): whichever "does not mean safe" line is shown.
 BOLD_LINES = ("legend.not_safe", "legend.not_safe_none")
+#: The dots of the overlay of ground distant from every recorded hazard (a matplotlib hatch: sparse small dots),
+#: and its QGIS fill style, a sparse dot pattern (owner, 2026-12-11).
+DOTS = ".."
+QGIS_DOTS = "dense6"
+#: The dots' outline (pt): none, which draws the dots at half the diameter the hatch's default outline of 1.0 gave,
+#: at the same spacing, so where most of a sheet carries them the classes and the names are still what one sees
+#: first (owner, 2026-12-11).
+DOTS_LINEWIDTH = 0.0
+#: The legend's fixed lines (pt), each wrapped to a measured width in its own weight, not a count of characters:
+#: :data:`LINE_WIDTH_PT`, about the width the lines reached at :data:`WRAP` characters (owner, 2026-12-11; every
+#: fixed line, 2026-12-12). A last row never holds a single word while the row above can spare one and keep
+#: :data:`LEAST_WORDS_ABOVE` (owner, 2026-12-12).
+LINE_SIZE = 9
+LINE_WIDTH_PT = 388.0
+LEAST_WORDS_ABOVE = 3
+#: The legend's small print (pt), drawn up from the foot; every other text of the legend is larger.
+SMALL_SIZE = 7
+#: Where the legend goes: the A4 legend page's axes, and the A3 sheet's (``field_face.map_figure``).
+LEGEND_AXES = {"A4": (A4, (0.08, 0.05, 0.84, 0.9)), "A3": ((16.54, 11.69), (0.63, 0.06, 0.35, 0.88))}
 
 
 @dataclass(frozen=True)
@@ -215,6 +235,17 @@ def boundary_qml() -> str:
     return _xml(root)
 
 
+def overlay_qml(row: Label) -> str:
+    """An overlay of the field map's options: one symbol in the table's colour, a solid fill or, for ``dots``, a
+    sparse dot pattern over the classes; no outline."""
+    root = ET.Element("qgis", version=QGIS_VERSION, styleCategories="Symbology")
+    renderer = ET.SubElement(root, "renderer-v2", type="singleSymbol", symbollevels="0")
+    symbol = _symbol(ET.SubElement(renderer, "symbols"), "0", "fill", row.opacity)
+    style = QGIS_DOTS if row.pattern == "dots" else "solid"
+    _simple_fill(symbol, _rgba(row.colour), style, "no", _rgba(row.colour))
+    return _xml(root)
+
+
 # --------------------------------------------------------------------------- figures
 
 
@@ -340,11 +371,52 @@ def _wrap(text: str, width: int = WRAP) -> str:
     return "\n".join(textwrap.wrap(text, width))
 
 
+def dots_style(row: Label) -> dict[str, Any]:
+    """The drawing style of a ``dots`` row: small dots in its colour over whatever lies under them."""
+    style = {"facecolor": "none", "edgecolor": row.colour, "hatch": DOTS, "linewidth": 0.0}
+    return style | {"hatch_linewidth": DOTS_LINEWIDTH}
+
+
+def line_width(key: str, text: str) -> float:
+    """The width (pt) of ``text`` drawn as the fixed line ``key``: :data:`LINE_SIZE`, bold for :data:`BOLD_LINES`."""
+    from matplotlib.font_manager import FontProperties
+    from matplotlib.textpath import TextToPath
+
+    font = FontProperties(size=LINE_SIZE, weight="bold" if key in BOLD_LINES else "normal")
+    return TextToPath().get_text_width_height_descent(text, font, ismath=False)[0]
+
+
+def line_rows(key: str, line: str) -> list[str]:
+    """A fixed line's rows: as many words as fit :data:`LINE_WIDTH_PT` in the line's own weight, then
+    :func:`no_lone_last_word`."""
+    rows: list[str] = []
+    for word in line.split():
+        wider = f"{rows[-1]} {word}" if rows else word
+        if rows and line_width(key, wider) <= LINE_WIDTH_PT:
+            rows[-1] = wider
+        else:
+            rows.append(word)
+    return no_lone_last_word(rows)
+
+
+def no_lone_last_word(rows: list[str]) -> list[str]:
+    """``rows`` with a single-word last row given the last word of the row above, if that row keeps at least
+    :data:`LEAST_WORDS_ABOVE` words; otherwise unchanged. The row only gets shorter, so it still fits."""
+    if len(rows) < 2 or len(rows[-1].split()) > 1:
+        return rows
+    above = rows[-2].split()
+    if len(above) - 1 < LEAST_WORDS_ABOVE:
+        return rows
+    return [*rows[:-2], " ".join(above[:-1]), f"{above[-1]} {rows[-1]}"]
+
+
 def _swatch(ax: Axes, x: float, y: float, row: Label) -> None:
     from matplotlib.patches import Rectangle
 
     if row.pattern == "hatch":
         style = {"facecolor": "none", "edgecolor": row.colour, "hatch": "//", "linestyle": "--", "linewidth": 0.8}
+    elif row.pattern == "dots":
+        style = dots_style(row)
     else:
         style = {"facecolor": row.colour, "alpha": float(row.opacity), "edgecolor": "#636363", "linewidth": 0.3}
     patch = Rectangle((x, y - 0.012), 0.06, 0.024, **style)
@@ -360,22 +432,47 @@ def draw_legend(ax: Axes, texts: FieldTexts, table: list[Label], footer: Footer,
         ax.text(0.0, 0.945 - 0.02 * i, line, fontsize=10, va="top")
     y = 0.87
     entries = [(rows[f"class.{c.number}.label"], c.label, c.text) for c in texts.classes]
-    entries.append((rows["no_map_data.label"], *texts.no_map_data))
+    if texts.show_no_map_data:
+        entries.append((rows["no_map_data.label"], *texts.no_map_data))
+    entries += [(rows[key], label, sentence) for key, label, sentence in texts.overlays]
     for row, label, sentence in entries:
         _swatch(ax, 0.0, y, row)
         ax.text(0.08, y, label, fontsize=11, fontweight="bold", va="center")
         ax.text(0.08, y - 0.022, _wrap(sentence, WRAP - 8), fontsize=8.5, va="top")
         y -= 0.022 + 0.016 * len(textwrap.wrap(sentence, WRAP - 8)) + 0.03
     for key, line in texts.lines:
-        ax.text(0.0, y, _wrap(line), fontsize=9, va="top", fontweight="bold" if key in BOLD_LINES else "normal")
-        y -= 0.017 * len(textwrap.wrap(line, WRAP)) + 0.012
+        wrapped = line_rows(key, line)
+        weight = "bold" if key in BOLD_LINES else "normal"
+        ax.text(0.0, y, "\n".join(wrapped), fontsize=LINE_SIZE, va="top", fontweight=weight)
+        y -= 0.017 * len(wrapped) + 0.012
     small = [*footer_lines(footer, texts.rule_line), *texts.notes]
     if synthetic:
         small.append(rows["synthetic.mark"].text)
     y = 0.0
     for line in reversed(small):
-        ax.text(0.0, y, _wrap(line, WRAP + 14), fontsize=7, va="bottom", color="#333333")
+        ax.text(0.0, y, _wrap(line, WRAP + 14), fontsize=SMALL_SIZE, va="bottom", color="#333333")
         y += 0.013 * len(textwrap.wrap(line, WRAP + 14)) + 0.004
+
+
+def legend_room(texts: FieldTexts, table: list[Label], footer: Footer) -> dict[str, float]:
+    """Per page (A4 legend, A3 sheet), the room (inches) between the legend's lowest text and the top of its small
+    print, the legend drawn alone in the page's axes; below zero they overlap."""
+    from matplotlib.text import Text
+
+    plt = _pyplot()
+    room = {}
+    for page, (size, rect) in LEGEND_AXES.items():
+        figure = plt.figure(figsize=size)
+        ax = figure.add_axes(rect)
+        draw_legend(ax, texts, table, footer, synthetic=True)
+        figure.canvas.draw()
+        renderer = figure.canvas.get_renderer()
+        drawn = [t for t in ax.findobj(Text) if t.get_text().strip()]
+        small = [t.get_window_extent(renderer).y1 for t in drawn if t.get_fontsize() == SMALL_SIZE]
+        upper = [t.get_window_extent(renderer).y0 for t in drawn if t.get_fontsize() != SMALL_SIZE]
+        room[page] = (min(upper) - max(small)) / figure.dpi
+        plt.close(figure)
+    return room
 
 
 def legend_figure(texts: FieldTexts, table: list[Label], footer: Footer, *, synthetic: bool) -> Figure:

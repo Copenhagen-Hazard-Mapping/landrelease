@@ -23,11 +23,17 @@ no_map_data.text,class_text,,,,The map has no data for this ground. Use other in
 legend.few_hazards,fixed_line,,,,Too few hazards are known here to say how much each class holds.
 legend.not_safe,fixed_line,,,,"Lower priority does not mean safe. In testing, {held_lowest} of the known hazard ground fell in the lower-priority class."
 legend.not_safe_none,fixed_line,,,,"{lowest_label} does not mean safe. The test used known hazards only. Hazards that nobody has recorded can lie anywhere on this map."
-legend.recorded_only,fixed_line,,,,The map shows where hazards have been recorded so far. Ground that nobody has surveyed can rank low for that reason alone.
+legend.recorded_only,fixed_line,,,,The priorities are calculated from the hazards recorded so far and from the land around them. Ground that nobody has surveyed can rank low for that reason alone.
 legend.nts_only,fixed_line,,,,Use this map to decide where non-technical survey goes first. The map never cancels or releases land.
 legend.optimistic,fixed_line,,,,"The numbers come from testing on places where hazards were already known. In regions with no recorded hazards nearby, the map can miss hazard ground."
 legend.no_band,fixed_line,,,,"These numbers are rounded coarsely, because their spread between runs was not measured."
 legend.band_sites,fixed_line,,,,The shares are rounded. They would change if other hazards were on record.
 legend.band_seeds,fixed_line,,,,The shares are rounded. They change a little each time the model is rebuilt.
 legend.band_mixed,fixed_line,,,,The shares are rounded. They change with the hazards on record and each time the model is rebuilt.
+overlay.recorded.label,class_label,#969696,1.0,solid,Hazard on record
+overlay.recorded.text,class_text,,,,A hazard was recorded here. It may have been removed since.
+overlay.distant.label,class_label,#505050,1.0,dots,No record nearby
+overlay.distant.text,class_text,,,,More than {distant_km} km from any recorded hazard. The map has not been tested here. Use other information.
+overlay.later.line,overlay_line,,,,"In a second test the map was made from hazards recorded up to {cut_year} and checked against hazards recorded later. Of the later hazard ground, {later_lowest} fell in the lower-priority class."
+overlay.recorded.line,overlay_line,,,,The class areas include ground where a hazard is on record.
 synthetic.mark,mockup_mark,,,,"SYNTHETIC EXAMPLE - not real data, not a real place"
