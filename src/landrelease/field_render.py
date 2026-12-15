@@ -353,9 +353,10 @@ def sidecar_lines(footer: Footer, texts: FieldTexts) -> list[str]:
     ]
 
 
-def pdf_metadata(footer: Footer) -> dict[str, str]:
-    """The PDF's metadata: label policy and hazard filter travel with the page without being on its face."""
-    return {"Title": f"field map, run {footer.run_id}, model {footer.model}", "Keywords": _policy_line(footer)}
+def pdf_metadata(footer: Footer, title: str) -> dict[str, str]:
+    """The PDF's metadata: the map's title, the run and the model; label policy and hazard filter travel with the
+    page without being on its face."""
+    return {"Title": f"{title}, run {footer.run_id}, model {footer.model}", "Keywords": _policy_line(footer)}
 
 
 def _wrap(text: str, width: int = WRAP) -> str:

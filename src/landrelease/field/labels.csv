@@ -1,5 +1,5 @@
 key,kind,colour,opacity,pattern,en
-title,title,,,,Where to survey first
+title,title,,,,Ranking Heatmap
 face.area,face_line,,,,Area: {area_name}
 face.records,face_line,,,,Latest hazard data: {records_date}. Later changes are not shown.
 face.sources,face_line,,,,Sources

@@ -306,7 +306,7 @@ prints no path and no coordinate.
   site and group drawn once, which gives the report's value) and the 2.5-97.5 % interval. It does not refit, so it
   understates the uncertainty of a retrained model.
 - **`noise_band.json`** (`--noise-band`, in the set's folder) — per model, `class_held_sd`: the sd over the repeats
-  of what each field-map class held at the configured `field.limits`. `field-map --noise` reads it. Built for the
+  of what each Ranking Heatmap class held at the configured `field.limits`. `field-map --noise` reads it. Built for the
   `area_share` rule only. With `--bootstrap <seed>` too, the site bootstrap of that repeat also gives per class the
   2.5-97.5 % interval of what the class held (target ground, every site drawn as in `bootstrap.json`), and the file
   (schema `noise_band/2`) holds per class `class_band` - the wider of twice the sd and the interval's half-width -
@@ -546,7 +546,7 @@ Three scripts read a run and a tuning set and print counts, shares and figures o
   cells whose centre lies inside the boundary; per surface and model, over the region's scored cells as Gate 1 scores
   the whole run, the capture of the positive ground in the region at the four budgets, the sites found and found at
   random; over several surfaces their mean and sd. **The budgets are shares of the region's scored cells**: the
-  figures are not comparable with those of the whole run. The field map's notes file says the same of every map.
+  figures are not comparable with those of the whole run. The Ranking Heatmap's notes file says the same of every map.
 
 ## Heat maps — `heatmap/`, beside `predictions.gpkg`
 
@@ -568,11 +568,13 @@ training labels. Each file has a `.qml` of the same name beside it, which QGIS l
 style; class 5 is transparent. A class is a share of area by model rank: low rank is not cleared
 ground, and no class is a survey outcome.
 
-## Field map — `field/`, written by `landrelease field-map`
+## Ranking Heatmap — `field/`, written by `landrelease field-map`
 
-The field map is for survey team leaders: four priority classes of one model's **final** surface, in plain
-language, and a legend that says what each class held in testing. Every word comes from
-`src/landrelease/field/labels.csv`, which a plain-language check holds to its rules (`field_text.py`).
+The Ranking Heatmap is for survey team leaders: four priority classes of one model's **final** surface, in plain
+language, and a legend that says what each class held in testing. "Ranking Heatmap" is its title since
+2026-12-15 (decided with CHM); the command that writes it is still `field-map`, and its options, modules and file
+names keep their names. Every word comes from `src/landrelease/field/labels.csv`, which a plain-language check
+holds to its rules (`field_text.py`).
 
 - **Classes.** Rule A (`field.rule: area_share`, the default): the top 2 %, 2-5 % and 5-10 % of the assessed
   area, then the rest. Rule B (`hazard_share`): each edge is the first 0.5 % step of the coverage curve that held

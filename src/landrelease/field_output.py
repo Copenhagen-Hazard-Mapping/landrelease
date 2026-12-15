@@ -158,7 +158,7 @@ def run_field_map(
     written.append(_write_text(out / "priority_classes.qml", FR.classes_qml(reading.table)))
     written.append(_write_text(out / "no_map_data.qml", FR.no_map_data_qml(reading.table)))
     written.append(_write_text(out / "boundary.qml", FR.boundary_qml()))
-    metadata = FR.pdf_metadata(reading.footer)
+    metadata = FR.pdf_metadata(reading.footer, reading.texts.title)
     legend = FR.legend_figure(reading.texts, reading.table, reading.footer, synthetic=False)
     written.append(FR.save_pdf(legend, out / f"legend_{model}.pdf", metadata))
     layers = _with_overlays(map_layers(cfg, reading, polygons[1]), extra)

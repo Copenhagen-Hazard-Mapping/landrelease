@@ -717,17 +717,17 @@ landrelease/
 │   ├── explain.py              # per-cell path contributions of the random forest, and their sentences
 │   ├── layer_labels.py         # plain-language labels for layers a config adds (`feature_labels`)
 │   ├── styles/                 # QGIS styles for the heat maps (score.qml, class.qml)
-│   ├── field_text.py           # the field map's label table and its plain-language check
+│   ├── field_text.py           # the Ranking Heatmap's label table and its plain-language check
 │   ├── field_config.py         # the `field:` config block: the class rule and its limits
-│   ├── field_map.py            # the field map's classes and numbers, read from oof_metrics.json, in words
-│   ├── field_render.py         # the field map's QGIS styles, legend page and sidecar small print
-│   ├── field_wrap.py           # how the field map's legend wraps its fixed lines and class sentences into rows
-│   ├── field_face.py           # the field map's page: scale bar, north arrow, base layers, place names
-│   ├── field_grid.py           # the field map's latitude and longitude ticks along the frame
-│   ├── field_output.py         # `landrelease field-map`: reads a finished run, writes the field map
-│   ├── field_overlays.py       # the field map's options, off by default: a later-test line, two overlays
-│   ├── field_vectors.py        # the field map's vector layers valid as written; the class polygons as GeoJSON
-│   ├── field/                  # labels.csv (the field map's words and colours) and banned_terms.csv
+│   ├── field_map.py            # the Ranking Heatmap's classes and numbers, read from oof_metrics.json, in words
+│   ├── field_render.py         # the Ranking Heatmap's QGIS styles, legend page and sidecar small print
+│   ├── field_wrap.py           # how the Ranking Heatmap's legend wraps its fixed lines and class sentences into rows
+│   ├── field_face.py           # the Ranking Heatmap's page: scale bar, north arrow, base layers, place names
+│   ├── field_grid.py           # the Ranking Heatmap's latitude and longitude ticks along the frame
+│   ├── field_output.py         # `landrelease field-map`: reads a finished run, writes the Ranking Heatmap (the command keeps its name, field-map)
+│   ├── field_overlays.py       # the Ranking Heatmap's options, off by default: a later-test line, two overlays
+│   ├── field_vectors.py        # the Ranking Heatmap's vector layers valid as written; the class polygons as GeoJSON
+│   ├── field/                  # labels.csv (the Ranking Heatmap's words and colours) and banned_terms.csv
 │   ├── artefacts.py            # the header every metrics artefact carries, and the strict JSON writer
 │   ├── predict.py              # the predict stage: the prediction grid, scoring, the map and the final surface
 │   ├── experiments.py          # the experiment suite: CV per feature set, strategy matrix, study areas, diagnostics

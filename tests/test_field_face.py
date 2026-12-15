@@ -126,11 +126,24 @@ def test_the_face_lines_pass_the_plain_language_check(table):
 def test_the_legend_shows_the_area_and_the_cut_off_under_the_title(table):
     figure = FR.legend_figure(_texts(table), table, _footer(), synthetic=False)
     drawn = _text_objects(figure)
-    title = drawn["Where to survey first"].get_position()[1]
+    title = drawn["Ranking Heatmap"].get_position()[1]
     area = drawn["Area: Area A"].get_position()[1]
     records = drawn["Latest hazard data: 30 June 2026. Later changes are not shown."].get_position()[1]
     first_class = drawn["Highest priority"].get_position()[1]
     assert title > area > records > first_class
+
+
+def test_the_title_is_ranking_heatmap_on_the_legend_page_the_sheet_and_in_the_pdf_metadata(table):
+    """The title decided with CHM (2026-12-15), from the label table's one title row."""
+    texts = _texts(table)
+    assert texts.title == _rows(table)["title"].text == "Ranking Heatmap"
+    assert FR.drawn_texts(FR.legend_figure(texts, table, _footer(), synthetic=False)).count("Ranking Heatmap") == 1
+    sheet = FF.map_figure(_layers(table), texts, table, _footer(), mark=None)
+    assert FR.drawn_texts(sheet).count("Ranking Heatmap") == 1
+    footer = _footer()
+    expected = f"Ranking Heatmap, run {footer.run_id}, model {footer.model}"
+    assert FR.pdf_metadata(footer, texts.title)["Title"] == expected
+    assert not [line for line in FR.drawn_texts(sheet) if "survey first" in line.lower()]
 
 
 def test_the_label_policy_and_the_hazard_filter_are_off_the_face_and_in_the_sidecar(table):
