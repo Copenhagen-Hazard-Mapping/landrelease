@@ -2,7 +2,8 @@ cff-version: 1.2.0
 title: LandRelease
 message: "If you use this software, please cite it as below."
 type: software
-version: 0.1.0
+version: 0.2.0
+date-released: 2026-12-17
 authors:
   - family-names: Tombrink
     given-names: Gerrit
