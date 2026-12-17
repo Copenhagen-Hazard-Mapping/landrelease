@@ -22,9 +22,9 @@ written before them reads as ``blocks`` with one count (:data:`RECORD_DEFAULTS`)
 ``--inner-repeats`` N averages the inner objective over N assignments (:func:`landrelease.tuning.score`), and
 ``--max-group-share`` sets the cap (default :data:`landrelease.records.MAX_GROUP_SHARE`); both are in the set record,
 an older record reads as 1 and 0.1, and the check writes each outer fold's share and the fold holding the largest
-group into the record (``group_cap``), which the summary prints. Added 2026-12-07 (step 21): the set record does not
-name the config and run K's sets share A7's tuning folder, so an existing set prepared from other samples is refused
-before anything is written. Then the tasks, at most
+group into the record (``group_cap``), which the summary prints. Added 2026-12-07: the set record does not
+name the config and two runs' sets can share one tuning folder, so an existing set prepared from other samples is
+refused before anything is written. Then the tasks, at most
 ``--workers`` at once (``repeat_runner.run_tasks``, which records each process's wall time and peak memory): one
 ``prepare`` (:mod:`landrelease.tuning_prepare`), one ``study`` per (seed, outer fold, model) (:mod:`landrelease.tuning`)
 and, with ``--pilot``, one ``full`` per model, the inner objective of the defaults

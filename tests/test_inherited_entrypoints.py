@@ -53,7 +53,7 @@ SYNTHETIC_DIR_ENV = "LANDRELEASE_SYNTHETIC_DIR"
 #: something when the two are swapped.
 FIXTURE_ROWS = 500
 
-#: The pilot's script paths and its corpus are CHM's names (publication plan, item 2): they come from the private file
+#: The pilot's script paths and its corpus are CHM's names, not published: they come from the private file
 #: `INHERITED_NAMES_ENV` names (`conftest.inherited_names`), `None` where it is not set.
 NAMES = inherited_names()
 

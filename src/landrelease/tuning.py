@@ -1,7 +1,7 @@
 # Copyright 2026 Copenhagen Hazard Mapping and GeoLambda GmbH
 # SPDX-License-Identifier: Apache-2.0
 
-"""One study of the nested search: a model, a search seed and an outer fold (plan sections 6.0 and 6.1).
+"""One study of the nested search: a model, a search seed and an outer fold.
 
 - **Outer training rows** are those whose group is not in the held-out fold (:mod:`landrelease.outer_regions`).
 - **Inner folds** (:data:`INNER_DESIGNS`), seed ``SeedSequence([s, o])``, ``evaluation.n_splits`` folds, with the
@@ -288,7 +288,7 @@ def _trial_record(trial: optuna.Trial, values: dict[str, Any], evaluation: Evalu
 def run_study(inputs: Inputs, trials: int, journal: Path, model_index: int) -> dict[str, Any]:
     """``trials`` trials of ``inputs.model`` from trial 0 = defaults; the best trial and both outer scores."""
     quiet_optuna()
-    journal.unlink(missing_ok=True)  # an unfinished study restarts from its first trial (plan section 6.11)
+    journal.unlink(missing_ok=True)  # an unfinished study restarts from its first trial
     storage = optuna.storages.JournalStorage(optuna.storages.journal.JournalFileBackend(str(journal)))
     sampler = optuna.samplers.TPESampler(seed=sampler_seed(inputs.seed, inputs.fold, model_index))
     study = optuna.create_study(storage=storage, sampler=sampler, direction="maximize")

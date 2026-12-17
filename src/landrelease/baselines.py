@@ -1,7 +1,7 @@
 # Copyright 2026 Copenhagen Hazard Mapping and GeoLambda GmbH
 # SPDX-License-Identifier: Apache-2.0
 
-"""Gate 2 item 2: the baselines the models are measured against, on the seeds and folds of item 1's repeats.
+"""The baselines the models are measured against, on the seeds and folds of the repeats.
 
 ``landrelease repeat --baseline NAME`` runs one of :data:`NAMES` as a seeded repeat set (:mod:`landrelease.repeats`):
 the same samples, the same rows, the same split per seed, the same report.
@@ -27,7 +27,6 @@ the same samples, the same rows, the same split per seed, the same report.
   ``dist_border``), filed as ``rank_<feature>_<asc|desc>``; ``population_rank`` is ``rank:population:desc`` under its
   own name. ``rf_without:<column>[,<column>...]`` is the forest on every column but those named, filed as the forest.
 
-The plan is section 5 of the Gate 2 plan (owner, 2026-11-23); the build, owner 2026-11-30.
 """
 
 from __future__ import annotations

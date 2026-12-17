@@ -214,7 +214,7 @@ def test_the_categorical_attributes_take_a_maximum():
     assert HR.categorical_attributes(records, 2) == ["two"]
 
 
-# --------------------------------------------------------------------------- added 2026-12-04 (owner, item 1b)
+# --------------------------------------------------------------------------- added 2026-12-04 (owner)
 
 
 def _reference_ground(squares, records, codes):

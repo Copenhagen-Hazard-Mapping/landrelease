@@ -89,7 +89,7 @@ def test_the_report_by_category_hides_the_labels(prepared, capsys):
 
 
 def test_one_line_set_for_all_sites_comes_before_the_first_attribute(prepared, capsys):
-    """Owner, 2026-12-07, item 4a: one per-site figure for the whole run, all sites together."""
+    """Owner, 2026-12-07: one per-site figure for the whole run, all sites together."""
     path, set_dir, _ = prepared
     argv = ["--config", str(path), "--tuning-set", str(set_dir), "--models", "random_forest", "--seeds", "42"]
     assert B.main(argv) == 0
@@ -161,7 +161,7 @@ def test_progress_lines_with_elapsed_time_go_to_stderr(prepared, capsys):
     assert str(root) not in text
 
 
-# --------------------------------------------------------------------------- the hazard family (owner, item 4)
+# --------------------------------------------------------------------------- the hazard family (owner)
 
 
 def _family_map(path, rows):

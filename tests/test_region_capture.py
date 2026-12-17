@@ -1,8 +1,8 @@
 # Copyright 2026 Copenhagen Hazard Mapping and GeoLambda GmbH
 # SPDX-License-Identifier: Apache-2.0
 
-"""``scripts/region_capture.py``: K1, the run's stored out-of-fold surface inside a study region (owner, 2026-12-07,
-item 4b).
+"""``scripts/region_capture.py``: the run's stored out-of-fold surface inside a study region (owner,
+2026-12-07).
 
 Written before the script. Pinned: only the cells whose centre lies inside the boundary count, and only their
 positive hazard ground and sites; the budgets are shares of the region's scored cells; per stored surface the capture

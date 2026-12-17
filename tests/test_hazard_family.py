@@ -1,7 +1,7 @@
 # Copyright 2026 Copenhagen Hazard Mapping and GeoLambda GmbH
 # SPDX-License-Identifier: Apache-2.0
 
-"""The hazard-family map (owner, 2026-12-04, item 4): raw type value -> family, a file the owner fills in.
+"""The hazard-family map (owner, 2026-12-04): raw type value -> family, a file the owner fills in.
 
 Written before :mod:`landrelease.hazard_family`. Pinned: the seven families in a fixed order; the template (every
 distinct raw value with its records and positive records, the family blank, a formula defused and read back); the map

@@ -1,11 +1,11 @@
 # Copyright 2026 Copenhagen Hazard Mapping and GeoLambda GmbH
 # SPDX-License-Identifier: Apache-2.0
 
-"""K1: a run's stored out-of-fold surface inside a study region, no refit (owner, 2026-12-07, item 4b).
+"""A run's stored out-of-fold surface inside a study region, no refit (owner, 2026-12-07).
 
 The cells of the run's grid whose centre lies inside ``--boundary`` are the region. Per stored surface
 (``oof_surface.parquet``: ``--surface`` files, or every repeat folder of ``--set`` that holds one) and per model,
-over the region's scored cells only, as Gate 1 scores the whole run (``oof_metrics._row``, ``_covered``):
+over the region's scored cells only, as the run's own figures score the whole run (``oof_metrics._row``, ``_covered``):
 
 - the capture of the positive hazard ground (the union of the positive records, ``tuning_prepare._scored_union``)
   inside the region's scored cells at the four budgets and their mean;

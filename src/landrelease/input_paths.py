@@ -4,7 +4,7 @@
 """When two runs' recorded input paths of one key differ, which accepted case they are, if any (owner, 2026-11-25).
 
 Used by ``scripts/compare_metrics.py``, whose docstring states the rule: ``resolved_inputs.<key>`` records a path
-relative to the workspace since Gate 1 and an absolute one before. Two differing paths of one top-level key are
+relative to the workspace in newer runs and an absolute one in older runs. Two differing paths of one top-level key are
 
 * *another notation* (:data:`NOTATION`) when one is absolute, the other relative to the workspace, and the absolute
   one ends in ``/`` and the relative one;

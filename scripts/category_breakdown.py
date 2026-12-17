@@ -196,7 +196,7 @@ def attributes(
 
 
 def all_sites(sites: HR.Sites) -> Category:
-    """All sites together, with all hazard ground: the run's one per-site figure (owner, 2026-12-07, item 4a)."""
+    """All sites together, with all hazard ground: the run's one per-site figure (owner, 2026-12-07)."""
     return Category("all sites", len(np.unique(sites.site)), None, sites.cell, sites.site)
 
 

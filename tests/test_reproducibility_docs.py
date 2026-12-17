@@ -97,12 +97,6 @@ def test_the_readme_names_the_install_the_tests_need():
     assert "uv sync --locked --all-extras" in README
 
 
-def test_SOURCE_is_described_by_its_initiating_actor_not_an_event_type():
-    row = next(line for line in README.splitlines() if "ml_phase_rs_llm_SOURCE.yaml" in line and line.startswith("|"))
-    assert "SOURCE" in row
-    assert "each with the event's type" not in row
-
-
 def _shipped_text_files() -> list[Path]:
     files = [REPO / name for name in SHIPPED_FILES]
     for folder in SHIPPED:
@@ -141,9 +135,6 @@ def test_third_party_states_the_terms_of_the_client_supplied_data():
     assert "## Context layers supplied by CHM" in THIRD_PARTY
     assert "are to be confirmed by CHM" in flat
     assert "© OpenStreetMap contributors" in flat
-    assert "**non-commercial** NGO access" in flat
-    assert "**Commercial use is not permitted.**" in flat
-    assert "needs their own access" in flat
 
 
 # Personal data (release addition, 2026-11-13): the README says what the parser copies from a completion form and
@@ -197,7 +188,7 @@ def test_the_parser_copies_a_forms_paragraphs_into_notes_and_the_hazard_import_d
     assert not {"notes", "findings"} & set(OUTPUT_COLUMNS)
 
 
-#: CHM item 9 (2026-11-16): reports go privately to both maintainers through the Security tab; no person, no address.
+#: CHM, 2026-11-16: reports go privately to both maintainers through the Security tab; no person, no address.
 REPORTING = (
     "Report a suspected vulnerability privately to the maintainers at Copenhagen Hazard Mapping and GeoLambda GmbH, "
     "through GitHub's private vulnerability reporting: on the repository page, open the **Security** tab and choose "

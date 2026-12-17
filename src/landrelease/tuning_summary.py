@@ -1,7 +1,7 @@
 # Copyright 2026 Copenhagen Hazard Mapping and GeoLambda GmbH
 # SPDX-License-Identifier: Apache-2.0
 
-"""The pilot's reading of a tuning set (plan section 6.4): counts, spreads and times only, never a path.
+"""The pilot's reading of a tuning set: counts, spreads and times only, never a path.
 
 Per model: the inner objective's sd across the trials and best - trial 0 (means over the studies when there are
 several); the defaults' inner objective under the other inner fold assignments, its sd and range, and whether best -

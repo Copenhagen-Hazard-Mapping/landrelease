@@ -529,7 +529,7 @@ def guard_repo(tmp_path, monkeypatch):
     return repo
 
 
-#: The naming scheme of CHM's delivery (publication plan, item 2): a stem with a capital letter and a `_clean`,
+#: The naming scheme of CHM's delivery, which is not published: a stem with a capital letter and a `_clean`,
 #: `_synthetic` or `_SYNTHETIC` suffix, with or without a file suffix, and any folder under `cleaned/` (a lower-case
 #: one of ours equalled a delivery folder, acceptance re-run 2026-11-19). Only the pattern is written here, never a
 #: delivered name, so a new export name cannot come back unnoticed. Our own names are lower case and stay out of
@@ -552,7 +552,7 @@ def _delivery_name_hits(files: list[Path]) -> list[str]:
 
 
 def test_no_name_of_the_delivery_is_committed():
-    """CHM, 2026-11-16, item 2: the internal dataset and file names of its exports are replaced with neutral ones.
+    """CHM, 2026-11-16: the internal dataset and file names of its exports are replaced with neutral ones.
 
     Not read: `*.egg-info/`, which `.gitignore` keeps out and an install rewrites from the README of its day."""
     files = [path for path in _place_scan_files() if not any(part.endswith(".egg-info") for part in path.parts)]

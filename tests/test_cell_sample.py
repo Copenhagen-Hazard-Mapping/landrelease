@@ -1,7 +1,7 @@
 # Copyright 2026 Copenhagen Hazard Mapping and GeoLambda GmbH
 # SPDX-License-Identifier: Apache-2.0
 
-"""Gate 2 item 3, the cell subsample the search scores (owner, 2026-12-01; synthetic and hand-made only).
+"""The cell subsample the nested search scores (owner, 2026-12-01; synthetic and hand-made only).
 
 Written before :mod:`landrelease.cell_sample`. Pinned: every cell with hazard ground is kept, the background is a
 seeded draw weighted so that the budgets stay shares of the whole area; with every cell kept, the weighted capture

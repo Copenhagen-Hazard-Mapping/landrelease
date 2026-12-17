@@ -167,4 +167,4 @@ def test_a_virtual_source_exits_1_before_gdal_and_writes_nothing(filter_layer, t
 
 def test_the_script_names_no_particular_source():
     text = SCRIPT.read_text().lower()
-    assert not [word for word in ("SOURCE", "SOURCE", "aoav", "ucdp", "SOURCE") if word in text]
+    assert not [word for word in ("aoav", "ucdp") if word in text]

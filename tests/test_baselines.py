@@ -1,7 +1,7 @@
 # Copyright 2026 Copenhagen Hazard Mapping and GeoLambda GmbH
 # SPDX-License-Identifier: Apache-2.0
 
-"""The baselines of Gate 2 item 2: population alone, and the forest on feature subsets (synthetic only).
+"""The baselines: population alone, and the forest on feature subsets (synthetic only).
 
 Written before :mod:`landrelease.baselines` and the ``columns=`` argument of :func:`landrelease.features.feature_spec`.
 """
@@ -61,7 +61,7 @@ def test_ties_are_broken_by_a_seeded_permutation_reproducibly():
 
 
 def test_the_tie_break_is_the_stream_seed_and_one():
-    """``SeedSequence([seed, 1])`` (plan section 5): a permutation of the assessed cells breaks each tie."""
+    """``SeedSequence([seed, 1])``: a permutation of the assessed cells breaks each tie."""
     population = np.zeros(50)
     assessed = np.ones(50, dtype=bool)
     permutation = np.random.default_rng(np.random.SeedSequence([42, 1])).permutation(50)
@@ -166,7 +166,7 @@ def test_an_unknown_baseline_is_refused(scene):
     assert set(B.NAMES) == names | {"nearest_positive"}  # added 2026-12-09 (owner)
 
 
-# --------------------------------------------------------------------------- named forms (owner, 2026-12-07, item 3)
+# --------------------------------------------------------------------------- named forms (owner, 2026-12-07)
 
 
 def test_a_rank_baseline_names_its_feature_and_direction():

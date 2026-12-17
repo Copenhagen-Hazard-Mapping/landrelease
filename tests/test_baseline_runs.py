@@ -1,9 +1,9 @@
 # Copyright 2026 Copenhagen Hazard Mapping and GeoLambda GmbH
 # SPDX-License-Identifier: Apache-2.0
 
-"""Gate 2 item 2 end to end: ``landrelease repeat --baseline`` and ``repeat-summary --baseline`` (synthetic only).
+"""The baselines end to end: ``landrelease repeat --baseline`` and ``repeat-summary --baseline`` (synthetic only).
 
-What is pinned here (plan section 5; owner, 2026-11-30): a baseline set uses the reference set's samples and splits
+What is pinned here (owner, 2026-11-30): a baseline set uses the reference set's samples and splits
 per seed; the population baseline's threshold row flags exactly as many cells as the forest's in the same seed,
 over the same assessed cells, and its AUCs are the population's at the samples; a forest baseline fits the named
 columns only and assesses the forest's cells; unusable arguments are refused before anything runs; the summary
@@ -29,7 +29,7 @@ from landrelease.config import load_config
 from landrelease.pipeline import Pipeline
 
 SEEDS = [3, 4]
-#: The named forms (owner, 2026-12-07, item 3): one feature's rank, and the forest without named columns.
+#: The named forms (owner, 2026-12-07): one feature's rank, and the forest without named columns.
 NAMED = ("rank:dist_border:asc", "rf_without:dist_border")
 
 

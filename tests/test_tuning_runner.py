@@ -1,10 +1,10 @@
 # Copyright 2026 Copenhagen Hazard Mapping and GeoLambda GmbH
 # SPDX-License-Identifier: Apache-2.0
 
-"""Gate 2 item 3 end to end: ``python -m landrelease.tuning_runner run`` and ``summary`` (synthetic only).
+"""The nested search end to end: ``python -m landrelease.tuning_runner run`` and ``summary`` (synthetic only).
 
-Written before :mod:`landrelease.tuning_runner` and :mod:`landrelease.tuning_summary`. Pinned (plan sections 6.0,
-6.4, 6.11, 6.11b): a pilot set prepares once, runs one study per (seed, outer fold, model) in its own process and the
+Written before :mod:`landrelease.tuning_runner` and :mod:`landrelease.tuning_summary`. Pinned: a
+pilot set prepares once, runs one study per (seed, outer fold, model) in its own process and the
 pilot's full-area comparison; the results do not depend on ``--workers``; a rerun keeps finished studies; the group
 cap is checked before anything is written; unusable requests are refused; the summary's figures are the result
 files' and it prints no path. ``landrelease tune`` and ``tune-summary`` are the same commands (owner, 2026-12-02).
@@ -20,8 +20,8 @@ Added 2026-12-03 after the second pilots (owner): ``--inner-repeats`` (default 1
 largest group, into the set record, and the summary prints them; the summary prints the decision figures
 (:mod:`landrelease.tuning_decision`).
 
-Added 2026-12-07 for run K's tuning check (step 21): a set prepared from other samples is refused before anything
-is written, because run K's sets share A7's tuning folder and the set record does not name the config.
+Added 2026-12-07: a set prepared from other samples is refused before anything is written, because two runs'
+sets can share one tuning folder and the set record does not name the config.
 """
 
 from __future__ import annotations
@@ -250,7 +250,7 @@ def test_an_existing_set_with_other_settings_is_refused(pilot):
 
 
 def test_an_existing_set_prepared_from_other_samples_is_refused_and_left_as_it_was(pilot, monkeypatch):
-    """Step 21 (2026-12-07): run K's sets share A7's tuning folder, and the set record does not name the config, so
+    """2026-12-07: two runs' sets can share one tuning folder, and the set record does not name the config, so
     a set name repeated with the same settings from another run must not resume into that run's set."""
     from landrelease import repeats
 

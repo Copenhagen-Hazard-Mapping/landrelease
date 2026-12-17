@@ -372,7 +372,7 @@ def test_the_map_page_names_the_largest_configured_places(finished_run, table):
 
 
 def test_the_run_draws_the_priority_classes_above_the_base_lines_and_the_lower_fill_below(finished_run):
-    """Step 20, item 2a: no cell of classes 1 to 3 is covered by a line; the two class images split the classes.
+    """Owner, 2026-12-07: no cell of classes 1 to 3 is covered by a line; the two class images split the classes.
     Drawn, the lower fill also lies under the priority classes, which are opaque, so an edge between them blends two
     class colours in a PDF viewer (owner, 2026-12-13)."""
     cfg, band = finished_run
@@ -390,7 +390,7 @@ def test_the_run_draws_the_priority_classes_above_the_base_lines_and_the_lower_f
 
 
 def test_a_place_inside_the_frame_is_named_though_outside_the_boundarys_bounding_box(finished_run):
-    """Step 21, item 2 (owner, 2026-12-08): the places named are those inside the frame the page shows, not those
+    """Owner, 2026-12-08: the places named are those inside the frame the page shows, not those
     inside the boundary's bounding box; a place beyond the frame is still left out."""
     cfg, band = finished_run
     crs = FO.read_run(cfg, "random_forest", band, PLACE).cells.crs
@@ -435,7 +435,7 @@ def test_the_cli_requires_the_records_cut_off_and_checks_it(finished_run):
 
 
 def test_the_sidecar_says_capture_figures_of_another_area_are_not_comparable(table):
-    """Owner, 2026-12-07, item 4g: a study region's budgets are shares of another area than the whole run's."""
+    """Owner, 2026-12-07: a study region's budgets are shares of another area than the whole run's."""
     lines = FR.sidecar_lines(_footer(), _texts(table))
     assert (
         "Capture figures: each area budget is a share of this run's assessed area, so they are not comparable with "
@@ -460,7 +460,7 @@ SOURCE = "geoBoundaries gbOpen, first-level units; attribution required"
 
 
 def test_the_notes_name_the_boundary_source_after_the_area(table):
-    """Owner, 2026-12-07, item 5: the notes file names where the boundary comes from and what it requires."""
+    """Owner, 2026-12-07: the notes file names where the boundary comes from and what it requires."""
     lines = FR.sidecar_lines(_footer(FR.Place(date(2026, 6, 30), "Area A", SOURCE)), _texts(table))
     expected = f"Boundary source: {SOURCE} (given to field-map with --boundary-source)"
     assert expected in lines
@@ -492,7 +492,7 @@ def test_the_cli_writes_the_boundary_source_into_the_notes(finished_run):
 
 
 def test_the_cli_writes_the_hazard_source_into_the_notes_and_onto_the_face(finished_run):
-    """Owner, 2026-12-07, item 2i: one neutral hazard line, given with --hazard-source."""
+    """Owner, 2026-12-07: one neutral hazard line, given with --hazard-source."""
     from landrelease import cli
 
     cfg, band = finished_run

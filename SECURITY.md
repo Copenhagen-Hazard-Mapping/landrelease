@@ -25,3 +25,23 @@ following as trusted input, like code:
   libraries. Use it only on files from a trusted source.
 
 This trust model covers local use.
+
+## Sharing run outputs
+
+This applies to any organisation that operates a workspace. Run outputs are derived from the data a deployment
+holds, so the organisation holding that data decides what leaves it.
+
+- **May be shared, when the organisation holding the data decides so:** the map sheet (`map_<model>.pdf`), the
+  legend page (`legend_<model>.pdf`) and the class layers (`priority_<model>.tif`, the classes of
+  `priority_<model>.gpkg`, `priority_<model>_classes.geojson`). They show classes of grid cells, not records.
+- **Only with the consent of the data owner:** the layer of recorded hazards, and any map or layer that shows it,
+  such as a sheet drawn with `--hazard-on-record` and its `hazard_on_record` layer. It shows where the owner's
+  hazard records lie.
+- **Stay internal:**
+  - run manifests (`input_manifest_<config>.json`): a manifest lists every input with its size and digest;
+  - the notes file (`priority_<model>_notes.txt`): it carries the small print kept off the sheet, among it the
+    sources and the date the hazard records were last received;
+  - model bundles (`data/outputs/models/*.joblib`): a model bundle is a pickle fitted on the data, and loading one
+    runs code;
+  - everything else under `data/`: the input layers and every intermediate file, among them the samples drawn
+    inside the recorded hazards.

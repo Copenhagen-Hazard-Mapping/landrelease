@@ -4,7 +4,7 @@
 """Show which model parameters a config leaves to ``models.DEFAULTS``, and write a pinned copy of it.
 
 A config may leave a parameter unnamed; ``models.DEFAULTS`` then supplies it, and a later change of ``DEFAULTS``
-would move every run made with that config. A reference run - the Gate 1 one - must not move, so:
+would move every run made with that config. A reference run must not move, so:
 
 * ``--config X`` prints, per enabled model, whether it is pinned, the parameters the config names, and the ones
   ``DEFAULTS`` would supply. Parameter names only; no path, no value of any input.

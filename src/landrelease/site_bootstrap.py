@@ -4,7 +4,7 @@
 """The bootstrap over sites: how much one repeat's figures lean on which hazard sites happened to be known.
 
 It keeps the model, the ranking and the flagged cells of one repeat and resamples, with replacement, what the figures
-are averaged over (plan item 1):
+are averaged over:
 
 * **sites** - the scored hazard records (every record but released land) - for the capture at each area budget
   (the resampled sites' positive hazard ground under flagged cells over their positive hazard ground, both inside the

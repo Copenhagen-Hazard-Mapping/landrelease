@@ -1,9 +1,9 @@
 # Copyright 2026 Copenhagen Hazard Mapping and GeoLambda GmbH
 # SPDX-License-Identifier: Apache-2.0
 
-"""Gate 2 item 3, one study of the nested search: its inputs, its inner objective and its outer score (synthetic).
+"""One study of the nested search: its inputs, its inner objective and its outer score (synthetic).
 
-Written before :mod:`landrelease.tuning_prepare` and :mod:`landrelease.tuning`. Pinned (plan sections 6.0, 6.1):
+Written before :mod:`landrelease.tuning_prepare` and :mod:`landrelease.tuning`. Pinned:
 
 - the prepared cell samples: the inner area is the cells of the other outer folds, its ground without the ground of
   the held-out fold's groups; every cell with ground is kept; the features are the cache's;

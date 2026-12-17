@@ -1,7 +1,7 @@
 # Copyright 2026 Copenhagen Hazard Mapping and GeoLambda GmbH
 # SPDX-License-Identifier: Apache-2.0
 
-"""Latitude and longitude ticks along the field map's frame (owner, 2026-12-07, item 2g).
+"""Latitude and longitude ticks along the field map's frame (owner, 2026-12-07).
 
 The page is drawn in the run's projected CRS, so a meridian or a parallel is not a straight line along the frame's
 axes. Each tick is therefore placed where its meridian crosses the top edge (longitude) or its parallel crosses the

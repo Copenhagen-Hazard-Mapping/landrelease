@@ -302,7 +302,7 @@ NORTH_LINE = (
     "(in a UTM zone the two differ by a few degrees at most)"
 )
 
-#: The notes file's line on the capture figures' area (owner, 2026-12-07, for run K, a study region).
+#: The notes file's line on the capture figures' area (owner, 2026-12-07, for a study region).
 BUDGET_AREA_LINE = (
     "Capture figures: each area budget is a share of this run's assessed area, so they are not comparable with "
     "the figures of a run over another area (a study region against the whole country, or the reverse)"

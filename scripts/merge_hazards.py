@@ -46,7 +46,7 @@ from landrelease.safe_text import configure_logging
 log = logging.getLogger(__name__)
 
 #: The output columns, in order. **The one place they are named**: a rename is one change here and
-#: one in `requirements.md`, "Output columns". `geometry` is last, as the frame carries it.
+#: one in the owner's list of output columns. `geometry` is last, as the frame carries it.
 OUTPUT_COLUMNS = (
     "source_org",
     "source_layer",
@@ -224,7 +224,7 @@ def label_for(
 ) -> tuple[str, str]:
     """``(label_state, label_evidence)`` for one record, by the precedence rule.
 
-    In order, as `requirements.md` fixes it: a device count above zero is `positive`; else a
+    In order, as the owner's rule fixes it: a device count above zero is `positive`; else a
     cancelled record, or one with a status in ``cleared_statuses`` and a stored count of 0, is
     `zero` without confirmed-hazard evidence, and contradictory with it - both claims cannot hold,
     so `unknown`; else a CHA class or remaining CHA area is `positive` whatever the status; else

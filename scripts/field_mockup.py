@@ -38,14 +38,14 @@ buildings with an invented population, and a copy of its waterways named "River 
 * ``qgis/`` - the dense scene's variant-A outputs of ``field-map`` named ``priority_synthetic.*``, with the
   styles and the scene's boundary, for the owner's QGIS check.
 
-**The review of 7 December** (owner, items 2a-2i): every face shows the new date line, a synthetic sources line and a
+**The review of 7 December** (owner): every face shows the new date line, a synthetic sources line and a
 synthetic hazard line (:data:`SOURCES`, :data:`PLACE`); the waterways carry an invented class column (the longer half
 "river", the rest "stream") and ``field.base_filter`` keeps the rivers only; after ``run-all`` (so the features are
 unchanged) four invented roads and one invented river run from the scene's centre past its boundary
 (:data:`CONTEXT_REACH`), so the faint context outside the boundary shows. The notes file of ``qgis/`` carries the
 sources block. No real source is named.
 
-**The second look of 7 December** (owner, step 20, items 2a-2c): one more invented road runs across the largest
+**The second look of 7 December** (owner): one more invented road runs across the largest
 hazard, where the signal puts the highest class (:data:`HAZARD_ROAD_REACH`), so the faces show the roads below the
 priority classes; one more invented town lies just inside the boundary's right edge (:data:`EDGE_TOWN`), so they show
 its name moved to the other side of its dot. **8 December** (owner): one more invented town just below the boundary's
@@ -97,7 +97,7 @@ WEAK_DROP = ("population",)
 PLACE = FR.Place(
     date(2026, 6, 30), "Area A", "Synthetic boundary, invented; attribution to be confirmed", "Synthetic hazard records"
 )
-#: The stated synthetic sources (owner, 2026-12-07, item 2h): a face line and a notes block, no real source named.
+#: The stated synthetic sources (owner, 2026-12-07): a face line and a notes block, no real source named.
 SOURCES = Sources(
     face="Synthetic roads, rivers, boundary, elevation and population (invented for this mock-up).",
     notes=(
@@ -110,13 +110,13 @@ SOURCES = Sources(
 RIVER_CLASS = {"column": "waterway", "keep": ["river"]}
 #: The invented context lines reach this many times the scene's half extent from its centre, past the boundary.
 CONTEXT_REACH = 1.5
-#: The invented road across the largest hazard runs this many times its equivalent radius each way (step 20, 2c).
+#: The invented road across the largest hazard runs this many times its equivalent radius each way.
 HAZARD_ROAD_REACH = 4.0
 #: The invented label layers: towns on buildings with an invented population, rivers named by length.
 TOWNS_PATH, RIVERS_PATH = "data/raw/mockup_towns.gpkg", "data/raw/mockup_rivers.gpkg"
 #: Where the invented towns go, as shares of the buildings' extent: on the building nearest each spot.
 TOWN_SPOTS = ((0.5, 0.5), (0.22, 0.75), (0.78, 0.28), (0.25, 0.25), (0.75, 0.8))
-#: One more invented town close to the boundary's right edge (step 20, item 2c): at this height (a share of the
+#: One more invented town close to the boundary's right edge (owner, 2026-12-07): at this height (a share of the
 #: boundary's extent), this share of the width inside the edge, ranked third by its invented population.
 EDGE_TOWN = {"name": "Town Edge", "height": 0.62, "inset": 0.01, "population": 6800}
 #: One more invented town just below the boundary's bounding box but inside the map's frame (owner, 2026-12-08): at

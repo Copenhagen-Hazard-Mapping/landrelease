@@ -3,7 +3,13 @@
 Geospatial machine-learning pipeline for humanitarian mine-action desk assessment.
 
 It turns known hazardous areas and supporting geospatial layers into an area-level risk map
-for expert prioritization.
+for expert prioritisation.
+
+**Status:** version 0.2.0. Before 1.0, commands, config keys and file formats may change between releases.
+
+**A score, not a probability.** Every grid cell gets a score between 0 and 1. The score ranks cells against each
+other; it is not a calibrated probability that a cell is contaminated. Names in the code and the files keep the
+word risk (`risk`, `risk_level`, `risk_thresholds`); they mean this score.
 
 The method is taken from the published description in Cirillo, Solmaz, Peng, Bizer & Jebens
 (2024), *Desk-AId: Humanitarian Aid Desk Assessment with Geospatial AI for Predicting Landmine
@@ -31,8 +37,9 @@ raw layers ──▶ sampling ──▶ feature generation ──▶ model train
 3. Sample **negative** points with `random`, `hard` or `hybrid` strategies. Hard negatives sit
    at a fixed distance (50 / 500 / 5000 m) from a hazard, on the reasoning that ground close to
    a confirmed hazardous area was far more likely surveyed — and found clear — than remote ground.
+   That reasoning is an assumption: the pipeline holds no record that such ground was surveyed.
    Under `hybrid`, released land (`label_state: zero`) adds negatives inside it, stratum `zero_land`,
-   capped at `zero_land_fraction` of the other negatives — 0.0, off, in all nine shipped configs (seven inherit it
+   capped at `zero_land_fraction` of the other negatives — 0.0, off, in all six shipped configs (four inherit it
    from `ml_phase.yaml`).
 4. Generate the paper's feature table: distance-to-layer, nearest-hub type, carried attributes,
    raster samples and terrain slope.
@@ -45,10 +52,24 @@ raw layers ──▶ sampling ──▶ feature generation ──▶ model train
    terms as well as machine-learning ones: PoD with a Wilson interval, a false-alarm rate and
    false alarms per km² searched, and the overlap between flagged cells and hazard polygons —
    every field defined in [`docs/metrics.md`](docs/metrics.md).
-7. Export per-cell risk probabilities and five-level risk bands as a GeoPackage for GIS review.
+7. Export each cell's score and its risk band — five bands, cut at the score thresholds
+   `evaluation.risk_thresholds` — as a GeoPackage for GIS review.
 
-> This project predicts **area-level risk** for expert prioritization: it flags and ranks areas that
+> This project predicts **area-level risk** for expert prioritisation: it flags and ranks areas that
 > resemble recorded hazards, but does **not** detect explosive ordnance, and is decision-support only.
+
+## What it is for, and what it is not
+
+- **It is decision support for prioritising survey:** it ranks ground so that experts know where to look first.
+- **It never cancels or releases land.** Those are decisions people take, on evidence a desk ranking does not give.
+- **Lower priority does not mean safe.** A cell in the lowest class or band can be contaminated.
+- **It learns only from recorded hazards.** Ground that was never surveyed has no record, so it can rank low for that
+  reason alone.
+- **Far from any record, the ranking is not tested.** Every test measures it against recorded hazards; where there
+  are none, there is nothing to measure it against.
+
+Read [`docs/ethics_and_risks.md`](docs/ethics_and_risks.md) and [`docs/assumptions.md`](docs/assumptions.md) before
+any operational use.
 
 ## Install
 
@@ -75,6 +96,7 @@ pip install -e ".[dev]"       # tests + linter
 pip install -e ".[parser]"    # parser/: .docx / .xlsx / .pdf completion reports
 pip install -e ".[analysis]"  # notebooks/: plotting deps for the corpus overview (bring your own Jupyter)
 pip install -e ".[crosscheck]"  # optional `mgrs` cross-check in the parser
+pip install -e ".[tuning]"    # Optuna, for `landrelease tune`
 ```
 
 Extras are additive: `pip install -e ".[dev,parser]"` installs the core plus both.
@@ -194,20 +216,20 @@ carry NDVI in all three percentiles, the run stops and writes no NDVI raster. Bo
 CC BY 4.0: anything built on them carries the attribution in
 [`THIRD_PARTY_DATA.md`](THIRD_PARTY_DATA.md).
 
-**Event layers** for the event method configs are point files you hold yourself. A layer that is a
-subset of a larger file is written by `scripts/filter_layer.py`: one field, one or more values, and
-a provenance sidecar beside the output with the source's digest, the filter and the counts in and
-out. For the SOURCE layer of `configs/ml_phase_rs_llm_SOURCE_mine.yaml`:
+**Event layers** are point files of events you hold yourself, added to a config as a vector layer like any
+other. A layer that is a subset of a larger file is written by `scripts/filter_layer.py`: one field, one or more
+values, and a provenance sidecar beside the output with the source's digest, the filter and the counts in and
+out:
 
 ```bash
-python scripts/filter_layer.py --source <your SOURCE extract> --field SOURCE \
-    --value "SOURCE" --value "SOURCE" \
-    --out workspaces/my_workspace/data/interim/SOURCE_mine.geojson
+python scripts/filter_layer.py --source <your event extract> --field <field> \
+    --value <value> --value <another value> \
+    --out workspaces/my_workspace/data/interim/<layer>.geojson
 ```
 
 The output holds the geometry and the filter field only (add `--keep <field>` for more), and two
-runs on the same source write the same bytes. Sources, filters and attribution are in
-[`THIRD_PARTY_DATA.md`](THIRD_PARTY_DATA.md).
+runs on the same source write the same bytes. The sources of the shipped configs' layers, and their
+attribution, are in [`THIRD_PARTY_DATA.md`](THIRD_PARTY_DATA.md); an event source you add brings its own terms.
 
 A config's location fixes the root: `<workspace>/configs/run.yaml` roots the run at
 `<workspace>/`. A config anywhere else is **refused** rather than silently resolving one
@@ -450,11 +472,10 @@ Compare your `data/outputs/oof_metrics.json` with the reference run's, field by 
   both files.
 
 `run_id` and `created_utc` differ by design. Expect agreement to four decimals, not bit-identity: the random forest's
-out-of-fold probabilities can differ in the last bit of a double between identical runs.
+out-of-fold scores can differ in the last bit of a double between identical runs.
 
 ### 10. What is not needed
 
-- **SOURCE and SOURCE.** The reference configuration does not use them.
 - **CHM's ontology workbooks and its mapping workbook.** No code in this repository reads them. Only
   landrelease-llm uses them, as the scoring reference of its record extraction.
 
@@ -469,15 +490,20 @@ merge key by key; lists replace wholesale.
 | `configs/ml_phase.yaml` | ML developer | the current method: random forest and logistic regression on the paper's 18-feature expanded set, with positives only from records that evidence contamination (`positive_label_states: [positive]`). Differs from the default in exactly two keys; `tests/test_config.py` asserts they do not drift apart. |
 | `configs/ml_phase_rs_lulc.yaml`, `configs/ml_phase_rs.yaml` | ML developer | the current method plus the eight land-cover shares of 2018, and plus also the three NDVI percentiles of 2020 — in the expanded set only, files under `paths.rasters`. Differ from `ml_phase.yaml` only by those rasters; `tests/test_rs_config.py` asserts it. |
 | `configs/ml_phase_rs_llm.yaml` | ML developer | `configs/ml_phase_rs.yaml` plus one vector layer from landrelease-llm's handover export: the distance to the nearest town with a reported mine-action-relevant incident, and that town's class — in the expanded set only, file under `paths.rasters`. The points are town centroids, never incident locations. Differs from `ml_phase_rs.yaml` only by that layer; `tests/test_llm_config.py` asserts it. |
-| `configs/ml_phase_rs_llm_SOURCE_mine.yaml`, `configs/ml_phase_rs_llm_SOURCE.yaml`, `configs/ml_phase_rs_llm_events.yaml` | ML developer | `configs/ml_phase_rs_llm.yaml` plus the distance to the nearest SOURCE mine-related event, to the nearest SOURCE incident, or both, each with the SOURCE event's SOURCE or the SOURCE incident's initiating actor (`SOURCE`) — in the expanded set only, files under `paths.rasters`. Differ from `ml_phase_rs_llm.yaml` only by those layers; `tests/test_event_config.py` asserts it. Sources in `THIRD_PARTY_DATA.md`. |
 | `workspaces/<name>/configs/run.yaml` | mine-action analyst | one deployment: `extends` the method config, then declares `paths`, `evaluation.study_areas`, `evaluation.risk_thresholds`, `evaluation.threshold` and `predict.grid_resolution_m`. `predict.max_grid_cells` (default 100 000 000) caps the grid's cell count: `predict` refuses a larger grid before allocating it and `check` reports it as an ERROR; raise it, or coarsen `predict.grid_resolution_m`. |
 
-`evaluation.threshold` is the probability at or above which a cell counts as *flagged*, and it
+`evaluation.threshold` is the score at or above which a cell counts as *flagged*, and it
 drives PoD, both false-alarm figures and the areal metrics. It must equal one of
 `evaluation.risk_thresholds`, so that "flagged" and a named risk band always describe the same
 cells; the config refuses to load otherwise. Like the bands themselves it is a **domain
 decision** for the deployment's mine-action experts, not a model hyper-parameter — and a model
 records the threshold it was measured at, so `predict` refuses to score it at a different one.
+
+**Incident layers in the test by time.** `landrelease time-split` leaves the columns of incident layers out of
+its `forest_static` score, since those layers were recorded after the cut year. Three layer names are built in:
+`conflicts`, `aoav_mine` and `aoav_any`. A config names any further ones in `time_split.incident_layers`, a list of
+its layer names (unset by default, and outside the settings fingerprint). **A layer of recorded incidents that is
+neither built in nor named there is treated as static.**
 
 **Where to change hyper-parameters.** `models`, `sampling`, `features`, `graph`,
 `evaluation.n_splits` and `evaluation.block_size_m` are *method* settings and belong in
@@ -547,7 +573,7 @@ Outputs, all relative to the workspace:
 | `data/outputs/experiments.json` | sampling matrix, feature-set comparison, diagnostics, and the development/holdout split |
 | `data/outputs/holdout_evaluations.jsonl` | append-only record of every `--holdout` run, with a fingerprint of the settings used |
 | `data/outputs/predictions.gpkg` | risk grid with `risk`, `risk_level` and `risk_label` |
-| `data/outputs/oof_predictions.parquet` | the out-of-fold probability of every held-out sample, per model |
+| `data/outputs/oof_predictions.parquet` | the out-of-fold score of every held-out sample, per model |
 | `data/outputs/oof_surface.parquet`, `data/outputs/final_surface.parquet` | every cell's score per model: out of fold, and from the models fitted on all samples |
 | `data/outputs/hazard_cells.parquet` | which hazard records lie under which cell, and how much ground |
 | `data/outputs/oof_metrics.json` | the area-budget table, the coverage curve and the threshold-free figures, out of fold — every field defined in [`docs/metrics.md`](docs/metrics.md); `landrelease audit` recomputes it |
@@ -557,6 +583,73 @@ Outputs, all relative to the workspace:
 | `data/outputs/describe/describe_<run_id>*` | `scripts/describe_run.py`: CSV and Markdown tables, a JSON record of inputs and limits, the Spearman heat map |
 | `data/raw/rasters.provenance.json` | what `scripts/fetch_rasters.py` fetched and did to it — every field defined in [`docs/rasters-provenance.md`](docs/rasters-provenance.md) |
 | `data/raw/rs/rs.provenance.json` | the same for land cover and NDVI (`--rasters lulc,ndvi`) — defined in the same document |
+| `data/outputs/field/` | `landrelease field-map`: the Ranking Heatmap — see *The Ranking Heatmap* below |
+| `data/interim/cell_features/` | `landrelease cell-features`: the prediction grid's features, built once for every repeat and tuning trial |
+| `data/outputs/repeats/<set>/` | `landrelease repeat`: `repeat_set.json` and one folder per repeat with its `oof_metrics.json`; `repeat-summary` adds `bootstrap.json` (`--bootstrap`) and `noise_band.json` (`--noise-band`) — see [`docs/metrics.md`](docs/metrics.md), "Repeats" |
+| `data/outputs/repeats/<set>/` of a baseline | `landrelease repeat --baseline <name>`: a repeat set of one baseline, `repeat_set.json` recording which — "Baselines" |
+| the table named by `--out` | `landrelease record-years`: each hazard record's year and devices, a side table — "Record years" |
+| `data/outputs/time_split/<set>/` | `landrelease time-split`: `time_split.json`, the samples and each record's part — "The test by time" |
+| `data/outputs/tuning/<set>/` | `landrelease tune`: `tuning_set.json`, `shared/` and `results/` — "Tuning" |
+
+## The Ranking Heatmap
+
+`landrelease field-map` turns one model's scores into a map for survey team leaders: four priority classes in plain
+language, and a legend that says what each class held in testing. The product is called the Ranking Heatmap; the
+command keeps its name, `field-map`.
+
+**What it reads:** a finished run's `oof_metrics.json` (every number on the map), `final_surface.parquet` (the scores
+it classes), `predictions.gpkg` (where each cell is) and a noise-band file from `repeat-summary --noise-band`; for the
+page also the boundary, the base layers of `field.base_layers` and the place-name layers of `field.place_labels`.
+
+**What it writes**, into `paths.field_map` (default `data/outputs/field/`), or into a new folder named by `--out-dir`:
+
+- `priority_<model>.tif`, the classes 1 to 4 and 0 for no map data, and `priority_<model>.gpkg`, the class polygons,
+  the cells without a score and a lookup table, each with its QGIS styles;
+- `priority_<model>_classes.geojson`, the class polygons in EPSG:4326, and `priority_<model>_lookup.csv`;
+- `map_<model>.pdf`, the whole area on one A3 sheet, and `legend_<model>.pdf`, the legend on an A4 page;
+- `priority_<model>_notes.txt`, the small print kept off the sheet: label policy, hazard filter, the records' cut-off
+  date and the sources.
+
+**Options:**
+
+- required: `--model`, `--records-up-to YYYY-MM-DD` (the last date the hazard records cover, which no run records),
+  and either `--noise <noise band file>` or `--no-noise-band`;
+- `--summary-only` prints the class numbers and writes nothing;
+- `--area-name`, `--hazard-source` and `--boundary-source` add one line each to the sheet or the notes file;
+- off by default, and never changing a class or a number: `--later-test <time-split set>` adds a legend line from
+  the test by time, `--hazard-on-record` marks the cells over recorded hazards with a colour of their own, and
+  `--distant-km <km>` marks the cells farther than that from every recorded hazard as not tested.
+
+**Priority classes and risk bands are cut differently:**
+
+| | `field-map` priority classes | `predict` risk bands |
+|---|---|---|
+| cut by | shares of the assessed area: by default the top 2 %, 2–5 % and 5–10 %, then the rest (`field.rule: area_share`); or by the shares of known hazard ground held in testing (`field.rule: hazard_share`) | the score thresholds `evaluation.risk_thresholds`: four thresholds, five bands |
+| cells per class | set by the area shares, whatever the scores | set by how the scores are spread |
+| written to | `priority_<model>.*` | `risk_level` and `risk_label` in `predictions.gpkg` |
+
+Neither a class nor a band is a probability or a survey outcome, and a low class is not cleared ground. Every rule
+and number is defined in [`docs/metrics.md`](docs/metrics.md), "Ranking Heatmap".
+
+## Checking a result
+
+These commands test a finished run and change nothing of it; each writes its own folder and prints counts and figures
+only. What each figure means, and what it does not show, is in [`docs/metrics.md`](docs/metrics.md).
+
+- **Repeats.** After `landrelease cell-features`, `landrelease repeat --seeds 42,1,2` refits the run's samples under
+  other fold and model seeds and scores them out of fold. `landrelease repeat-summary --set <set>` gives each
+  figure's mean, sd, minimum and maximum: seed noise on fixed samples, not uncertainty about new ground.
+- **Baselines.** `landrelease repeat --baseline <name>` scores simple rules on the same samples and splits:
+  `population_rank`, the random forest on feature subsets, and `nearest_positive`, the distance to the nearest
+  positive record of the training folds. `repeat-summary --baseline <set>` prints each one minus the forest. A high
+  `nearest_positive` figure reflects where clearance went as much as where contamination is.
+- **Record years and the test by time.** `landrelease record-years` gives each hazard record the year its clearance
+  started, from dated sites. `landrelease time-split --cut-year <year>` trains on the records dated up to that year,
+  and measures how much of the later records' ground the ranking puts first, against `nearest_positive`, population
+  and chance. `landrelease time-split-pair` pairs two such sets seed by seed.
+- **Nested tuning.** `landrelease tune` searches a few parameters of the random forest and LightGBM with whole regions
+  held out (the `tuning` extra, Optuna); `landrelease tune-summary --set <set>` prints the decision figures. It
+  changes no default.
 
 ## Feature sets
 
@@ -652,10 +745,7 @@ landrelease/
 │   ├── ml_phase_rs_lulc.yaml   # + land cover 2018
 │   ├── ml_phase_rs.yaml        # + land cover and NDVI 2020
 │   ├── ml_phase_rs_llm.yaml    # + the LLM town layer (mine-related towns)
-│   ├── ml_phase_rs_aoav_any.yaml  # control arm: + all AOAV towns instead
-│   ├── ml_phase_rs_llm_SOURCE_mine.yaml  # event-layer arm: + SOURCE mine-related events
-│   ├── ml_phase_rs_llm_SOURCE.yaml  # event-layer arm: + SOURCE incidents
-│   └── ml_phase_rs_llm_events.yaml  # event-layer arm: + both event layers
+│   └── ml_phase_rs_aoav_any.yaml  # control arm: + all AOAV towns instead
 ├── workspaces/                 # one directory per deployment; only _template is tracked
 │   └── _template/              # copy this to start; configs/run.yaml + data/{raw,…}
 ├── data/{raw,interim,processed,outputs}   # this checkout's own scratch scene (git-ignored)
@@ -688,11 +778,11 @@ landrelease/
 │   ├── oof_io.py               # reading and writing the out-of-fold artefacts
 │   ├── oof_metrics.py          # coverage curve, area-budget table, threshold-free figures
 │   ├── cell_features.py        # the prediction grid's features, built once and read by every repeat
-│   ├── repeats.py              # item 1's repeats: the base run refitted under other seeds, scored out of fold
+│   ├── repeats.py              # repeats: the base run refitted under other seeds, scored out of fold
 │   ├── repeat_runner.py        # `landrelease repeat`: one subprocess per task, peak memory, the set record
 │   ├── repeat_summary.py       # `landrelease repeat-summary`: bands, paired differences, the noise band
 │   ├── site_bootstrap.py       # the bootstrap over sites of one repeat: no refit, 2.5-97.5 % intervals
-│   ├── baselines.py            # item 2's baselines: population alone, the forest on feature subsets, nearest_positive
+│   ├── baselines.py            # baselines: population alone, the forest on feature subsets, nearest_positive
 │   ├── nearest_positive.py     # the baseline's stand-in model: distance to the training folds' positive records
 │   ├── record_years.py         # `landrelease record-years`: each record's year from dated sites, a side table
 │   ├── time_split.py           # `landrelease time-split`: parts by year, the sampler at the cut, the guard
@@ -774,6 +864,9 @@ when it is loaded, so load only bundles you created yourself or received from so
 must be local GeoPackage, GeoJSON or GeoTIFF files; the readers refuse some malformed files but are no
 defence against a crafted one. The completion-report parser (`parser/`) is for files from a trusted
 source only. This trust model covers local use.
+
+Which run outputs may leave the organisation that holds the data, and which stay internal, is set out in
+[*Sharing run outputs*](SECURITY.md#sharing-run-outputs) in `SECURITY.md`.
 
 Report a vulnerability privately, to the maintainers, through the repository's **Security** tab (see
 [`SECURITY.md`](SECURITY.md)).

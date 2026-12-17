@@ -3,7 +3,7 @@
 
 """``landrelease repeat-summary`` on hand-made sets, every figure checked against a value computed by hand.
 
-What is pinned (the Gate 2 plan, item 1; owner 2026-11-26): mean, sd (ddof 1), min and max per figure; the legacy
+What is pinned (owner 2026-11-26): mean, sd (ddof 1), min and max per figure; the legacy
 column; the model-seed-only table; cells per out-of-fold rule per repeat; paired differences, the sign count and
 the more-than-noise rule; the noise band for the field map; and that nothing printed names a path or a coordinate.
 """

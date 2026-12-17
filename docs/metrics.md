@@ -375,6 +375,11 @@ NDVI, land-cover and incident-layer columns, listed by name), `nearest_positive`
 (the mean of the two ranks), `population_rank` and `chance`. The command fails when a test or undated record enters
 the sampling or the distance. It writes `time_split/<set>/` beside `repeats/` and nothing of the run.
 
+The incident layers are the built-in `conflicts`, `aoav_mine` and `aoav_any` and any layer the config names in
+`time_split.incident_layers` (a list of its layer names; unset by default, outside the settings fingerprint, a name
+that is no layer of the config refused). A layer of recorded incidents that is neither built in nor named there is
+treated as static: `forest_static` keeps its columns.
+
 - **What it shows:** whether a ranking made with what was known at `Y` puts later-cleared ground first, and whether
   the forest adds to a distance to the known sites.
 - **What it does not show:** the year is the year clearance started, not the year of discovery; later sites often lie
@@ -541,10 +546,10 @@ Three scripts read a run and a tuning set and print counts, shares and figures o
 - **`scripts/record_values.py`**: `states` prints, per raw status of the hazard layer (an index; the label only with
   `--show-labels`), its records' `label_state` and `label_evidence`; `family-template` writes the family map's
   template (every distinct raw type value with its records, a blank family) and prints counts only.
-- **`scripts/region_capture.py`** (K1): a run's stored out-of-fold surface (`oof_surface.parquet`; a seeded repeat
+- **`scripts/region_capture.py`**: a run's stored out-of-fold surface (`oof_surface.parquet`; a seeded repeat
   keeps none, a legacy repeat and the run itself do) inside a study region's boundary, no refit. The region is the
-  cells whose centre lies inside the boundary; per surface and model, over the region's scored cells as Gate 1 scores
-  the whole run, the capture of the positive ground in the region at the four budgets, the sites found and found at
+  cells whose centre lies inside the boundary; per surface and model, over the region's scored cells as `oof_metrics.json`
+  scores the whole run, the capture of the positive ground in the region at the four budgets, the sites found and found at
   random; over several surfaces their mean and sd. **The budgets are shares of the region's scored cells**: the
   figures are not comparable with those of the whole run. The Ranking Heatmap's notes file says the same of every map.
 
@@ -656,7 +661,7 @@ holds to its rules (`field_text.py`).
       budgets are shares of those cells, which leave out the ground under records known at the cut, so its shares
       are near the map's classes, not equal to them.
   - `--hazard-on-record`: every cell whose square overlaps the target ground (every record but released land, as
-    the legend's numbers count it) is drawn in neutral grey over the classes. Its legend row gives no area: the
+    the legend's numbers count it) is drawn over the classes in a colour of its own. Its legend row gives no area: the
     cells are whole cells that touch a record, so they cover several times the recorded ground. The notes file
     gives the cells per class, says they are whole cells that touch a record, and says that the class areas
     include this ground.

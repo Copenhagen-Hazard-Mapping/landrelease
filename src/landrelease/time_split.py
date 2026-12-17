@@ -34,11 +34,14 @@ source are printed and written.
 distance, is anything but ``train`` (positives, the distance) or ``train``/``known`` (any other key).
 
 **forest_static**: the forest without the columns of the rasters named ``ndvi*`` and ``lulc*`` and of the incident
-layers (:data:`INCIDENT_LAYERS`), measured after the cut year; listed by name in the output.
+layers, measured after the cut year; listed by name in the output. The incident layers are the built-in names
+(:data:`INCIDENT_LAYERS`) and those a config adds, ``time_split: {incident_layers: [<layer>, ...]}``
+(:func:`incident_layers`); any other layer, one of recorded incidents included, counts as static.
 
 **A config made for one cut year** (owner, 2026-12-10): a config whose layers hold what was known up to a year
 states it, ``time_split: {cut_year: 2014}``; the command then refuses any other ``--cut-year``
-(:func:`configured_cut_year`). The block is read here only: no fingerprint, cache key or stage sees it.
+(:func:`configured_cut_year`). The block, with either key or both, is read here only: no fingerprint, cache key or
+stage sees it.
 
 Nothing of the run is written: the output is its own folder, ``<repeats>/../time_split/<set name>``, refused when it
 exists, and the command prints counts and figures only.
@@ -74,15 +77,17 @@ ROLES = (TRAIN, TEST, KNOWN, LATER, EXCLUDED)
 #: The parts a sample's record key may belong to: the guard's, fixed here, whatever the sampler is given.
 ALLOWED = (TRAIN, KNOWN)
 UNKNOWN_STATE = "unknown"
-#: Vector layers that record incidents, by the names the method configs give them; their columns go in forest_static.
-INCIDENT_LAYERS = ("conflicts", "aoav_mine", "aoav_any", "SOURCE_mine", "SOURCE")
+#: Vector layers that record incidents, by the names the shipped method configs give them; their columns are left
+#: out of forest_static. A config names further ones under ``time_split.incident_layers`` (:func:`incident_layers`).
+INCIDENT_LAYERS = ("conflicts", "aoav_mine", "aoav_any")
 STATIC_RASTER_PREFIXES = ("ndvi", "lulc")
 FOLDER, DOCUMENT, SAMPLES, PARTS = "time_split", "time_split.json", "samples.parquet", "roles.parquet"
 #: 2 (owner, 2026-12-10): the negatives' variant, the zones, ``zoned``; ``combined`` left out of the pairs.
 #: 3 (owner, 2026-12-10, later): each zone's figures per seed as well, for ``time-split-pair``.
 SCHEMA = "landrelease/time_split/3"
-#: The config block that makes a config for one cut year (:func:`configured_cut_year`).
-CONFIG_KEY, CUT_YEAR_KEY = "time_split", "cut_year"
+#: The config block: the cut year a config is made for (:func:`configured_cut_year`) and the incident layers it adds
+#: (:func:`incident_layers`).
+CONFIG_KEY, CUT_YEAR_KEY, INCIDENT_KEY = "time_split", "cut_year", "incident_layers"
 AS_CONFIGURED, RANDOM_NEGATIVES, FAR_RINGS = "as-configured", "random", "far-rings"
 NEGATIVES = (AS_CONFIGURED, RANDOM_NEGATIVES, FAR_RINGS)
 
@@ -167,7 +172,8 @@ def _layer_columns(layer: LayerCfg) -> list[str]:
 
 def static_columns(cfg: Config) -> tuple[list[str], list[str]]:
     """The forest's columns kept and dropped for forest_static, in the set's order."""
-    later = {c for layer in cfg.features.layers if layer.name in INCIDENT_LAYERS for c in _layer_columns(layer)}
+    incident = incident_layers(cfg)
+    later = {c for layer in cfg.features.layers if layer.name in incident for c in _layer_columns(layer)}
     later |= {r.name for r in cfg.features.rasters if r.name.startswith(STATIC_RASTER_PREFIXES)}
     columns = F.feature_spec(cfg, cfg.features.feature_set).columns
     return [c for c in columns if c not in later], [c for c in columns if c in later]
@@ -224,17 +230,39 @@ class Request:
     zone_edges: tuple[float, ...] = TM.EDGES_M
 
 
-def configured_cut_year(cfg: Config) -> int | None:
-    """The cut year the config is made for (``time_split.cut_year``), or ``None``; a malformed block is refused."""
+def _config_block(cfg: Config) -> dict:
+    """The config's ``time_split`` block, empty when unset; a block that is not a mapping of known keys is refused."""
     block = cfg.raw.get(CONFIG_KEY)
     if block is None:
+        return {}
+    if not isinstance(block, dict) or not block or not set(block) <= {CUT_YEAR_KEY, INCIDENT_KEY}:
+        raise ValueError(f"{CONFIG_KEY}: {CUT_YEAR_KEY}, {INCIDENT_KEY} or both expected")
+    return block
+
+
+def configured_cut_year(cfg: Config) -> int | None:
+    """The cut year the config is made for (``time_split.cut_year``), or ``None``; a malformed block is refused."""
+    block = _config_block(cfg)
+    if CUT_YEAR_KEY not in block:
         return None
-    if not isinstance(block, dict) or set(block) != {CUT_YEAR_KEY}:
-        raise ValueError(f"{CONFIG_KEY}: one key, {CUT_YEAR_KEY}, expected")
     year = block[CUT_YEAR_KEY]
     if type(year) is not int:  # a bool is an int to isinstance, not a year
         raise ValueError(f"{CONFIG_KEY}.{CUT_YEAR_KEY} must be a whole year, got {year!r}")
     return year
+
+
+def incident_layers(cfg: Config) -> frozenset[str]:
+    """The layers whose columns forest_static leaves out: :data:`INCIDENT_LAYERS` and ``time_split.incident_layers``.
+
+    Each added name must be a layer of the config: a misspelt one would leave its layer in forest_static unnoticed.
+    """
+    added = _config_block(cfg).get(INCIDENT_KEY, [])
+    if not isinstance(added, list) or not all(isinstance(name, str) and name for name in added):
+        raise ValueError(f"{CONFIG_KEY}.{INCIDENT_KEY} must be a list of layer names, got {added!r}")
+    unknown = sorted(set(added) - {layer.name for layer in cfg.features.layers})
+    if unknown:
+        raise ValueError(f"{CONFIG_KEY}.{INCIDENT_KEY} names no layer of this config: {', '.join(unknown)}")
+    return frozenset(INCIDENT_LAYERS) | frozenset(added)
 
 
 def _check(request: Request, cfg: Config) -> Path:
@@ -246,6 +274,7 @@ def _check(request: Request, cfg: Config) -> Path:
         raise ValueError(
             f"this config is made for cut year {made_for} ({CONFIG_KEY}.{CUT_YEAR_KEY}), not {request.cut_year}"
         )
+    incident_layers(cfg)
     sampling_variant(cfg, request.negatives)
     TZ.check_edges(request.zone_edges)
     if not request.seeds or len(set(request.seeds)) != len(request.seeds):

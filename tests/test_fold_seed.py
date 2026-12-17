@@ -4,8 +4,8 @@
 """``evaluation.fold_seed`` and ``models.seed``: unset, every fold and prediction is what it was; set, they move.
 
 The golden values below were captured from the code **before** the two settings existed (2026-11-23), on the
-conftest scene with the four models run B enables, small enough to train in seconds. A change that moves them
-changes what an unseeded run - the Gate 1 reference among them - reports.
+conftest scene with four models (random forest, logistic regression, LightGBM, XGBoost), small enough to train in
+seconds. A change that moves them changes what an unseeded run - a reference run among them - reports.
 """
 
 from __future__ import annotations

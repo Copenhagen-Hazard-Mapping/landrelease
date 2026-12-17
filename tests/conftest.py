@@ -38,8 +38,8 @@ from landrelease.config import Config
 #: folder name is neutral on purpose; a checkout that holds the material renames its local folder to match.
 INHERITED_PILOT = ROOT / "inherited" / "chm_pilot"
 
-#: The pilot's script paths and the file names and marker columns of its fabricated corpus are CHM's (publication
-#: plan, item 2): they are read from the private JSON file this variable names, as `LANDRELEASE_GUARD_TERMS` is read.
+#: The pilot's script paths and the file names and marker columns of its fabricated corpus are CHM's and are
+#: not published: they are read from the private JSON file this variable names, as `LANDRELEASE_GUARD_TERMS` is read.
 INHERITED_NAMES_ENV = "LANDRELEASE_INHERITED_NAMES"
 #: The keys of that file: the two pilot scripts (relative to its `scripts/` folder), the corpus as
 #: `{file name: [geometry type, [marker columns]]}`, the merge script's inputs as `{name it expects: corpus file}`, and

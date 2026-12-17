@@ -1,7 +1,7 @@
 # Copyright 2026 Copenhagen Hazard Mapping and GeoLambda GmbH
 # SPDX-License-Identifier: Apache-2.0
 
-"""``scripts/record_values.py``: two local reads of the hazard layer (owner, 2026-12-04, items 2c and 4).
+"""``scripts/record_values.py``: two local reads of the hazard layer (owner, 2026-12-04).
 
 Written before the script. Pinned: ``states`` prints per raw status (an index; the label only with
 ``--show-labels``) its records and their label states and evidence, names from the code only; ``family-template``

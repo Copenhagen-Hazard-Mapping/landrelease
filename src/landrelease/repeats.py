@@ -1,7 +1,7 @@
 # Copyright 2026 Copenhagen Hazard Mapping and GeoLambda GmbH
 # SPDX-License-Identifier: Apache-2.0
 
-"""Item 1's repeats: the base run's samples refitted under other fold and model seeds, scored out of fold.
+"""The repeats: the base run's samples refitted under other fold and model seeds, scored out of fold.
 
 A repeat answers one question: how far does a figure move when only the split and the model seed change? It never
 resamples. It reads the base run's samples and sample features (their sha256 recorded and checked by every task) and
@@ -10,7 +10,7 @@ computes: :func:`evaluation.fit_folds` for the folds, the scoring loop of ``oof_
 :func:`oof.assign_cells` for each cell's rule and fold, and :func:`oof_metrics.report` for ``oof_metrics.json``.
 It fits no final model, writes no prediction layer, no final surface, no areal metrics and no heat map.
 
-Three modes (plan section 4): **seeded** sets ``evaluation.fold_seed`` and ``models.seed`` to the seed; **legacy**
+Three modes: **seeded** sets ``evaluation.fold_seed`` and ``models.seed`` to the seed; **legacy**
 sets neither, so it must give the base run's ``oof_metrics.json``; **model-seed-only** keeps the legacy folds and
 sets ``models.seed`` alone, for the random forest. Every model runs on one thread (``n_jobs = 1``, set on the
 estimator here, never in the config or its fingerprint; owner, 2026-11-24).
@@ -244,7 +244,7 @@ def fit(
 ) -> None:
     """One model of one repeat: its folds, its held-out samples and its out-of-fold cell scores, as parts.
 
-    ``columns``: a baseline's feature subset (Gate 2 item 2), recorded with the parts.
+    ``columns``: a baseline's feature subset, recorded with the parts.
     """
     require_samples(cfg, set_dir)
     rows = training_rows(Pipeline(cfg))

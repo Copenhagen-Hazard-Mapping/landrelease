@@ -1,14 +1,14 @@
 # Copyright 2026 Copenhagen Hazard Mapping and GeoLambda GmbH
 # SPDX-License-Identifier: Apache-2.0
 
-"""The dataset-name guard (publication plan, CHM item 2): no internal dataset or file name of CHM's delivery.
+"""The dataset-name guard: no internal dataset or file name of CHM's delivery.
 
 The names are never written here. They are the `[datasets]` lines of the owner's private terms file, which
 `LANDRELEASE_HISTORY_TERMS` names (the file the history scan reads; its other sections are not read). Without the
 variable the guard skips, as the place-name guard does; a file without `[datasets]` lines fails.
 
-The matching is the history scan's for `[datasets]`, so that a name the guard passes cannot stop the rewrite (runbook
-step 5): a line in double quotes is an exact phrase, whole words in the case written, any white space between them;
+The matching is the history scan's for `[datasets]`, so that a name the guard passes cannot stop the rewrite of the
+history: a line in double quotes is an exact phrase, whole words in the case written, any white space between them;
 every other line matches case-insensitively, with or without spaces, hyphens or underscores between any two of its
 characters, and only at letter boundaries: no letter directly before or after, except that a lower-to-upper case
 change is a boundary; digits and punctuation separate. The code is the same in both repositories' copies of this

@@ -221,7 +221,7 @@ def test_a_share_goes_to_the_nearest_word_of_the_ladder_its_band_picks(value, ba
 @pytest.mark.parametrize(
     ("value", "words"),
     [
-        (0.15, "about a sixth"),  # owner, 2026-12-08: run K's two classes both read "about a fifth"
+        (0.15, "about a sixth"),  # owner, 2026-12-08: a real map's two classes both read "about a fifth"
         (0.17, "about a sixth"),
         (0.20, "about a fifth"),
         (0.25, "about a quarter"),

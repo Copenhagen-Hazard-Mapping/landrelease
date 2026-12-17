@@ -1,15 +1,15 @@
 # Copyright 2026 Copenhagen Hazard Mapping and GeoLambda GmbH
 # SPDX-License-Identifier: Apache-2.0
 
-"""The field map after the owner looked at run K's real map (2026-12-07, items 2a-2i). Synthetic only.
+"""The field map after the owner looked at a real map (2026-12-07). Synthetic only.
 
 Written before the code. Pinned:
 
 * a. the face says "Latest hazard data: <date>. Later changes are not shown."; the notes say the date is when the
   hazard records were last received and that the export date at source is to be confirmed;
-* b, c. rivers thinner and below the roads, both above the classes (since step 20 above the lower-priority fill
-  only, below classes 1 to 3: ``test_field_roads_labels``); ``field.base_filter`` keeps only named classes
-  of a column of a base layer, off by default;
+* b, c. rivers thinner and below the roads, both above the classes (since the owner's second look above the
+  lower-priority fill only, below classes 1 to 3: ``test_field_roads_labels``); ``field.base_filter`` keeps only
+  named classes of a column of a base layer, off by default;
 * d. base lines outside the boundary drawn faint and cut at the map's frame, inside at full strength;
 * e. place labels ranked largest (or smallest) first, at most ``count``, none overlapping another;
 * f. the boundary named in the base legend; the north arrow on the map;

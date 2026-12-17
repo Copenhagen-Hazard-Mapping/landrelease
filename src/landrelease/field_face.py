@@ -19,14 +19,14 @@ grid north, the top of the page; in a UTM zone that lies within a few degrees of
 comes from the label table or, for places, from the configured layer at run time; none is written in code. It does
 not cut the area into sheets (proposed 2026-12-04, waiting for the owner).
 
-After the owner looked at run K's real map (2026-12-07): rivers thinner, above the classes and below the roads,
+After the owner looked at a real map (2026-12-07): rivers thinner, above the classes and below the roads,
 roads a little stronger, so they help to find places (:data:`BASE_ZORDER`, :data:`BASE_STYLE`); the base lines
 outside the boundary faint (:data:`CONTEXT_ALPHA`) and cut at the frame (:func:`split_context`); a base layer's
 classes filtered by ``field.base_filter`` (:func:`filtered`); place names with a dot, none overlapping another, the
 first kept; the boundary in the base legend; the north arrow on the map; latitude and longitude ticks along the frame
 (:mod:`landrelease.field_grid`); the sources line and the hazard line at the page's foot.
 
-After the owner's second look (2026-12-07, step 20): roads thinner and lighter, drawn below the three priority classes
+After the owner's second look (2026-12-07): roads thinner and lighter, drawn below the three priority classes
 and above the lower-priority fill and the rivers, so no cell of classes 1 to 3 is covered by a line (the class image
 split by level: :data:`PRIORITY_LEVELS` above the lines, :data:`LOWER_LEVELS` below); a place name that would leave
 the frame or lie under the north arrow's ground goes to another side of its dot (:data:`SIDES`), measured after the
@@ -66,7 +66,7 @@ PRIORITY_LEVELS = (1, 2, 3)
 LOWER_LEVELS = (4,)
 #: The levels: buildings, the lower-priority fill (:data:`CLASS_ZORDER`), rivers, roads, then the priority classes.
 CLASS_ZORDER = 2
-#: The least pixels per inch of the class images in a PDF: the 100 ppi of the sheets of steps 29 to 31, at which
+#: The least pixels per inch of the class images in a PDF: the 100 ppi of the sheets reviewed so far, at which
 #: a viewer's smoothing blurs an edge by a hundredth of an inch (owner, 2026-12-13).
 IMAGE_PPI = 100
 BASE_ZORDER = {"buildings": 1.5, "waterways": 2.2, "roads": 2.5}

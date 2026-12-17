@@ -75,7 +75,7 @@ def _far(index: int, width: float = 1000.0, height: float = 1000.0) -> gpd.GeoSe
 
 # --------------------------------------------------------------------------- the ten input layers
 #
-# Field names per layer come from "Label mapping per layer" in `requirements.md`; source_01_polygons's five
+# Field names per layer come from the owner's label mapping per layer; source_01_polygons's five
 # area fields are `Area_Cancelled`, `Area_Cleared`, `Area_Reduced`, `Area_Remained_CHA` and
 # `Area_Remained_SHA`.
 
@@ -315,7 +315,7 @@ def layers() -> dict[str, gpd.GeoDataFrame]:
 
 
 #: `(label_state, label_evidence)` per layer, row by row, as the precedence rule in
-#: `requirements.md` ("Decisions — owner, 2026-09-14") gives them for the rows above.
+#: The owner's decisions of 2026-09-14 give them for the rows above.
 EXPECTED_LABELS = {
     "source_14_polygons.geojson": [("positive", "cha_class"), ("unknown", "none")],
     "source_13_polygons.geojson": [("positive", "cha_class"), ("unknown", "none")],
@@ -396,7 +396,7 @@ def test_a_cancelled_record_without_cha_evidence_is_zero_by_cancellation(mh, lay
 def test_a_cancelled_record_carrying_cha_evidence_is_unknown_by_contradictory(mh, layers, sources):
     """Step 2, the conflict case: cancellation and CHA evidence cannot both hold, so neither wins.
 
-    `requirements.md`: "**A contradictory record receives `label_state` = `unknown`, with
+    The owner's rule: "**A contradictory record receives `label_state` = `unknown`, with
     `label_evidence` = `contradictory`.**" Row 2 carries the CHA class, row 3 the remaining CHA area.
     """
     npa = _labels(mh.merge_layers(layers, sources), "source_01_polygons.geojson")
@@ -442,7 +442,7 @@ def test_every_row_of_every_layer_gets_the_expected_label(mh, layers, sources):
 
 # --------------------------------------------------------------------------- cleared without finds
 #
-# `requirements.md` section 1, part 1 of the CHM decision of 2026-09-22: a completed clearance with
+# The CHM decision of 2026-09-22: a completed clearance with
 # the findings recorded as none is `zero`. The cleared status is a per-layer vocabulary, and only a
 # stored 0 counts - a blank is not a zero.
 

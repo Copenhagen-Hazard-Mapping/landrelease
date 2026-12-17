@@ -107,7 +107,7 @@ def feature_spec(cfg: Config, feature_set: str | None = None, columns: Sequence[
 
     ``base`` keeps only the layers/rasters flagged ``base: true`` (the paper's seven starred
     features); ``expanded`` keeps everything declared. ``columns`` keeps only the named ones, in the set's order and
-    each in its own kind (a baseline's feature subset, Gate 2 item 2); a name the set lacks is refused.
+    each in its own kind (a baseline's feature subset); a name the set lacks is refused.
     """
     spec = _full_spec(cfg, feature_set)
     if columns is None:

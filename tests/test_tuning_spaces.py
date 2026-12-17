@@ -1,7 +1,7 @@
 # Copyright 2026 Copenhagen Hazard Mapping and GeoLambda GmbH
 # SPDX-License-Identifier: Apache-2.0
 
-"""Gate 2 item 3, the search spaces (plan section 6.3; synthetic config only).
+"""The nested search's search spaces (synthetic config only).
 
 Written before :mod:`landrelease.tuning_spaces`. Pinned: trial 0 is the config's current defaults, exactly (the model
 it builds has the parameters ``build_model`` gives); trial 0 lies inside the space and Optuna asks it back unchanged;

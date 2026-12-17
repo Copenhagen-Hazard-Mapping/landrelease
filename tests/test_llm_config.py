@@ -38,7 +38,7 @@ from landrelease.pipeline import Pipeline, _development_fingerprint
 ROOT = Path(__file__).resolve().parents[1]
 CONFIGS = ROOT / "configs"
 
-#: Measured before any change of this phase (specs, V0.2).
+#: Measured before any change of this phase.
 FINGERPRINTS = {
     "default.yaml": "80ab9b2da6cf5528",
     "ml_phase.yaml": "1eb09313c00c8f5b",

@@ -3,9 +3,9 @@
 
 """Show whether the locked versions of the model libraries changed between two ``uv.lock`` files.
 
-For the pinning test of the Gate 1 reference (owner, 2026-11-24): when today's run of the reference config differs
-from the Gate 1 artefacts, a changed library is one of the possible causes. ``--lock OLD --lock NEW`` prints, per
-package of :data:`PACKAGES`, the version in each lock, the version installed in the running environment, and
+For the pinning test of a reference run (owner, 2026-11-24): when today's run of the reference config differs
+from the reference run's artefacts, a changed library is one of the possible causes. ``--lock OLD --lock NEW`` prints,
+per package of :data:`PACKAGES`, the version in each lock, the version installed in the running environment, and
 ``changed: yes`` or ``no`` between the two locks. A package locked at several versions (per platform or Python) is
 shown with all of them; one not in a lock is shown as ``absent``.
 

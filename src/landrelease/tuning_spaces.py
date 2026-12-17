@@ -1,7 +1,7 @@
 # Copyright 2026 Copenhagen Hazard Mapping and GeoLambda GmbH
 # SPDX-License-Identifier: Apache-2.0
 
-"""The search spaces of the nested search, one per model, small and around the current defaults (plan section 6.3).
+"""The search spaces of the nested search, one per model, small and around the current defaults.
 
 **Random forest**: ``min_samples_leaf`` 1-50 (log; up to 50 because smoother forests may carry over better to new
 regions, a prior, not a finding), ``max_features`` {sqrt, 0.2, 0.33, 0.5}, ``max_depth`` {None, 8, 12, 16},
@@ -116,7 +116,7 @@ def with_params(cfg: Config, model: str, params: dict[str, Any]) -> Config:
 
 
 def build(cfg: Config, model: str, params: dict[str, Any]) -> Model:
-    """The configured model with ``params`` over its parameters, on one thread (plan section 6.12).
+    """The configured model with ``params`` over its parameters, on one thread.
 
     A parameter of :data:`LIBRARY_DEFAULTS` at the library's value is left out unless the config names it: the same
     model, and the same ``get_params``, as the config's own.

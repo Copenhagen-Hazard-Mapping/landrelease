@@ -488,7 +488,7 @@ def test_a_single_word_on_the_last_row_takes_the_last_word_of_the_row_above():
 
 
 def test_the_class_sentences_keep_their_wrap_and_never_end_on_a_single_word():
-    """The third class's sentence ended on a row with "here." alone (owner, 2026-12-13, real sheet of step 31): the
+    """The third class's sentence ended on a row with "here." alone (owner, 2026-12-13, on a real sheet): the
     single-word rule for the class sentences too, at their 70 characters; never more rows than before."""
     table = {row.key: row.text for row in FT.load_labels()}
     words = sorted({w for _, _, low, ladder, high in FM.LADDERS for w in (low[0], *ladder, *(high or ())[:1])})

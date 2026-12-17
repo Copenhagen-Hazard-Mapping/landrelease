@@ -1,7 +1,7 @@
 # Copyright 2026 Copenhagen Hazard Mapping and GeoLambda GmbH
 # SPDX-License-Identifier: Apache-2.0
 
-"""``landrelease repeat-summary``: item 1's figures over the repeats of a set, aggregated only.
+"""``landrelease repeat-summary``: the figures over the repeats of a set, aggregated only.
 
 Per model and per figure (:data:`METRICS`), over the set's seeded repeats: mean, standard deviation (ddof 1), min and
 max, with a legacy set's value beside them and a model-seed-only set in its own table; :data:`NOTE` under the table.
@@ -22,7 +22,7 @@ field-map``: per model, the sd over the repeats of what each field-map class hel
 site bootstrap's 2.5-97.5 % interval of what the class held in that one repeat - only its width is used - and the
 file names which set it (``field_map.NOISE_SCHEMA_2``); a tie goes to the seeds.
 
-``--baseline`` sets (Gate 2 item 2, :mod:`landrelease.baselines`) go below: each one's figures over its repeats, the
+``--baseline`` sets (:mod:`landrelease.baselines`) go below: each one's figures over its repeats, the
 population baseline's tie-expected capture beside them, and per seed the baseline minus the forest of ``--set``
 (``nearest_positive`` too, owner 2026-12-09; the forest minus the baseline is the same with the sign turned).
 
@@ -46,7 +46,7 @@ from landrelease.artefacts import _write_json
 from landrelease.field_config import FieldCfg
 from landrelease.repeat_runner import SET_NAME, SET_SCHEMA
 
-#: The figures of the plan (item 1), by key, with the words printed for each.
+#: The figures a repeat set is summarised by, by key, with the words printed for each.
 METRICS = (
     ("capture_1", "capture at 1 % of the area"),
     ("capture_2", "capture at 2 % of the area"),

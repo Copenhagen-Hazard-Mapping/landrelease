@@ -167,7 +167,7 @@ def test_metrics_record_the_library_versions(trained):
 
 
 def _workspace(tmp_path: Path) -> Path:
-    """A method config and a workspace config extending it, as the Gate 1 reference is laid out."""
+    """A method config and a workspace config extending it, as a reference run is laid out."""
     d = _small_config_dict()
     d.pop("synthetic")
     # The method config names only the tree count, so DEFAULTS supplies min_samples_leaf, n_jobs and class_weight:
@@ -258,7 +258,7 @@ def _unpinned_copy(pin, tmp_path: Path) -> tuple[Path, Path]:
 
 
 def test_an_unpinned_copy_keeps_the_models_and_renames_only_the_outputs(pin, tmp_path):
-    # The pinning test for the Gate 1 reference (owner, 2026-11-24): the original config, run with today's code,
+    # The pinning test for a reference run (owner, 2026-11-24): the original config, run with today's code,
     # must give the pinned run's result. The copy only moves the outputs, so that the run overwrites nothing.
     run = _workspace(tmp_path)
     before = _sha(run)

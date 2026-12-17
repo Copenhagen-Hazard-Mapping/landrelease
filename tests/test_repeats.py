@@ -1,9 +1,9 @@
 # Copyright 2026 Copenhagen Hazard Mapping and GeoLambda GmbH
 # SPDX-License-Identifier: Apache-2.0
 
-"""Item 1's repeats (``landrelease repeat``): the base run's samples refitted under other fold and model seeds.
+"""The repeats (``landrelease repeat``): the base run's samples refitted under other fold and model seeds.
 
-What is pinned here (the Gate 2 plan, item 1; owner 2026-11-23 and 2026-11-24):
+What is pinned here (owner 2026-11-23 and 2026-11-24):
 
 * a legacy repeat (no seed set) gives the base run's ``oof_metrics.json`` under the comparison's rule;
 * the same seed gives identical artefacts, on one worker or two;

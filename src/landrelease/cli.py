@@ -148,8 +148,8 @@ def _add_field_options(p_field: argparse.ArgumentParser) -> None:
 
 
 def _add_repeat_parsers(sub: argparse._SubParsersAction, add_common: Callable[[argparse.ArgumentParser], None]) -> None:
-    """``repeat`` and ``repeat-summary``: item 1 of the Gate 2 plan."""
-    p_rep = sub.add_parser("repeat", help="item 1: refit the run's samples under other fold and model seeds")
+    """``repeat`` and ``repeat-summary``: the run refitted under other seeds, and the figures over those repeats."""
+    p_rep = sub.add_parser("repeat", help="refit the run's samples under other fold and model seeds")
     add_common(p_rep)
     mode = p_rep.add_mutually_exclusive_group()
     mode.add_argument("--legacy", action="store_true", help="no seed set: must reproduce the run's oof_metrics.json")
@@ -158,11 +158,11 @@ def _add_repeat_parsers(sub: argparse._SubParsersAction, add_common: Callable[[a
     p_rep.add_argument("--models", type=lambda s: [m for m in s.split(",") if m], help="default: every enabled model")
     p_rep.add_argument("--workers", type=int, default=os.cpu_count() or 1, help="subprocesses at once (default: cores)")
     p_rep.add_argument("--set-name", help="the set's directory under paths.repeats (default: mode and UTC time)")
-    helps = f"item 2: run a baseline instead of the models, one of {BASELINE_NAMES}, or {BASELINE_FORMS}"
+    helps = f"run a baseline instead of the models, one of {BASELINE_NAMES}, or {BASELINE_FORMS}"
     p_rep.add_argument("--baseline", help=helps)
     p_rep.add_argument("--reference", type=Path, help="a rank baseline: the seeded set whose forest it is matched to")
 
-    p_sum = sub.add_parser("repeat-summary", help="item 1: figures over a repeat set's repeats, aggregated only")
+    p_sum = sub.add_parser("repeat-summary", help="figures over a repeat set's repeats, aggregated only")
     add_common(p_sum)
     p_sum.add_argument("--set", required=True, type=Path, help="a seeded repeat set's folder (or its repeat_set.json)")
     p_sum.add_argument("--legacy", type=Path, help="a legacy set: its values beside the table")
@@ -203,11 +203,11 @@ def add_tune_arguments(p: argparse.ArgumentParser) -> None:
 
 
 def _add_tune_parsers(sub: argparse._SubParsersAction, add_common: Callable[[argparse.ArgumentParser], None]) -> None:
-    """``tune`` and ``tune-summary``: item 3 of the Gate 2 plan, the nested search (needs the ``tuning`` extra)."""
-    p_tune = sub.add_parser("tune", help="item 3: the nested search, whole regions held out (a pilot with --pilot)")
+    """``tune`` and ``tune-summary``: the nested search (needs the ``tuning`` extra)."""
+    p_tune = sub.add_parser("tune", help="the nested search, whole regions held out (a pilot with --pilot)")
     add_common(p_tune)
     add_tune_arguments(p_tune)
-    p_sum = sub.add_parser("tune-summary", help="item 3: a tuning set's summary, counts and spreads only")
+    p_sum = sub.add_parser("tune-summary", help="a tuning set's summary, counts and spreads only")
     add_common(p_sum)
     p_sum.add_argument("--set", required=True, type=Path, help="a tuning set's folder")
 

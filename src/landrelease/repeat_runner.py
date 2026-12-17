@@ -6,8 +6,8 @@
 Every task of :mod:`landrelease.repeats` - one ``prepare``, one ``fit`` per (seed, model), one ``assemble`` per seed
 - runs in its own process, started with :func:`os.posix_spawn` and reaped with :func:`os.wait4`, so the peak
 resident memory of each is known (``ru_maxrss``; bytes on macOS, KiB on Linux). Processes, not a pool: the session
-sandbox refuses the semaphores a pool needs, and a process's peak is the figure ``--workers`` is chosen from (plan
-section 6.4; owner, 2026-11-25: ``--workers`` = min(cores, floor((memory - 8 GB) / largest peak))). Results do not
+sandbox refuses the semaphores a pool needs, and a process's peak is the figure ``--workers`` is chosen from
+(owner, 2026-11-25: ``--workers`` = min(cores, floor((memory - 8 GB) / largest peak))). Results do not
 depend on the number of workers: every model runs on one thread and every task reads and writes its own files.
 
 A task waits for those it depends on; when one fails, nothing new starts, the running ones finish, and the set is
@@ -211,7 +211,7 @@ def run_set(
     """Run one repeat set and write its record; returns the set's directory. Raises before starting on bad input.
 
     ``baseline`` runs one of :data:`landrelease.baselines.NAMES`, or a named form (:data:`landrelease.baselines.FORMS`),
-    instead of the models (Gate 2 item 2).
+    instead of the models.
     """
     config = Path(config).resolve()
     cfg = load_config(config)

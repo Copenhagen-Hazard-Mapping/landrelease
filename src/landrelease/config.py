@@ -206,7 +206,7 @@ class PathsCfg:
     #: The prediction grid's features, built once per feature configuration (`landrelease cell-features`) and read
     #: by every repeat and trial; one subdirectory per cache key, see :mod:`landrelease.cell_features`.
     cell_features: Path = Path("data/interim/cell_features")
-    #: Item 1's repeat sets (`landrelease repeat`): one directory per set, one per repeat inside it.
+    #: The repeat sets (`landrelease repeat`): one directory per set, one per repeat inside it.
     repeats: Path = Path("data/outputs/repeats")
     #: The split as GeoJSON, written beside the samples: one point per sample with its block
     #: and fold, so a reviewer can open the partition in QGIS without reading the parquet.

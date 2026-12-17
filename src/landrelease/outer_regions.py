@@ -3,8 +3,8 @@
 
 """The outer split of the nested search: whole regions held out, never a cross-validation group cut.
 
-Gate 2 item 3 (owner, 2026-12-01): the outer folds hold out regions, so the search measures how parameters carry over
-to ground the models never saw, not how they fill gaps inside a known area. A region is a grid square of ``km``
+The nested search (owner, 2026-12-01): the outer folds hold out regions, so the search measures how parameters carry
+over to ground the models never saw, not how they fill gaps inside a known area. A region is a grid square of ``km``
 kilometres, anchored at the lower-left corner of the training rows. Each cross-validation group goes whole to the
 region holding most of its rows (a tie: the lower region), so a group, and the hazard records that join its blocks,
 stays on one side of every split. The outer folds are the regions in a seeded order, each to the fold with the fewest

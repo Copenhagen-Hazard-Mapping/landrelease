@@ -1,7 +1,7 @@
 # Copyright 2026 Copenhagen Hazard Mapping and GeoLambda GmbH
 # SPDX-License-Identifier: Apache-2.0
 
-"""The decision figures of a tuning set, per model (plan sections 6.0, 6.7 and 6.8; owner, 2026-12-03).
+"""The decision figures of a tuning set, per model (owner, 2026-12-03).
 
 - **Paired difference** tuned - defaults in held-out capture (the mean of the four budgets), per outer fold, the
   fold's seeds averaged first; its mean and sd across the folds, the folds sharing the mean's sign, and the rule:

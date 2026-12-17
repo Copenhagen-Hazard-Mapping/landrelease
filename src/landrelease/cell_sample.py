@@ -3,8 +3,8 @@
 
 """The cells the nested search scores: every cell with hazard ground, and a weighted, seeded draw of the rest.
 
-Gate 2 item 3 (owner, 2026-12-01). Scoring every one of A7's 7.0 M cells in each of a search's trials would cost
-about five minutes per trial on one core; the capture objective needs the ranking of the hazard ground among the
+For the nested search (owner, 2026-12-01). Scoring every cell of a country-sized grid in each of a search's trials
+would cost minutes per trial on one core; the capture objective needs the ranking of the hazard ground among the
 area, not every background cell. So every cell holding hazard ground is kept at weight 1, and ``background`` of the
 other cells are drawn with a seeded generator, each weighted by ``n_background / background`` so that an area budget
 stays a share of the **whole** area: a budget's count is :func:`landrelease.oof_metrics.budget_count` of the area's

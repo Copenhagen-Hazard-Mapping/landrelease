@@ -1,7 +1,7 @@
 # Copyright 2026 Copenhagen Hazard Mapping and GeoLambda GmbH
 # SPDX-License-Identifier: Apache-2.0
 
-"""The private names file of the inherited pilot's tests (publication plan, item 2).
+"""The private names file of the inherited pilot's tests: the names are CHM's and are not published.
 
 `tests/test_inherited_entrypoints.py` drives CHM's unpublished pilot scripts, which find their inputs by CHM's file
 names. Those names come from the file `LANDRELEASE_INHERITED_NAMES` names; without it the module skips. Every name

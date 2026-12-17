@@ -1,7 +1,7 @@
 # Copyright 2026 Copenhagen Hazard Mapping and GeoLambda GmbH
 # SPDX-License-Identifier: Apache-2.0
 
-"""The field map after the owner's second look at run K's real map (2026-12-07, step 20, items 2a-2b). Synthetic.
+"""The field map after the owner's second look at a real map (2026-12-07). Synthetic.
 
 Written before the code. Pinned:
 

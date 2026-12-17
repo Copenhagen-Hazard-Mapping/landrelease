@@ -4,14 +4,14 @@
 """What a tuning set's studies share, built once: the outer split, every cell's group and hazard ground, and per
 (seed, outer fold) the cell samples the studies score, with their features.
 
-Gate 2 item 3 (plan section 6.0). Written into ``<set>/shared/`` by one process, so that each study reads a few
+For the nested search. Written into ``<set>/shared/`` by one process, so that each study reads a few
 hundred thousand cells instead of the whole grid:
 
 - ``outer_split.parquet``: each group's region and outer fold (:class:`landrelease.outer_regions.OuterSplit`);
 - ``cells.parquet``: per grid cell its cross-validation group (``oof.assign_cell_groups``, the rule the repeats use),
   its outer fold, whether any feature has a value (the cells the pipeline scores) and its hazard ground;
 - ``ground.parquet``: the hazard ground per (cell, group), ``oof_metrics.hazard_ground_by_group``, so that the inner
-  area can drop the ground of the held-out fold's groups (plan section 6.1, step 3);
+  area can drop the ground of the held-out fold's groups;
 - ``samples/inner_seed<s>_fold<o>.parquet`` and ``samples/outer_...``: :mod:`landrelease.cell_sample` draws (seeds
   ``[s, o, 2]`` and ``[s, o, 3]``) with each cell's features.
 

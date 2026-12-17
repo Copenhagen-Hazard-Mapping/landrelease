@@ -3,7 +3,7 @@
 
 """The bootstrap over sites (:mod:`landrelease.site_bootstrap`) on hand-made tables.
 
-Pinned (the Gate 2 plan, item 1): reproducible for its fixed seed; with every site and group drawn once it gives the
+Pinned: reproducible for its fixed seed; with every site and group drawn once it gives the
 point estimate; capture and PoD are the resampled sites' sums; a group drawn twice counts its samples twice. The
 check against a repeat's ``oof_metrics.json`` is in ``test_repeats.py``.
 """

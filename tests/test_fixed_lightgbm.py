@@ -1,7 +1,7 @@
 # Copyright 2026 Copenhagen Hazard Mapping and GeoLambda GmbH
 # SPDX-License-Identifier: Apache-2.0
 
-"""Step 22 (owner, 2026-12-08): one fixed LightGBM setting, tested once over seeded repeats. Synthetic only.
+"""Owner, 2026-12-08: one fixed LightGBM setting, tested once over seeded repeats. Synthetic only.
 
 Written before the step's commands. Pinned: a config layered on a run's config (``extends``) with only a
 ``models.lightgbm`` block keeps every other setting and path of the run, so a repeat reads the run's samples and
@@ -27,7 +27,7 @@ pytest.importorskip("lightgbm")
 
 #: The run's configured LightGBM block, as the method configs set it.
 CONFIGURED = {"n_estimators": 1000, "learning_rate": 0.03, "num_leaves": 31, "class_weight": "balanced"}
-#: The median of the best values of step 21, as they are.
+#: The median of the best values of an earlier nested search, as they are.
 CANDIDATE = {
     "num_leaves": 23,
     "min_child_samples": 16,

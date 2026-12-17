@@ -1,7 +1,7 @@
 # Copyright 2026 Copenhagen Hazard Mapping and GeoLambda GmbH
 # SPDX-License-Identifier: Apache-2.0
 
-"""Gate 2 item 3, the outer split by region (owner, 2026-12-01: grid 100 km, 5 folds, seed 42; synthetic only).
+"""The nested search's outer split by region (owner, 2026-12-01: grid 100 km, 5 folds, seed 42; synthetic only).
 
 Written before :mod:`landrelease.outer_regions`. Pinned: a group goes whole to the region holding most of its rows;
 the outer folds are the seeded balanced assignment of whole regions, the same as ``scripts/region_counts.py`` gave
