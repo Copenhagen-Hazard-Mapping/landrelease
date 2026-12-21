@@ -57,7 +57,7 @@ licences follow those sources and **are to be confirmed by CHM**; nothing more i
 | conflict events | UCDP |
 | national boundary | geoBoundaries |
 | hazard records | CHM and the mine-action organisations whose records it holds |
-| town-level incident layer (`configs/ml_phase_rs_llm.yaml`) | AOAV (Action on Armed Violence) incident records, via landrelease-llm's export; AOAV's terms of use are open with CHM, and nothing derived from them is published |
+| town-level incident layer (`configs/ml_phase_rs_llm.yaml`) | AOAV (Action on Armed Violence) incident records, via landrelease-llm's export. AOAV publishes the data under CC BY; attribution: "Source: Action on Armed Violence (AOAV), explosive violence data". This repository holds no AOAV record and nothing derived from one. |
 
 OpenStreetMap data is "licensed under the Open Data Commons Open Database License" (ODbL,
 openstreetmap.org/copyright). **Every map built on an OpenStreetMap-derived layer carries "©
